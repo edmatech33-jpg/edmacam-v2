@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EdmaCam Pro - Galería de Demos</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
+        
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Inter', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 40px 20px;
+            color: #fff;
+        }
+        
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+        
+        header {
+            text-align: center;
+            margin-bottom: 60px;
+        }
+        
+        header h1 {
+            font-size: 3.5em;
+            font-weight: 800;
+            margin-bottom: 15px;
+            text-shadow: 0 4px 20px rgba(0,0,0,0.3);
+        }
+        
+        header p {
+            font-size: 1.3em;
+            opacity: 0.95;
+        }
+        
+        .cta-buttons {
+            margin: 30px 0;
+            display: flex;
+            gap: 20px;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+        
+        .btn {
+            padding: 15px 35px;
+            border: none;
+            border-radius: 50px;
+            font-size: 1.1em;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+        }
+        
+        .btn-primary {
+            background: white;
+            color: #667eea;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+        }
+        
+        .btn-primary:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 15px 40px rgba(0,0,0,0.3);
+        }
+        
+        .btn-secondary {
+            background: rgba(255,255,255,0.2);
+            color: white;
+            backdrop-filter: blur(10px);
+        }
+        
+        .btn-secondary:hover {
+            background: rgba(255,255,255,0.3);
+        }
+        
+        .features-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 30px;
+            margin-bottom: 60px;
+        }
+        
+        .feature-card {
+            background: rgba(255,255,255,0.15);
+            backdrop-filter: blur(10px);
+            border-radius: 20px;
+            padding: 30px;
+            border: 1px solid rgba(255,255,255,0.2);
+            transition: all 0.3s ease;
+        }
+        
+        .feature-card:hover {
+            transform: translateY(-5px);
+            background: rgba(255,255,255,0.2);
+            box-shadow: 0 15px 40px rgba(0,0,0,0.2);
+        }
+        
+        .feature-icon {
+            font-size: 3em;
+            margin-bottom: 20px;
+        }
+        
+        .feature-card h3 {
+            font-size: 1.5em;
+            margin-bottom: 15px;
+        }
+        
+        .feature-card p {
+            opacity: 0.9;
+            line-height: 1.6;
+        }
+        
+        .effects-showcase {
+            background: rgba(255,255,255,0.15);
+            backdrop-filter: blur(10px);
+            border-radius: 20px;
+            padding: 40px;
+            margin: 40px 0;
+            border: 1px solid rgba(255,255,255,0.2);
+        }
+        
+        .effects-showcase h2 {
+            font-size: 2.5em;
+            margin-bottom: 30px;
+            text-align: center;
+        }
+        
+        .effect-examples {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+        }
+        
+        .effect-example {
+            background: rgba(0,0,0,0.3);
+            border-radius: 15px;
+            padding: 20px;
+            text-align: center;
+            border: 2px solid rgba(255,255,255,0.1);
+        }
+        
+        .effect-preview {
+            width: 100%;
+            height: 150px;
+            border-radius: 10px;
+            margin-bottom: 15px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 3em;
+            position: relative;
+            overflow: hidden;
+        }
+        
+        .effect-preview.blur {
+            background: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 150"><rect fill="%23667eea" width="200" height="150"/><circle cx="100" cy="75" r="40" fill="%23fff" opacity="0.8"/></svg>');
+            filter: blur(15px);
+        }
+        
+        .effect-preview.color {
+            background: linear-gradient(135deg, #00ff00 0%, #00cc00 100%);
+        }
+        
+        .effect-preview.gradient {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+        
+        .effect-preview.vintage {
+            background: linear-gradient(135deg, #e6d5b8 0%, #c9a876 100%);
+            filter: sepia(50%);
+        }
+        
+        .effect-preview.bw {
+            background: linear-gradient(135deg, #000 0%, #fff 100%);
+        }
+        
+        .effect-preview.neon {
+            background: linear-gradient(135deg, #00f5ff 0%, #ff00ea 100%);
+        }
+        
+        .specs {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 20px;
+            margin: 40px 0;
+        }
+        
+        .spec-item {
+            background: rgba(255,255,255,0.15);
+            backdrop-filter: blur(10px);
+            border-radius: 15px;
+            padding: 25px;
+            text-align: center;
+            border: 1px solid rgba(255,255,255,0.2);
+        }
+        
+        .spec-value {
+            font-size: 2.5em;
+            font-weight: 800;
+            margin-bottom: 10px;
+            color: #fff;
+        }
+        
+        .spec-label {
+            opacity: 0.9;
+            font-size: 1.1em;
+        }
+        
+        .keyboard-shortcuts {
+            background: rgba(255,255,255,0.15);
+            backdrop-filter: blur(10px);
+            border-radius: 20px;
+            padding: 40px;
+            margin: 40px 0;
+            border: 1px solid rgba(255,255,255,0.2);
+        }
+        
+        .shortcuts-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 15px;
+        }
+        
+        .shortcut-item {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            padding: 15px;
+            background: rgba(0,0,0,0.2);
+            border-radius: 10px;
+        }
+        
+        .shortcut-key {
+            background: rgba(255,255,255,0.3);
+            padding: 10px 20px;
+            border-radius: 8px;
+            font-weight: 700;
+            font-family: monospace;
+            font-size: 1.1em;
+            min-width: 80px;
+            text-align: center;
+        }
+        
+        footer {
+            text-align: center;
+            margin-top: 60px;
+            padding: 30px;
+            opacity: 0.9;
+        }
+        
+        @media (max-width: 768px) {
+            header h1 {
+                font-size: 2.5em;
+            }
+            
+            header p {
+                font-size: 1.1em;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🎥 EdmaCam Pro</h1>
+            <p>Cámara Profesional con Efectos en Tiempo Real</p>
+            
+            <div class="cta-buttons">
+                <a href="index.html" class="btn btn-primary">
+                    <i class="fas fa-play"></i>
+                    Abrir Aplicación
+                </a>
+                <a href="README.md" class="btn btn-secondary">
+                    <i class="fas fa-book"></i>
+                    Documentación
+                </a>
+                <a href="TIPS-AVANZADOS.md" class="btn btn-secondary">
+                    <i class="fas fa-lightbulb"></i>
+                    Tips Avanzados
+                </a>
+            </div>
+        </header>
+
+        <div class="specs">
+            <div class="spec-item">
+                <div class="spec-value">15+</div>
+                <div class="spec-label">Efectos y Filtros</div>
+            </div>
+            <div class="spec-item">
+                <div class="spec-value">1080p</div>
+                <div class="spec-label">Calidad HD</div>
+            </div>
+            <div class="spec-item">
+                <div class="spec-value">30</div>
+                <div class="spec-label">FPS Fluidos</div>
+            </div>
+            <div class="spec-item">
+                <div class="spec-value">100%</div>
+                <div class="spec-label">Local & Seguro</div>
+            </div>
+        </div>
+
+        <div class="features-grid">
+            <div class="feature-card">
+                <div class="feature-icon">🎨</div>
+                <h3>Efectos de Fondo</h3>
+                <p>Desenfoque inteligente, colores sólidos, gradientes y fondos personalizados con IA de segmentación.</p>
+            </div>
+            
+            <div class="feature-card">
+                <div class="feature-icon">🎭</div>
+                <h3>Filtros Creativos</h3>
+                <p>6 filtros profesionales: B/N, Sepia, Vintage, Frío, Cálido y más con ajustes personalizables.</p>
+            </div>
+            
+            <div class="feature-card">
+                <div class="feature-icon">🎬</div>
+                <h3>Grabación HD</h3>
+                <p>Graba video en alta calidad con audio, toma capturas PNG y gestiona tu galería de medios.</p>
+            </div>
+            
+            <div class="feature-card">
+                <div class="feature-icon">🖼️</div>
+                <h3>Overlays Múltiples</h3>
+                <p>Añade texto, logos, miniatura PIP con formas personalizables y posiciones configurables.</p>
+            </div>
+            
+            <div class="feature-card">
+                <div class="feature-icon">⚡</div>
+                <h3>Rendimiento Optimizado</h3>
+                <p>Contador FPS en tiempo real, zoom digital, y ajustes de calidad para cualquier hardware.</p>
+            </div>
+            
+            <div class="feature-card">
+                <div class="feature-icon">🎮</div>
+                <h3>Atajos de Teclado</h3>
+                <p>Control total con teclado: Espacio, R, S, F, M para acceso rápido a todas las funciones.</p>
+            </div>
+        </div>
+
+        <div class="effects-showcase">
+            <h2>✨ Galería de Efectos</h2>
+            <div class="effect-examples">
+                <div class="effect-example">
+                    <div class="effect-preview blur"></div>
+                    <h4>Desenfoque (Blur)</h4>
+                    <p>Efecto bokeh profesional</p>
+                </div>
+                
+                <div class="effect-example">
+                    <div class="effect-preview color"></div>
+                    <h4>Color Sólido</h4>
+                    <p>Pantalla verde virtual</p>
+                </div>
+                
+                <div class="effect-example">
+                    <div class="effect-preview gradient"></div>
+                    <h4>Gradiente</h4>
+                    <p>Fondos dinámicos</p>
+                </div>
+                
+                <div class="effect-example">
+                    <div class="effect-preview vintage"></div>
+                    <h4>Vintage</h4>
+                    <p>Estilo retro</p>
+                </div>
+                
+                <div class="effect-example">
+                    <div class="effect-preview bw"></div>
+                    <h4>Blanco y Negro</h4>
+                    <p>Elegancia clásica</p>
+                </div>
+                
+                <div class="effect-example">
+                    <div class="effect-preview neon"></div>
+                    <h4>Neón</h4>
+                    <p>Estilo cyberpunk</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="keyboard-shortcuts">
+            <h2 style="text-align: center; margin-bottom: 30px;">⌨️ Atajos de Teclado</h2>
+            <div class="shortcuts-grid">
+                <div class="shortcut-item">
+                    <div class="shortcut-key">ESPACIO</div>
+                    <div>Iniciar/Detener cámara</div>
+                </div>
+                <div class="shortcut-item">
+                    <div class="shortcut-key">R</div>
+                    <div>Grabar video</div>
+                </div>
+                <div class="shortcut-item">
+                    <div class="shortcut-key">S</div>
+                    <div>Captura de pantalla</div>
+                </div>
+                <div class="shortcut-item">
+                    <div class="shortcut-key">F</div>
+                    <div>Pantalla completa</div>
+                </div>
+                <div class="shortcut-item">
+                    <div class="shortcut-key">M</div>
+                    <div>Miniatura (PIP)</div>
+                </div>
+            </div>
+        </div>
+
+        <div style="background: rgba(255,255,255,0.15); backdrop-filter: blur(10px); border-radius: 20px; padding: 40px; margin: 40px 0; border: 1px solid rgba(255,255,255,0.2); text-align: center;">
+            <h2 style="font-size: 2em; margin-bottom: 20px;">🚀 ¿Listo para Empezar?</h2>
+            <p style="font-size: 1.2em; margin-bottom: 30px; opacity: 0.9;">
+                Todo el procesamiento es local, sin enviar datos a servidores externos.<br>
+                Privacidad total garantizada.
+            </p>
+            <a href="index.html" class="btn btn-primary" style="font-size: 1.2em; padding: 18px 40px;">
+                <i class="fas fa-rocket"></i>
+                Lanzar EdmaCam Pro
+            </a>
+        </div>
+
+        <footer>
+            <h3 style="margin-bottom: 15px;">💡 Casos de Uso</h3>
+            <p style="font-size: 1.1em; line-height: 1.8;">
+                🎓 Educación Online • 💼 Reuniones Profesionales • 🎮 Streaming<br>
+                📹 Creación de Contenido • 🎨 Arte Digital • 📸 Fotografía
+            </p>
+            <br><br>
+            <p style="opacity: 0.8;">
+                <strong>EdmaCam Pro v3.0</strong> - Desarrollado con ❤️<br>
+                Powered by TensorFlow.js & BodyPix AI
+            </p>
+        </footer>
+    </div>
+</body>
+</html>

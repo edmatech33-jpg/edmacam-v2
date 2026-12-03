@@ -1,0 +1,51 @@
+# Dependencies & Build Output
+node_modules/
+dist/
+compilaciones PC/
+instalable PC/
+build/
+*.exe
+*.blockmap
+
+# Android Build Artifacts
+mobile_app/bin/
+mobile_app/gen/
+*.idsig
+
+# Python Cache & Extracted Setup Artifacts
+__pycache__/
+*.pyc
+/{pf}/
+
+# Debug Test Captures
+/main_cam_*.png
+/pip_*.png
+/stage*.png
+/user_*.png
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Runtime data
+pids
+*.pid
+*.seed
+*.pid.lock
+
+# Operating System Files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE and Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Temporary directories
+tmp/
+temp/

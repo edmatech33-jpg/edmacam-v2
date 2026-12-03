@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- EdmaCam Pro Obsidian Studio Palette -->
+    <color name="bg_dark">#07090E</color>
+    <color name="bg_surface">#0E121D</color>
+    <color name="bg_glass">#D90C101A</color>
+    <color name="bg_glass_elevated">#E0141A29</color>
+    <color name="bg_pill">#BF111624</color>
+
+    <!-- Broadcast Accents -->
+    <color name="primary_indigo">#6366F1</color>
+    <color name="primary_indigo_hover">#4F46E5</color>
+    <color name="primary_purple">#A855F7</color>
+    <color name="accent_cyan">#06B6D4</color>
+    <color name="accent_cyan_light">#22D3EE</color>
+    <color name="accent_emerald">#10B981</color>
+    <color name="accent_emerald_bright">#22C55E</color>
+    <color name="accent_amber">#F59E0B</color>
+    <color name="accent_red">#EF4444</color>
+
+    <!-- Text Hierarchy -->
+    <color name="text_main">#F8FAFC</color>
+    <color name="text_secondary">#CBD5E1</color>
+    <color name="text_muted">#8896AB</color>
+    <color name="text_dim">#5A687D</color>
+
+    <!-- Borders -->
+    <color name="border_subtle">#1FFFFFFF</color>
+    <color name="border_medium">#33FFFFFF</color>
+</resources>

@@ -1,0 +1,1193 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EdmaCam Pro 3.5.0 - Next-Gen Broadcast & Camera Suite</title>
+    
+    <!-- Icons FontAwesome 6 Pro-Compatible (Local Offline) -->
+    <link rel="stylesheet" href="assets/vendor/fontawesome/css/all.min.css">
+    
+    <!-- Stylesheet -->
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- ==================== TOP NAVIGATION & NATIVE TITLEBAR ==================== -->
+        <header class="top-bar" id="appTopBar">
+            <!-- Brand & Telemetry Left -->
+            <div class="brand-wrapper">
+                <div class="logo-badge" title="EdmaCam Pro Broadcast Suite">
+                    <i class="fas fa-camera-retro"></i>
+                </div>
+                <div class="brand-title">
+                    <div class="brand-name">EDMACAM <span class="brand-pro-tag">PRO</span></div>
+                    <div class="brand-tag">
+                        <span class="live-dot" id="liveDot"></span>
+                        <span id="systemStatusText">STANDBY</span>
+                        <span class="version-badge">v3.5.0</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Center Telemetry Indicators -->
+            <div class="center-status-bar">
+                <!-- Recording Pill -->
+                <div class="status-pill recording-pill-live" id="recordingPill" style="display: none;">
+                    <span class="pill-dot pill-rec-anim"></span>
+                    <span id="recordingTimer">00:00:00</span>
+                </div>
+
+                <!-- Hardware Sensor Framerate -->
+                <div class="status-pill" title="Tasa de cuadros del sensor en tiempo real">
+                    <span class="pill-dot fps-dot" id="fpsDot"></span>
+                    <span id="fpsDisplay">-- FPS</span>
+                </div>
+
+                <!-- Aspect Ratio Pill -->
+                <div class="status-pill" id="aspectRatioPill" title="Relación de aspecto actual">
+                    <i class="fas fa-crop-simple"></i>
+                    <span id="aspectRatioDisplay">16:9 LANDSCAPE</span>
+                </div>
+
+                <!-- Studio Audio Peak VU Meter -->
+                <div class="audio-vu-meter" id="headerVuMeter" title="Nivel de entrada de audio en vivo (Click para silenciar/activar)" style="cursor: pointer;">
+                    <i class="fas fa-microphone" id="micStatusIcon"></i>
+                    <div class="vu-bar-container">
+                        <div class="vu-bar-fill" id="vuBarFill"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Top Header Action Buttons & Native Window Controls -->
+            <div class="header-actions">
+                <button id="themeToggleBtn" class="btn-icon-glass" title="Cambiar Tema (Obsidian / Day) [Atajo: U]">
+                    <i class="fas fa-sun"></i>
+                </button>
+                <button id="toggleGridBtn" class="btn-icon-glass" title="Regla de Tercios (Guía de Encuadre) [Atajo: G]">
+                    <i class="fas fa-border-all"></i>
+                </button>
+                <button id="toggleGalleryBtn" class="btn-icon-glass" title="Galería de Grabaciones">
+                    <i class="fas fa-photo-film"></i>
+                </button>
+                <button id="shortcutsBtn" class="btn-icon-glass" title="Atajos de Teclado Profesionales">
+                    <i class="fas fa-keyboard"></i>
+                </button>
+                <button id="fullscreenBtn" class="btn-icon-glass" title="Pantalla Completa [Atajo: F]">
+                    <i class="fas fa-expand"></i>
+                </button>
+                <div id="vcamTopBadge" class="hud-badge" style="height: 32px; padding: 0 10px; font-size: 0.76rem; background: rgba(34, 197, 94, 0.15); border: 1px solid rgba(34, 197, 94, 0.4); color: #22c55e; display: inline-flex; align-items: center; gap: 6px; border-radius: var(--radius-sm);" title="Salida DirectShow activa automáticamente para Wondershare Filmora">
+                    <i class="fas fa-circle-check" id="vcamTopDot" style="color: #22c55e;"></i> <span id="vcamTopText">Filmora: Listo</span>
+                </div>
+
+                <!-- Selector de Modo de Salida para Filmora / Apps Externas -->
+                <div class="vcam-source-box" style="display: inline-flex; align-items: center; background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px; padding: 2px 3px; gap: 3px;" title="Elige qué imagen enviar a Filmora y aplicaciones externas">
+                    <button id="vcamSourceCameraBtn" type="button" style="padding: 4px 9px; font-size: 0.74rem; font-weight: 600; border: none; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; background: #6366f1; color: #ffffff; transition: all 0.2s;" title="Transmitir a Filmora únicamente tu cámara con fondos y filtros a pantalla completa (Sin escritorio)">
+                        <i class="fas fa-camera"></i> <span>Solo Cámara</span>
+                    </button>
+                    <button id="vcamSourceScreenBtn" type="button" style="padding: 4px 9px; font-size: 0.74rem; font-weight: 500; border: none; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; background: transparent; color: #94a3b8; transition: all 0.2s;" title="Transmitir a Filmora tu escritorio compartido de Windows con cámara en miniatura">
+                        <i class="fas fa-desktop"></i> <span>Pantalla</span>
+                    </button>
+                </div>
+
+                <!-- Native Desktop Window Controls (Minimize, Maximize, Close) -->
+                <div class="window-controls" id="windowControls">
+                    <button id="winMinBtn" class="win-btn win-min" title="Minimizar">
+                        <i class="fas fa-minus"></i>
+                    </button>
+                    <button id="winMaxBtn" class="win-btn win-max" title="Maximizar / Restaurar">
+                        <i class="far fa-square" id="winMaxIcon"></i>
+                    </button>
+                    <button id="winCloseBtn" class="win-btn win-close" title="Cerrar">
+                        <i class="fas fa-xmark"></i>
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <!-- ==================== WORKSPACE LAYOUT ==================== -->
+        <div class="studio-layout">
+            <!-- LEFT CONTROL DOCK -->
+            <aside class="studio-dock">
+                <!-- Navigation Tabs -->
+                <nav class="dock-nav">
+                    <button class="dock-tab-btn active" data-tab="backgrounds" title="Fondos y Escenas">
+                        <i class="fas fa-wand-magic-sparkles"></i>
+                        <span>Fondos</span>
+                    </button>
+                    <button class="dock-tab-btn" data-tab="filters" title="Filtros y Belleza">
+                        <i class="fas fa-sliders"></i>
+                        <span>Filtros</span>
+                    </button>
+                    <button class="dock-tab-btn" data-tab="overlays" title="Lower Thirds & Capas">
+                        <i class="fas fa-layer-group"></i>
+                        <span>Overlays</span>
+                    </button>
+                    <button class="dock-tab-btn" data-tab="teleprompter" title="Teleprompter">
+                        <i class="fas fa-scroll"></i>
+                        <span>Prompter</span>
+                    </button>
+                    <button class="dock-tab-btn" data-tab="audio" title="Audio y Soundboard">
+                        <i class="fas fa-volume-high"></i>
+                        <span>Audio</span>
+                    </button>
+                    <button class="dock-tab-btn" data-tab="camera" title="Cámara y Setup">
+                        <i class="fas fa-gear"></i>
+                        <span>Ajustes</span>
+                    </button>
+                </nav>
+
+                <!-- Panel Content Container -->
+                <div class="dock-content">
+                    <!-- ==================== TAB 1: FONDOS & ESCENAS ==================== -->
+                    <section class="panel-section active" id="tab-backgrounds">
+                        <!-- Scene Presets -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-bolt"></i> Presets de Escena</div>
+                            <div class="preset-grid">
+                                <button class="preset-chip active" data-scene="streamer"><i class="fas fa-headset"></i> Streamer Pro</button>
+                                <button class="preset-chip" data-scene="meeting"><i class="fas fa-briefcase"></i> Reunión Formal</button>
+                                <button class="preset-chip" data-scene="tiktok"><i class="fas fa-mobile-screen"></i> Reels / Shorts</button>
+                                <button class="preset-chip" data-scene="podcast"><i class="fas fa-microphone-lines"></i> Podcast Studio</button>
+                            </div>
+                        </div>
+
+                        <!-- Background Mode Selector -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-image"></i> Efecto de Fondo</div>
+                            <select id="bgModeSelect" class="pro-select">
+                                <option value="none" selected>Cámara Natural (60 FPS Ultra-Fluido)</option>
+                                <option value="blur">Desenfoque Bokeh (IA)</option>
+                                <option value="animated">Fondos de Video Animados</option>
+                                <option value="presets">Galería de Fondos Pro</option>
+                                <option value="chroma">Chroma Key (Pantalla Verde)</option>
+                                <option value="gradient">Gradiente Dinámico</option>
+                                <option value="color">Color Sólido</option>
+                                <option value="custom">Subir Imagen / Video</option>
+                            </select>
+
+                            <!-- Blur intensity slider -->
+                            <div id="blurControls" class="slider-group" style="display: none;">
+                                <div class="slider-label">
+                                    <span>Intensidad de Desenfoque</span>
+                                    <span class="slider-val-badge" id="blurValBadge">12px</span>
+                                </div>
+                                <input type="range" id="blurSlider" min="2" max="30" value="12" class="pro-slider">
+                            </div>
+
+                            <!-- Animated Video Loops Selection -->
+                            <div id="animatedBgControls" class="slider-group" style="display: none;">
+                                <div class="slider-label"><span>Bucle Animado</span></div>
+                                <div class="preset-grid">
+                                    <button class="preset-chip active" data-animated="cyberpunk">🌧️ Lluvia Cyberpunk</button>
+                                    <button class="preset-chip" data-animated="neon">⚡ Red Neón Grid</button>
+                                    <button class="preset-chip" data-animated="bokeh">✨ Luces Cálidas</button>
+                                    <button class="preset-chip" data-animated="particles">🌌 Partículas Studio</button>
+                                </div>
+                            </div>
+
+                            <!-- Preset Photos Selection -->
+                            <div id="presetBgControls" class="slider-group" style="display: none;">
+                                <div class="slider-label"><span>Fondos Fotográficos</span></div>
+                                <div class="bg-preview-grid">
+                                    <div class="bg-thumbnail active" data-bgpreset="office" style="background: linear-gradient(135deg, #1e293b, #0f172a);">
+                                        <span>Oficina Ejecutiva</span>
+                                    </div>
+                                    <div class="bg-thumbnail" data-bgpreset="loft" style="background: linear-gradient(135deg, #78350f, #1c1917);">
+                                        <span>Modern Loft</span>
+                                    </div>
+                                    <div class="bg-thumbnail" data-bgpreset="cyber" style="background: linear-gradient(135deg, #4c1d95, #0f172a);">
+                                        <span>Cyber Neon</span>
+                                    </div>
+                                    <div class="bg-thumbnail" data-bgpreset="sunset" style="background: linear-gradient(135deg, #f43f5e, #fb923c);">
+                                        <span>Atardecer Dorado</span>
+                                    </div>
+                                    <div class="bg-thumbnail" data-bgpreset="forest" style="background: linear-gradient(135deg, #064e3b, #022c22);">
+                                        <span>Bosque Místico</span>
+                                    </div>
+                                    <div class="bg-thumbnail" data-bgpreset="minimal" style="background: linear-gradient(135deg, #334155, #1e293b);">
+                                        <span>Estudio Minimal</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Chroma Key Manual Controls -->
+                            <div id="chromaControls" class="control-card" style="display: none; background: rgba(0,0,0,0.35);">
+                                <div class="color-picker-row">
+                                    <label class="slider-label"><span>Color Clave:</span></label>
+                                    <input type="color" id="chromaKeyColor" value="#00ff00" class="pro-color-input">
+                                    <span class="card-desc">Verde/Azul estándar</span>
+                                </div>
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Tolerancia de Color</span>
+                                        <span class="slider-val-badge" id="chromaTolBadge">45</span>
+                                    </div>
+                                    <input type="range" id="chromaTolerance" min="10" max="100" value="45" class="pro-slider">
+                                </div>
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Suavizado de Borde</span>
+                                        <span class="slider-val-badge" id="chromaSmoothBadge">15</span>
+                                    </div>
+                                    <input type="range" id="chromaSmoothness" min="0" max="50" value="15" class="pro-slider">
+                                </div>
+                            </div>
+
+                            <!-- Gradient Picker -->
+                            <div id="gradientControls" class="color-picker-row" style="display: none;">
+                                <span>Gradiente:</span>
+                                <input type="color" id="gradColor1" value="#6366f1" class="pro-color-input">
+                                <span>a</span>
+                                <input type="color" id="gradColor2" value="#a855f7" class="pro-color-input">
+                            </div>
+
+                            <!-- Solid Color Picker -->
+                            <div id="solidColorControls" class="color-picker-row" style="display: none;">
+                                <span>Color de fondo:</span>
+                                <input type="color" id="solidBgColor" value="#0f172a" class="pro-color-input">
+                            </div>
+
+                            <!-- Custom File Upload -->
+                            <div id="customBgUpload" style="display: none;">
+                                <label class="slider-label" style="margin-bottom: 6px;"><span>Cargar archivo local:</span></label>
+                                <input type="file" id="customBgInput" accept="image/*,video/*" class="pro-input">
+                            </div>
+                        </div>
+
+                        <!-- Person Glow & Border -->
+                        <div class="control-card">
+                            <div class="toggle-switch-wrapper">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title">Resplandor / Borde Neón</span>
+                                    <span class="toggle-subtitle">Delinea tu silueta en vivo</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="glowToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
+                            <div id="glowOptions" style="display: none; flex-direction: column; gap: 12px; margin-top: 6px;">
+                                <div class="color-picker-row">
+                                    <span>Color Neón:</span>
+                                    <input type="color" id="glowColor" value="#06b6d4" class="pro-color-input">
+                                </div>
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Grosor del Borde</span>
+                                        <span class="slider-val-badge" id="glowWidthBadge">4px</span>
+                                    </div>
+                                    <input type="range" id="glowWidth" min="1" max="15" value="4" class="pro-slider">
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- ==================== TAB 2: FILTROS & BELLEZA ==================== -->
+                    <section class="panel-section" id="tab-filters">
+                        <!-- Beauty & Skin Smoothing -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-sparkles"></i> Filtro de Belleza Facial</div>
+                            <div class="card-desc">Suavizado de piel y resplandor de iluminación cálida en tiempo real</div>
+                            <div class="slider-group">
+                                <div class="slider-label">
+                                    <span>Suavizado de Piel (Skin Smooth)</span>
+                                    <span class="slider-val-badge" id="beautyValBadge">0%</span>
+                                </div>
+                                <input type="range" id="beautySlider" min="0" max="100" value="0" class="pro-slider">
+                            </div>
+                        </div>
+
+                        <!-- Color Grading LUTs -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-film"></i> LUTs de Cine & Filtros</div>
+                            <div class="preset-grid">
+                                <button class="preset-chip active" data-lut="none">Original</button>
+                                <button class="preset-chip" data-lut="teal-orange">🎬 Teal & Orange</button>
+                                <button class="preset-chip" data-lut="noir">🎞️ Noir 35mm</button>
+                                <button class="preset-chip" data-lut="golden">🌅 Golden Hour</button>
+                                <button class="preset-chip" data-lut="cyberpunk">🌆 Cyberpunk</button>
+                                <button class="preset-chip" data-lut="vintage">📼 90s Vintage</button>
+                                <button class="preset-chip" data-lut="pastel">🌸 Pastel Soft</button>
+                                <button class="preset-chip" data-lut="clean">💎 Crisp Studio</button>
+                            </div>
+                        </div>
+
+                        <!-- Manual Sensor Adjustments -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-sliders"></i> Ajustes de Sensor</div>
+                            
+                            <div class="slider-group">
+                                <div class="slider-label"><span>Brillo</span><span class="slider-val-badge" id="brightVal">100%</span></div>
+                                <input type="range" id="brightSlider" min="50" max="160" value="100" class="pro-slider">
+                            </div>
+
+                            <div class="slider-group">
+                                <div class="slider-label"><span>Contraste</span><span class="slider-val-badge" id="contrastVal">100%</span></div>
+                                <input type="range" id="contrastSlider" min="50" max="160" value="100" class="pro-slider">
+                            </div>
+
+                            <div class="slider-group">
+                                <div class="slider-label"><span>Saturación</span><span class="slider-val-badge" id="satVal">100%</span></div>
+                                <input type="range" id="satSlider" min="0" max="200" value="100" class="pro-slider">
+                            </div>
+
+                            <div class="slider-group">
+                                <div class="slider-label"><span>Temperatura (Cálido/Frío)</span><span class="slider-val-badge" id="tempVal">0</span></div>
+                                <input type="range" id="tempSlider" min="-50" max="50" value="0" class="pro-slider">
+                            </div>
+
+                            <div class="slider-group">
+                                <div class="slider-label"><span>Viñeta Cinematográfica</span><span class="slider-val-badge" id="vignetteVal">0%</span></div>
+                                <input type="range" id="vignetteSlider" min="0" max="100" value="0" class="pro-slider">
+                            </div>
+
+                            <button id="resetAdjustmentsBtn" class="action-btn" style="width: 100%; justify-content: center; margin-top: 4px;">
+                                <i class="fas fa-rotate-left"></i> Restablecer Ajustes
+                            </button>
+                        </div>
+                    </section>
+
+                    <!-- ==================== TAB 3: OVERLAYS & LOWER THIRDS ==================== -->
+                    <section class="panel-section" id="tab-overlays">
+                        <!-- Lower Thirds Broadcast Banner -->
+                        <div class="control-card">
+                            <div class="toggle-switch-wrapper">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title">Lower Thirds (Banner TV/Stream)</span>
+                                    <span class="toggle-subtitle">Muestra tu nombre y cargo profesional</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="lowerThirdsToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
+                            <div id="lowerThirdsInputs" style="display: none; flex-direction: column; gap: 10px; margin-top: 6px;">
+                                <input type="text" id="ltNameInput" placeholder="Nombre completo (ej: Juan Pérez)" value="Creador de Contenido" class="pro-input">
+                                <input type="text" id="ltRoleInput" placeholder="Subtítulo / Rol" value="Streaming con EdmaCam Pro" class="pro-input">
+                                <input type="text" id="ltSocialInput" placeholder="Red social (ej: @miusuario)" value="@edmacampro" class="pro-input">
+                            </div>
+                        </div>
+
+                        <!-- Brand Logo Watermark -->
+                        <div class="control-card">
+                            <div class="toggle-switch-wrapper">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title">Logo / Marca de Agua</span>
+                                    <span class="toggle-subtitle">Inserta tu logo en la esquina</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="watermarkToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
+                            <div id="watermarkInputs" style="display: none; flex-direction: column; gap: 12px; margin-top: 6px;">
+                                <input type="file" id="watermarkFileInput" accept="image/*" class="pro-input">
+                                <div class="slider-group">
+                                    <div class="slider-label"><span>Opacidad</span><span class="slider-val-badge" id="wmOpacityBadge">85%</span></div>
+                                    <input type="range" id="wmOpacitySlider" min="20" max="100" value="85" class="pro-slider">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Picture in Picture (Camera Miniature) -->
+                        <div class="control-card">
+                            <div class="toggle-switch-wrapper">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-window-restore"></i> Cámara en Miniatura (PiP)</span>
+                                    <span class="toggle-subtitle">Pasa la cámara a una ventana flotante sobre el fondo</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="pipToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
+                            <div id="pipControls" style="display: none; flex-direction: column; gap: 12px; margin-top: 8px;">
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Tamaño de la Miniatura</span>
+                                        <span class="slider-val-badge" id="pipSizeBadge">28%</span>
+                                    </div>
+                                    <input type="range" id="pipSizeSlider" min="10" max="65" value="28" class="pro-slider">
+                                </div>
+
+                                <div class="slider-label"><span>Forma de la Miniatura</span></div>
+                                <select id="pipShapeSelect" class="pro-select">
+                                    <option value="rounded" selected>Cápsula Redondeada (16:9)</option>
+                                    <option value="vertical">Vertical 9:16 (Reels / TikTok / Shorts)</option>
+                                    <option value="circle">Círculo Flotante</option>
+                                    <option value="rectangle">Rectángulo Clásico 16:9</option>
+                                    <option value="square">Cuadrado 1:1</option>
+                                </select>
+
+                                <div class="slider-label"><span>Ubicación en Pantalla</span></div>
+                                <select id="pipPositionSelect" class="pro-select">
+                                    <option value="bottom-right" selected>Inferior Derecha</option>
+                                    <option value="bottom-left">Inferior Izquierda</option>
+                                    <option value="top-right">Superior Derecha</option>
+                                    <option value="top-left">Superior Izquierda</option>
+                                    <option value="center">Centro del Monitor</option>
+                                    <option value="custom">Posición Libre (Arrastrada)</option>
+                                </select>
+
+                                <div class="slider-label"><span>Color y Estilo de Borde</span></div>
+                                <div class="color-picker-row pip-border-options-row">
+                                    <input type="color" id="pipBorderColor" value="#6366f1" class="pro-color-input" title="Color sólido del borde (también usado en Pulso)">
+                                    <button type="button" class="pip-border-mode-btn argb-swatch-btn" data-border-mode="argb" id="pipRainbowBorderBtn" title="Arcoíris ARGB animado">
+                                        <span>ARGB</span>
+                                    </button>
+                                    <button type="button" class="pip-border-mode-btn cyber-swatch-btn" data-border-mode="cyber" title="Cyber Dual Neón (Cian / Fucsia)">
+                                        <span>CYBER</span>
+                                    </button>
+                                    <button type="button" class="pip-border-mode-btn pulse-swatch-btn" data-border-mode="pulse" title="Pulso Neón (respiración con tu color)">
+                                        <i class="fas fa-wave-square"></i>
+                                    </button>
+                                    <button type="button" class="pip-border-mode-btn none-swatch-btn" data-border-mode="none" title="Sin borde (cámara limpia)">
+                                        <i class="fas fa-ban"></i>
+                                    </button>
+                                </div>
+
+                                <div class="slider-group" id="pipBorderWidthGroup">
+                                    <div class="slider-label">
+                                        <span>Grosor del Borde</span>
+                                        <span class="slider-val-badge" id="pipBorderWidthBadge">4px</span>
+                                    </div>
+                                    <input type="range" id="pipBorderWidthSlider" min="2" max="10" value="4" class="pro-slider">
+                                </div>
+
+                                <div class="slider-label" style="margin-top: 6px;">
+                                    <span>Al Grabar en Video (MP4)</span>
+                                </div>
+                                <div class="preset-grid" style="grid-template-columns: 1fr 1fr; gap: 6px;">
+                                    <button type="button" id="pipRecModeFullBtn" class="preset-chip active" style="justify-content: center; padding: 7px 10px; font-size: 0.76rem;" title="Graba la pantalla completa de tu escritorio con la miniatura flotante encima">
+                                        <i class="fas fa-desktop"></i> Completo (Ambas)
+                                    </button>
+                                    <button type="button" id="pipRecModeCameraBtn" class="preset-chip" style="justify-content: center; padding: 7px 10px; font-size: 0.76rem;" title="Graba únicamente lo que muestra la cámara a pantalla completa con tus fondos y efectos (sin el escritorio)">
+                                        <i class="fas fa-camera"></i> Solo Cámara
+                                    </button>
+                                    <button type="button" id="pipRecModeSeparateBtn" class="preset-chip" style="grid-column: 1 / -1; justify-content: center; padding: 7px 10px; font-size: 0.76rem;" title="Graba simultáneamente dos archivos MP4 aparte: uno de tu pantalla y otro de tu cámara a pantalla completa">
+                                        <i class="fas fa-layer-group"></i> Pistas Aparte (Cámara + Pantalla)
+                                    </button>
+                                </div>
+
+                                <button id="nativePipBtn" class="action-btn" style="width: 100%; padding: 8px 12px; font-size: 0.8rem; justify-content: center; margin-top: 4px;" title="Mostrar tu escritorio de Windows en vivo como fondo y tu cámara en la esquina">
+                                    <i class="fas fa-desktop"></i> Capturar Escritorio (PiP)
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Face Mask with Emojis & Images -->
+                        <div class="control-card">
+                            <div class="toggle-switch-wrapper">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-face-grin-tongue-wink"></i> Máscara Facial (Emojis e Imágenes)</span>
+                                    <span class="toggle-subtitle">Tapa tu rostro con emojis, íconos o imágenes en tiempo real</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="emojiMaskToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
+                            <div id="emojiControls" style="display: none; flex-direction: column; gap: 12px; margin-top: 8px;">
+                                <div class="slider-label"><span>Selecciona tu Emoji o Ícono:</span></div>
+                                <div class="emoji-grid" id="emojiPickerGrid">
+                                    <button class="emoji-btn active" data-emoji="😎" title="Gafas Cool">😎</button>
+                                    <button class="emoji-btn" data-emoji="🤖" title="Robot">🤖</button>
+                                    <button class="emoji-btn" data-emoji="🎭" title="Máscara">🎭</button>
+                                    <button class="emoji-btn" data-emoji="🐱" title="Gato">🐱</button>
+                                    <button class="emoji-btn" data-emoji="🦊" title="Zorro">🦊</button>
+                                    <button class="emoji-btn" data-emoji="👽" title="Alien">👽</button>
+                                    <button class="emoji-btn" data-emoji="🤡" title="Payaso">🤡</button>
+                                    <button class="emoji-btn" data-emoji="🦄" title="Unicornio">🦄</button>
+                                    <button class="emoji-btn" data-emoji="😷" title="Mascarilla">😷</button>
+                                    <button class="emoji-btn" data-emoji="🐻" title="Oso">🐻</button>
+                                    <button class="emoji-btn" data-emoji="💀" title="Calavera">💀</button>
+                                    <button class="emoji-btn" data-emoji="🐶" title="Perro">🐶</button>
+                                    <button class="emoji-btn" data-emoji="👻" title="Fantasma">👻</button>
+                                    <button class="emoji-btn" data-emoji="💩" title="Caca Sonriente">💩</button>
+                                    <button class="emoji-btn" data-emoji="🤠" title="Cowboy">🤠</button>
+                                    <button class="emoji-btn" data-emoji="👾" title="Monstruo Retro">👾</button>
+                                    <button class="emoji-btn" data-emoji="🧛" title="Vampiro">🧛</button>
+                                    <button class="emoji-btn" data-emoji="👑" title="Corona">👑</button>
+                                    <button class="emoji-btn" data-emoji="🎃" title="Calabaza">🎃</button>
+                                    <button class="emoji-btn" data-emoji="😈" title="Diablo">😈</button>
+                                    <button class="emoji-btn" data-emoji="🐼" title="Panda">🐼</button>
+                                    <button class="emoji-btn" data-emoji="🦁" title="León">🦁</button>
+                                    <button class="emoji-btn" data-emoji="🐸" title="Rana">🐸</button>
+                                    <button class="emoji-btn" data-emoji="🗿" title="Moái">🗿</button>
+                                </div>
+
+                                <div class="slider-group">
+                                    <div class="slider-label"><span>Agregar Emoji o Texto propio:</span></div>
+                                    <div style="display: flex; gap: 8px;">
+                                        <input type="text" id="customEmojiInput" placeholder="Ej: 🤩, 🦊, 🔥..." maxlength="8" class="pro-input" style="flex: 1; text-align: center; font-size: 1.2rem;">
+                                        <button type="button" id="saveCustomEmojiBtn" class="action-btn" style="padding: 0 14px; white-space: nowrap;" title="Guardar emoji o texto en la cuadrícula">
+                                            <i class="fas fa-plus"></i> Guardar
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="slider-group">
+                                    <div class="slider-label"><span>Máscaras con Imágenes (PNG / SVG / Foto):</span></div>
+                                    <div class="emoji-grid" id="imageMaskGrid">
+                                        <button type="button" class="emoji-btn image-mask-btn" data-mask-id="pixel-glasses" title="Gafas Pixel">
+                                            <img src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 44'%3E%3Crect x='4' y='6' width='112' height='8' fill='%23111827'/%3E%3Crect x='12' y='14' width='42' height='22' fill='%23000'/%3E%3Crect x='66' y='14' width='42' height='22' fill='%23000'/%3E%3Crect x='54' y='14' width='12' height='8' fill='%23111827'/%3E%3Crect x='18' y='18' width='8' height='6' fill='%23fff'/%3E%3Crect x='28' y='24' width='6' height='4' fill='%23fff'/%3E%3Crect x='72' y='18' width='8' height='6' fill='%23fff'/%3E%3Crect x='82' y='24' width='6' height='4' fill='%23fff'/%3E%3C/svg%3E" alt="Gafas Pixel">
+                                        </button>
+                                        <button type="button" class="emoji-btn image-mask-btn" data-mask-id="3d-glasses" title="Gafas 3D Retro">
+                                            <img src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 48'%3E%3Crect x='4' y='6' width='112' height='36' rx='6' fill='%23e2e8f0' stroke='%2394a3b8' stroke-width='3'/%3E%3Crect x='12' y='12' width='42' height='24' rx='3' fill='%2306b6d4' fill-opacity='0.88'/%3E%3Crect x='66' y='12' width='42' height='24' rx='3' fill='%23ef4444' fill-opacity='0.88'/%3E%3Cpath d='M52 38 Q60 30 68 38' fill='none' stroke='%23cbd5e1' stroke-width='4'/%3E%3C/svg%3E" alt="Gafas 3D">
+                                        </button>
+                                        <button type="button" class="emoji-btn image-mask-btn" data-mask-id="censored" title="Barra Censored">
+                                            <img src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 140 44'%3E%3Crect x='4' y='6' width='132' height='32' rx='4' fill='%23050505' stroke='%23ef4444' stroke-width='2'/%3E%3Ctext x='70' y='27' font-family='Arial,sans-serif' font-weight='900' font-size='18' fill='%23ef4444' text-anchor='middle' letter-spacing='2'%3ECENSORED%3C/text%3E%3C/svg%3E" alt="Censored">
+                                        </button>
+                                        <button type="button" class="emoji-btn image-mask-btn" data-mask-id="anonymous" title="Máscara Anonymous">
+                                            <img src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 120'%3E%3Cpath d='M50 6 C22 6 12 28 14 60 C16 92 34 114 50 114 C66 114 84 92 86 60 C88 28 78 6 50 6 Z' fill='%23f8fafc' stroke='%231e293b' stroke-width='3'/%3E%3Cpath d='M24 40 Q36 33 44 42' fill='none' stroke='%230f172a' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M56 42 Q64 33 76 40' fill='none' stroke='%230f172a' stroke-width='4' stroke-linecap='round'/%3E%3Cellipse cx='35' cy='48' rx='7' ry='4' fill='%230f172a'/%3E%3Cellipse cx='65' cy='48' rx='7' ry='4' fill='%230f172a'/%3E%3Cpath d='M28 74 Q42 66 50 75 Q58 66 72 74 Q60 77 50 79 Q40 77 28 74 Z' fill='%230f172a'/%3E%3Cpath d='M45 88 L50 105 L55 88 Z' fill='%230f172a'/%3E%3C/svg%3E" alt="Anonymous">
+                                        </button>
+                                        <button type="button" class="emoji-btn image-mask-btn" data-mask-id="cyber-cyan" title="Máscara Cyber Cian">
+                                            <img src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 100'%3E%3Cpath d='M16 32 L34 16 L86 16 L104 32 L96 76 L60 94 L24 76 Z' fill='%231e293b' stroke='%2322d3ee' stroke-width='3'/%3E%3Ccircle cx='34' cy='62' r='14' fill='%230f172a' stroke='%2322d3ee' stroke-width='3'/%3E%3Ccircle cx='86' cy='62' r='14' fill='%230f172a' stroke='%2322d3ee' stroke-width='3'/%3E%3Crect x='48' y='44' width='24' height='32' rx='6' fill='%230f172a' stroke='%2364748b' stroke-width='2'/%3E%3Cline x1='52' y1='54' x2='68' y2='54' stroke='%2322d3ee' stroke-width='2'/%3E%3Cline x1='52' y1='62' x2='68' y2='62' stroke='%2322d3ee' stroke-width='2'/%3E%3C/svg%3E" alt="Cyber Cian">
+                                        </button>
+                                        <button type="button" class="emoji-btn image-mask-btn" data-mask-id="cyber-gold" title="Máscara Cyber Oro">
+                                            <img src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 100'%3E%3Cpath d='M16 32 L34 16 L86 16 L104 32 L96 76 L60 94 L24 76 Z' fill='%2318181b' stroke='%23f59e0b' stroke-width='3'/%3E%3Ccircle cx='34' cy='62' r='14' fill='%2309090b' stroke='%23f59e0b' stroke-width='3'/%3E%3Ccircle cx='86' cy='62' r='14' fill='%2309090b' stroke='%23f59e0b' stroke-width='3'/%3E%3Crect x='48' y='44' width='24' height='32' rx='6' fill='%2309090b' stroke='%23fbbf24' stroke-width='2'/%3E%3Cline x1='52' y1='54' x2='68' y2='54' stroke='%23f59e0b' stroke-width='2'/%3E%3Cline x1='52' y1='62' x2='68' y2='62' stroke='%23f59e0b' stroke-width='2'/%3E%3C/svg%3E" alt="Cyber Oro">
+                                        </button>
+                                    </div>
+                                    <input type="file" id="maskImageFileInput" accept="image/png,image/svg+xml,image/jpeg,image/webp,image/gif" style="display: none;">
+                                    <button type="button" id="uploadMaskImageBtn" class="action-btn" style="width: 100%; justify-content: center; margin-top: 8px; padding: 8px 12px; font-size: 0.78rem;">
+                                        <i class="fas fa-image"></i> Subir Nueva Imagen / Máscara
+                                    </button>
+                                </div>
+
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Tamaño de la Máscara</span>
+                                        <span class="slider-val-badge" id="emojiSizeBadge">100%</span>
+                                    </div>
+                                    <input type="range" id="emojiSizeSlider" min="50" max="250" value="100" class="pro-slider">
+                                </div>
+
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Ancho de la Máscara</span>
+                                        <span class="slider-val-badge" id="emojiWidthBadge">100%</span>
+                                    </div>
+                                    <input type="range" id="emojiWidthSlider" min="50" max="200" value="100" class="pro-slider">
+                                </div>
+
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Ajuste de Altura (Posición Y)</span>
+                                        <span class="slider-val-badge" id="emojiOffsetYBadge">0px</span>
+                                    </div>
+                                    <input type="range" id="emojiOffsetYSlider" min="-100" max="100" value="0" class="pro-slider">
+                                </div>
+
+                                <div class="toggle-switch-wrapper">
+                                    <div class="toggle-switch-label">
+                                        <span class="toggle-title" style="font-size: 0.8rem;">Auto-Seguimiento de Cara</span>
+                                        <span class="toggle-subtitle">El emoji sigue tus movimientos faciales</span>
+                                    </div>
+                                    <label class="switch">
+                                        <input type="checkbox" id="emojiAutoTrackToggle" checked>
+                                        <span class="slider-switch"></span>
+                                    </label>
+                                </div>
+
+                                <div class="toggle-switch-wrapper">
+                                    <div class="toggle-switch-label">
+                                        <span class="toggle-title" style="font-size: 0.8rem;">Movimiento de Labios en Vivo</span>
+                                        <span class="toggle-subtitle">El emoji mueve la boca al ritmo de tus labios</span>
+                                    </div>
+                                    <label class="switch">
+                                        <input type="checkbox" id="emojiLipSyncToggle" checked>
+                                        <span class="slider-switch"></span>
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- ==================== TAB 4: TELEPROMPTER ==================== -->
+                    <section class="panel-section" id="tab-teleprompter">
+                        <div class="control-card">
+                            <div class="toggle-switch-wrapper">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title">Teleprompter en Pantalla</span>
+                                    <span class="toggle-subtitle">Lee tu guion mirando a la cámara</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="prompterToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
+                            <div style="display: flex; gap: 8px; margin-top: 6px;">
+                                <button id="prompterPlayBtn" class="action-btn" style="flex: 1; justify-content: center;">
+                                    <i class="fas fa-play"></i> Play
+                                </button>
+                                <button id="prompterRestartBtn" class="action-btn" style="justify-content: center;">
+                                    <i class="fas fa-rotate-left"></i>
+                                </button>
+                                <button id="prompterMirrorBtn" class="action-btn" title="Modo Espejo (Flip H)">
+                                    <i class="fas fa-arrows-left-right"></i>
+                                </button>
+                            </div>
+
+                            <div class="slider-group">
+                                <div class="slider-label">
+                                    <span>Velocidad de Lectura</span>
+                                    <span class="slider-val-badge" id="prompterSpeedBadge">Media</span>
+                                </div>
+                                <input type="range" id="prompterSpeedSlider" min="1" max="10" value="4" class="pro-slider">
+                            </div>
+
+                            <div class="slider-group">
+                                <div class="slider-label">
+                                    <span>Tamaño del Texto</span>
+                                    <span class="slider-val-badge" id="prompterFontBadge">22px</span>
+                                </div>
+                                <input type="range" id="prompterFontSlider" min="16" max="38" value="22" class="pro-slider">
+                            </div>
+
+                            <div class="slider-group">
+                                <div class="slider-label"><span>Editor de Guion</span></div>
+                                <textarea id="prompterTextArea" class="pro-input" style="height: 140px; resize: vertical; line-height: 1.5; font-size: 0.9rem;">¡Hola a todos! Bienvenidos a este video grabado con EdmaCam Pro 3.1. 
+Hoy vamos a repasar las características más importantes de este proyecto y cómo puedes sacarle el máximo provecho a cada una de sus funciones.</textarea>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- ==================== TAB 5: AUDIO & SOUNDBOARD ==================== -->
+                    <section class="panel-section" id="tab-audio">
+                        <div class="control-card">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                                <div class="card-title" style="margin-bottom: 0;"><i class="fas fa-microphone"></i> Dispositivo de Entrada</div>
+                                <button id="refreshAudioDevicesBtn" class="action-btn" style="padding: 4px 10px; font-size: 0.72rem; height: 28px;" title="Buscar micrófonos recién conectados">
+                                    <i class="fas fa-rotate"></i> Refrescar
+                                </button>
+                            </div>
+                            <select id="audioDeviceSelect" class="pro-select">
+                                <option value="">🎙️ Micrófono Predeterminado del Sistema</option>
+                            </select>
+
+                            <!-- Live Microphone Level Test Bar -->
+                            <div class="audio-test-box" style="margin-top: 12px; padding: 10px 14px; background: rgba(0,0,0,0.28); border-radius: var(--radius-md); border: 1px solid var(--border-subtle);">
+                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                                    <span style="font-size: 0.75rem; color: var(--text-muted); font-weight: 500;">
+                                        <i class="fas fa-wave-square" style="color: var(--accent-emerald); margin-right: 4px;"></i> Nivel de Entrada (Prueba en Vivo):
+                                    </span>
+                                    <span id="tabVuLevelText" style="font-size: 0.72rem; color: var(--accent-emerald); font-family: monospace; font-weight: 600;">0%</span>
+                                </div>
+                                <div style="height: 10px; width: 100%; background: rgba(255,255,255,0.06); border-radius: 6px; overflow: hidden; border: 1px solid rgba(255,255,255,0.06); position: relative;">
+                                    <div id="tabVuBarFill" style="height: 100%; width: 0%; background: linear-gradient(90deg, #10b981 0%, #34d399 50%, #f59e0b 80%, #ef4444 100%); border-radius: 6px; transition: width 60ms linear; box-shadow: 0 0 10px rgba(16, 185, 129, 0.4);"></div>
+                                </div>
+                            </div>
+                            
+                            <div class="toggle-switch-wrapper" style="margin-top: 12px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title">Supresión de Ruido / Eco</span>
+                                    <span class="toggle-subtitle">Desactívalo para micrófonos de estudio como el M13</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="noiseCancelToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- Audio Externo / Sonido del Sistema (PC / Videos / Redes Sociales) -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-volume-high"></i> Audio del Sistema y Videos (PC / Redes)</div>
+                            <div class="card-desc">Mezcla el sonido de videos (redes sociales, YouTube, música o juegos) junto con tu micrófono en la grabación:</div>
+
+                            <div class="toggle-switch-wrapper" style="margin-top: 10px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title">Mezclar Audio Externo / PC</span>
+                                    <span class="toggle-subtitle">Graba el audio de lo que estés viendo en la PC</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="systemAudioToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
+                            <div id="systemAudioControls" style="display: none; flex-direction: column; gap: 10px; margin-top: 12px; border-top: 1px solid var(--border-subtle); padding-top: 12px;">
+                                <div class="slider-label"><span>Fuente de Audio Externo / Sistema</span></div>
+                                <select id="systemAudioSourceSelect" class="pro-select">
+                                    <option value="loopback">🖥️ Sonido del Sistema (Todo lo que suena en el PC)</option>
+                                </select>
+
+                                <div class="slider-group" style="margin-top: 4px;">
+                                    <div class="slider-label">
+                                        <span>Volumen del Audio Externo</span>
+                                        <span id="systemAudioVolBadge" class="slider-value">80%</span>
+                                    </div>
+                                    <input type="range" id="systemAudioVolSlider" min="0" max="150" value="80" class="pro-slider">
+                                </div>
+
+                                <!-- Live System Audio VU meter -->
+                                <div class="audio-test-box" style="margin-top: 4px; padding: 8px 12px; background: rgba(0,0,0,0.28); border-radius: var(--radius-md); border: 1px solid var(--border-subtle);">
+                                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                                        <span style="font-size: 0.72rem; color: var(--text-muted); font-weight: 500;">
+                                            <i class="fas fa-signal" style="color: var(--accent-cyan); margin-right: 4px;"></i> Nivel de Audio del Video/PC:
+                                        </span>
+                                        <span id="systemVuLevelText" style="font-size: 0.70rem; color: var(--accent-cyan); font-family: monospace; font-weight: 600;">0%</span>
+                                    </div>
+                                    <div style="height: 8px; width: 100%; background: rgba(255,255,255,0.06); border-radius: 4px; overflow: hidden; border: 1px solid rgba(255,255,255,0.06); position: relative;">
+                                        <div id="systemVuBarFill" style="height: 100%; width: 0%; background: linear-gradient(90deg, #06b6d4 0%, #3b82f6 70%, #ec4899 100%); border-radius: 4px; transition: width 60ms linear; box-shadow: 0 0 10px rgba(6, 182, 212, 0.4);"></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Soundboard Grid -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-music"></i> Soundboard en Vivo</div>
+                            <div class="card-desc">Efectos de sonido sintetizados que se mezclan directo en la grabación:</div>
+                            <div class="soundboard-grid">
+                                <button class="sound-pad" data-sound="applause"><i class="fas fa-hands-clapping"></i><span>Aplausos</span></button>
+                                <button class="sound-pad" data-sound="ding"><i class="fas fa-bell"></i><span>Campana Ding</span></button>
+                                <button class="sound-pad" data-sound="drum"><i class="fas fa-drum"></i><span>Redoble</span></button>
+                                <button class="sound-pad" data-sound="airhorn"><i class="fas fa-bullhorn"></i><span>Airhorn</span></button>
+                                <button class="sound-pad" data-sound="success"><i class="fas fa-trophy"></i><span>Éxito</span></button>
+                                <button class="sound-pad" data-sound="beep"><i class="fas fa-satellite-dish"></i><span>Bip Sensor</span></button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- ==================== TAB 6: CÁMARA & SETUP ==================== -->
+                    <section class="panel-section" id="tab-camera">
+                        <div class="control-card">
+                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                                <div class="card-title"><i class="fas fa-video"></i> Selección de Cámara</div>
+                                <button id="refreshDevicesBtn" class="action-btn" style="padding: 4px 10px; font-size: 0.72rem; height: 28px;" title="Buscar cámaras y teléfonos recién conectados">
+                                    <i class="fas fa-arrows-rotate"></i> <span>Refrescar</span>
+                                </button>
+                            </div>
+
+                            <select id="cameraDeviceSelect" class="pro-select">
+                                <option value="">Detectando cámaras...</option>
+                            </select>
+
+                            <!-- Phone Camera Quick Actions -->
+                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px;">
+                                <button id="quickConnectUsbBtn" class="action-btn btn-active-primary" style="justify-content: center; font-size: 0.76rem;" title="Conectar cámara de teléfono por cable USB (ADB con latencia cero)">
+                                    <i class="fas fa-bolt"></i> <span>USB (1 Clic)</span>
+                                </button>
+                                <button id="openPhoneCamModalBtn" class="action-btn" style="justify-content: center; font-size: 0.76rem; background: rgba(6, 182, 212, 0.12); border-color: rgba(6, 182, 212, 0.35); color: var(--accent-cyan);" title="Abrir asistente para conectar cámara de celular">
+                                    <i class="fas fa-mobile-screen"></i> <span>Móvil APK / Wi-Fi</span>
+                                </button>
+                            </div>
+
+                            <!-- Direct IP Camera Stream Controls (Toggleable) -->
+                            <div id="ipCamControls" class="slider-group" style="display: none; padding: 10px; background: rgba(0,0,0,0.3); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
+                                <div class="slider-label"><span style="color: var(--accent-cyan); font-weight: 600;">📡 Dirección IP del Celular (mírala arriba en la pantalla del teléfono):</span></div>
+                                <div style="display: flex; gap: 8px;">
+                                    <input type="text" id="ipCamUrlInput" placeholder="http://192.168.0.X:8080/video" class="pro-input" style="flex: 1; font-family: 'JetBrains Mono', monospace; font-size: 0.76rem;">
+                                    <button id="connectIpCamBtn" class="action-btn btn-active-primary" style="padding: 0 14px; white-space: nowrap;">
+                                        <i class="fas fa-plug"></i> Conectar
+                                    </button>
+                                </div>
+                                <div style="font-size: 0.72rem; color: #94a3b8; margin-top: 4px;">
+                                    Ejemplo: Si tu móvil muestra <code>http://192.168.0.25:8080/video</code>, escríbelo aquí arriba.
+                                </div>
+                            </div>
+
+                            <div class="slider-label" style="margin-top: 6px;"><span>Resolución y Tasa de Cuadros (Sensor)</span></div>
+                            <select id="resQualitySelect" class="pro-select">
+                                <option value="2160">🎥 Ultra HD 4K (2160p - 30 FPS)</option>
+                                <option value="1080">🎬 Full HD (1080p - 30/60 FPS según tu cámara)</option>
+                                <option value="720" selected>⚡ HD (720p @ 60 FPS - Máxima Fluidez Recomendada)</option>
+                                <option value="480">📱 SD (480p - Modo Rápido 60 FPS)</option>
+                            </select>
+                            <span class="card-desc" style="margin-top: 4px; font-size: 0.72rem; color: var(--accent-cyan); line-height: 1.4;">
+                                💡 Consejo Pro: El sistema prioriza la resolución elegida (4K/1080p) y ajusta automáticamente los FPS que soporte tu cámara. En 720p se desbloquean los 60 FPS reales.
+                            </span>
+                        </div>
+                        
+
+                        <!-- Storage Location Card -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-folder-open"></i> Carpeta de Guardado (Fotos y Videos)</div>
+                            <div class="card-desc">Carpeta en tu computadora donde se guardarán todas tus grabaciones de EdmaCam Pro:</div>
+                            <div style="display: flex; gap: 8px; margin-top: 8px;">
+                                <input type="text" id="storagePathInput" class="pro-input" readonly placeholder="Carpeta no seleccionada..." style="flex: 1; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; text-overflow: ellipsis; cursor: default;">
+                                <button id="selectStorageDirBtn" class="action-btn btn-active-primary" style="padding: 0 14px; white-space: nowrap;" title="Cambiar Carpeta en Windows">
+                                    <i class="fas fa-folder-tree"></i> Elegir Carpeta
+                                </button>
+                            </div>
+                            <div style="display: flex; gap: 8px; margin-top: 8px;">
+                                <button id="openStorageDirBtn" class="action-btn" style="flex: 1; justify-content: center; font-size: 0.8rem;" title="Abrir esta carpeta en el Explorador de Windows">
+                                    <i class="fas fa-arrow-up-right-from-square"></i> Abrir en Explorador
+                                </button>
+                            </div>
+                            <div class="toggle-switch-wrapper" style="margin-top: 10px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title">Preguntar siempre dónde guardar</span>
+                                    <span class="toggle-subtitle">Abre el diálogo de Windows para elegir carpeta y nombre cada vez</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="alwaysPromptSaveToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
+                            <div style="margin-top: 10px; display: flex; gap: 8px; font-size: 0.72rem;">
+                                <div style="flex: 1; padding: 6px 10px; background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.3); border-radius: var(--radius-sm); color: #4ade80; display: flex; align-items: center; gap: 6px;">
+                                    <i class="fas fa-file-video"></i> Video: <strong>MP4 (H.264 / 60 FPS)</strong>
+                                </div>
+                                <div style="flex: 1; padding: 6px 10px; background: rgba(99, 102, 241, 0.12); border: 1px solid rgba(99, 102, 241, 0.3); border-radius: var(--radius-sm); color: #a5b4fc; display: flex; align-items: center; gap: 6px;">
+                                    <i class="fas fa-file-image"></i> Foto: <strong>PNG (Lossless HD)</strong>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Theme Selector Card -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-palette"></i> Tema de la Suite</div>
+                            <div class="card-desc">Personaliza la interfaz visual del estudio a tu gusto:</div>
+                            <div style="display: flex; gap: 8px; margin-top: 8px;">
+                                <button id="themeDarkBtn" class="action-btn" style="flex: 1; justify-content: center;">
+                                    <i class="fas fa-moon"></i> Modo Oscuro
+                                </button>
+                                <button id="themeLightBtn" class="action-btn" style="flex: 1; justify-content: center;">
+                                    <i class="fas fa-sun"></i> Modo Claro
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Digital Zoom & Framing -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-magnifying-glass"></i> Zoom Digital & Encuadre</div>
+                            <div class="slider-group">
+                                <div class="slider-label">
+                                    <span>Zoom Óptico/Digital</span>
+                                    <span class="slider-val-badge" id="zoomValBadge">1.0x</span>
+                                </div>
+                                <input type="range" id="zoomSlider" min="10" max="30" value="10" class="pro-slider">
+                            </div>
+
+                            <div style="display: flex; gap: 8px;">
+                                <button id="flipHBtn" class="action-btn" style="flex: 1; justify-content: center;" title="Espejo Horizontal">
+                                    <i class="fas fa-arrows-left-right"></i> Espejo H
+                                </button>
+                                <button id="flipVBtn" class="action-btn" style="flex: 1; justify-content: center;" title="Espejo Vertical">
+                                    <i class="fas fa-arrows-up-down"></i> Espejo V
+                                </button>
+                            </div>
+
+                            <div class="slider-group" style="margin-top: 6px;">
+                                <div class="slider-label"><span>Rotación Libre</span><span class="slider-val-badge" id="rotValBadge">0°</span></div>
+                                <input type="range" id="rotationSlider" min="0" max="360" value="0" class="pro-slider">
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </aside>
+
+            <!-- ==================== CENTER STAGE (BROADCAST MONITOR) ==================== -->
+            <main class="studio-stage">
+                <div class="stage-viewport-wrapper">
+                    <div class="canvas-container ratio-16-9" id="canvasContainer">
+                        <!-- Reference Monitor HUD Top Bar -->
+                        <div class="monitor-hud-top">
+                            <span class="hud-badge hud-rec" id="hudRecTag" style="display: none;">
+                                <i class="fas fa-circle"></i> REC
+                            </span>
+                            <span class="hud-badge hud-live">
+                                <i class="fas fa-satellite-dish"></i> ON AIR
+                            </span>
+                            <span class="hud-badge hud-res" id="hudResTag">
+                                720p60 • RAW LIVE
+                            </span>
+                        </div>
+
+                        <!-- Direct Zero-Latency Hardware Video -->
+                        <video id="webcamVideo" autoplay playsinline muted></video>
+                        <!-- Main Master Output Canvas -->
+                        <canvas id="outputCanvas"></canvas>
+
+                        <!-- Rule of Thirds Professional Viewfinder Grid -->
+                        <div class="rule-of-thirds-grid" id="thirdsGrid">
+                            <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+                            <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+                            <div class="grid-cell"></div><div class="grid-cell"></div><div class="grid-cell"></div>
+                        </div>
+
+                        <!-- Lower Thirds TV Banner Overlay -->
+                        <div class="lower-thirds-overlay" id="lowerThirdsBanner">
+                            <div class="lt-main-badge" id="ltMainText">Creador de Contenido</div>
+                            <div class="lt-sub-badge">
+                                <span id="ltSubText">Streaming con EdmaCam Pro</span>
+                                <i class="fas fa-at"></i>
+                                <span id="ltSocialText">edmacampro</span>
+                            </div>
+                        </div>
+
+                        <!-- Watermark Overlay Element -->
+                        <img id="watermarkImg" class="watermark-overlay" alt="Watermark Logo">
+
+                        <!-- Teleprompter Floating Stage Window -->
+                        <div class="teleprompter-stage-window" id="prompterWindow">
+                            <div class="prompter-header" id="prompterHeader" title="Haz clic y arrastra para mover el teleprompter">
+                                <span><i class="fas fa-up-down-left-right" style="opacity: 0.6; margin-right: 5px;"></i> TELEPROMPTER EN VIVO • EDMACAM PRO</span>
+                                <span id="prompterStatusBadge">PAUSADO</span>
+                            </div>
+                            <div class="prompter-scroller" id="prompterScroller">
+                                <div class="prompter-focal-line" title="Línea focal de mirada a cámara"></div>
+                                <div class="prompter-text-body" id="prompterTextDisplay"></div>
+                            </div>
+                            <!-- Resize Handle: jala con el cursor para cambiar tamaño -->
+                            <div class="prompter-resizer" id="prompterResizer" title="Haz clic y jala con el cursor para expandir o achicar el teleprompter">
+                                <i class="fas fa-up-right-and-down-left-from-center"></i>
+                            </div>
+                        </div>
+
+                        <!-- Shutter Flash FX -->
+                        <div class="shutter-flash" id="shutterFlash"></div>
+                    </div>
+                </div>
+
+                <!-- Hidden Processing Elements -->
+                <video id="screenShareVideo" autoplay playsinline muted style="display: none;"></video>
+                <canvas id="maskCanvas" style="display: none;"></canvas>
+                <canvas id="bgCanvas" style="display: none;"></canvas>
+
+                <!-- Floating Studio Action Bar (Hero Cockpit) -->
+                <div class="studio-action-bar">
+                    <!-- Toggle Camera -->
+                    <button id="toggleCameraBtn" class="action-btn btn-active-primary" title="Iniciar/Detener Cámara">
+                        <i class="fas fa-video"></i>
+                        <span id="cameraBtnText">Iniciar Cámara</span>
+                    </button>
+
+                    <!-- Toggle Mic -->
+                    <button id="toggleMicBtn" class="action-btn btn-circle" title="Silenciar / Activar Micrófono">
+                        <i class="fas fa-microphone"></i>
+                    </button>
+
+                    <div class="action-bar-divider"></div>
+
+                    <!-- Screen Share -->
+                    <button id="screenShareBtn" class="action-btn" title="Compartir Pantalla (Modo Tutorial / Stream)">
+                        <i class="fas fa-desktop"></i>
+                        <span>Pantalla</span>
+                    </button>
+
+                    <!-- Snapshot Photo Button -->
+                    <button id="takeSnapshotBtn" class="action-btn btn-circle btn-snapshot-action" title="Tomar Foto en Alta Definición">
+                        <i class="fas fa-camera"></i>
+                    </button>
+
+                    <!-- Big Master REC Button -->
+                    <button id="masterRecBtn" class="action-btn btn-rec-master" title="Iniciar Grabación de Video en Formato MP4">
+                        <i class="fas fa-circle"></i>
+                        <span id="recBtnLabel">GRABAR MP4</span>
+                    </button>
+
+                    <!-- Pause/Resume REC Button -->
+                    <button id="masterPauseRecBtn" class="action-btn btn-pause-rec" title="Pausar o Reanudar Grabación" style="display: none;">
+                        <i id="masterPauseIcon" class="fas fa-pause"></i>
+                        <span id="masterPauseLabel">Pausar</span>
+                    </button>
+
+                    <div class="action-bar-divider"></div>
+
+                    <!-- Aspect Ratio Switcher -->
+                    <button id="cycleRatioBtn" class="action-btn" title="Cambiar Formato de Grabación (16:9 / 9:16 / 9:18)">
+                        <i class="fas fa-crop-simple"></i>
+                        <span id="ratioBtnLabel">16:9</span>
+                    </button>
+
+                    <!-- Toggle Camera Miniature (PiP) -->
+                    <button id="quickPipBtn" class="action-btn btn-circle" title="Cámara en Miniatura (PiP)">
+                        <i class="fas fa-window-restore"></i>
+                    </button>
+
+                    <!-- Toggle Emoji Mask -->
+                    <button id="quickEmojiBtn" class="action-btn btn-circle" title="Máscara Facial con Emojis">
+                        <i class="fas fa-face-grin-tongue-wink"></i>
+                    </button>
+
+                    <!-- Toggle Prompter -->
+                    <button id="quickPrompterBtn" class="action-btn btn-circle" title="Mostrar/Ocultar Teleprompter">
+                        <i class="fas fa-scroll"></i>
+                    </button>
+
+                    <!-- Toggle Gallery -->
+                    <button id="quickGalleryBtn" class="action-btn btn-circle" title="Ver Grabaciones y Capturas">
+                        <i class="fas fa-photo-film"></i>
+                    </button>
+                </div>
+            </main>
+        </div>
+
+        <!-- ==================== MEDIA GALLERY BOTTOM DRAWER ==================== -->
+        <div class="gallery-drawer" id="galleryDrawer">
+            <div class="drawer-header">
+                <div class="drawer-title">
+                    <i class="fas fa-photo-film"></i>
+                    <span>Galería de Grabaciones • EdmaCam Pro</span>
+                </div>
+                <div style="display: flex; gap: 8px;">
+                    <button id="galleryOpenFolderBtn" class="action-btn" style="padding: 6px 14px; font-size: 0.78rem;" title="Abrir carpeta donde se guardan los archivos">
+                        <i class="fas fa-folder"></i> <span id="galleryFolderBtnText">Carpeta de Guardado</span>
+                    </button>
+                    <button id="clearGalleryBtn" class="action-btn" style="padding: 6px 14px; font-size: 0.78rem;">
+                        <i class="fas fa-trash"></i> Limpiar Todo
+                    </button>
+                    <button id="closeGalleryBtn" class="btn-icon-glass" title="Cerrar">
+                        <i class="fas fa-xmark"></i>
+                    </button>
+                </div>
+            </div>
+            <div class="drawer-grid" id="galleryGrid">
+                <!-- Recorded media will be rendered here dynamically -->
+                <div id="galleryEmptyState" class="gallery-empty-state">
+                    <i class="fas fa-film gallery-empty-icon"></i>
+                    <div>
+                        <div style="font-weight: 700; font-size: 1rem; color: var(--text-main); margin-bottom: 4px;">Sin grabaciones aún</div>
+                        <div style="font-size: 0.82rem;">Presiona "GRABAR" o toma una captura de foto para comenzar tu biblioteca de EdmaCam Pro.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==================== SHORTCUTS MODAL ==================== -->
+        <div class="modal-backdrop" id="shortcutsModal">
+            <div class="modal-box">
+                <div class="modal-box-header">
+                    <h2><i class="fas fa-keyboard"></i> EdmaCam Pro - Atajos de Teclado</h2>
+                    <button id="closeShortcutsBtn" class="btn-icon-glass"><i class="fas fa-xmark"></i></button>
+                </div>
+                <div class="shortcuts-table">
+                    <div class="shortcut-row"><span>Iniciar / Detener Cámara</span><kbd>ESPACIO</kbd></div>
+                    <div class="shortcut-row"><span>Iniciar / Detener Grabación</span><kbd>R</kbd></div>
+                    <div class="shortcut-row"><span>Tomar Foto / Captura HD</span><kbd>S</kbd></div>
+                    <div class="shortcut-row"><span>Activar Cámara en Miniatura (PiP)</span><kbd>K</kbd></div>
+                    <div class="shortcut-row"><span>Máscara Facial con Emojis</span><kbd>E</kbd></div>
+                    <div class="shortcut-row"><span>Compartir Pantalla</span><kbd>P</kbd></div>
+                    <div class="shortcut-row"><span>Activar/Desactivar Teleprompter</span><kbd>T</kbd></div>
+                    <div class="shortcut-row"><span>Alternar Guía de Tercios</span><kbd>G</kbd></div>
+                    <div class="shortcut-row"><span>Modo Pantalla Completa</span><kbd>F</kbd></div>
+                    <div class="shortcut-row"><span>Silenciar / Activar Micrófono</span><kbd>M</kbd></div>
+                    <div class="shortcut-row"><span>Cambiar Tema (Obsidian / Day)</span><kbd>U</kbd></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==================== PHONE CAMERA ASSISTANT MODAL ==================== -->
+        <div class="modal-backdrop" id="phoneCamModal">
+            <div class="modal-box" style="max-width: 640px;">
+                <div class="modal-box-header">
+                    <h2><i class="fas fa-mobile-screen-button"></i> Conectar Cámara de Teléfono Móvil</h2>
+                    <button id="closePhoneCamBtn" class="btn-icon-glass"><i class="fas fa-xmark"></i></button>
+                </div>
+                <div class="modal-phone-content" style="display: flex; flex-direction: column; gap: 14px;">
+                    <p style="font-size: 0.85rem; color: var(--text-secondary); line-height: 1.5;">
+                        Las cámaras de los teléfonos móviles actuales ofrecen lentes de hasta 4K y 60 FPS con sensores ópticos muy superiores a cualquier webcam USB común. Puedes conectar tu teléfono (Android o iPhone) a <strong>EdmaCam Pro</strong> con cualquiera de estos métodos:
+                    </p>
+
+                    <!-- Method 1: EdmaCam Mobile APK (Official In-House Solution) -->
+                    <div class="phone-method-card" style="border-color: rgba(6, 182, 212, 0.5); background: rgba(6, 182, 212, 0.06);">
+                        <div class="method-header">
+                            <span class="method-badge pro" style="background: linear-gradient(135deg, var(--accent-cyan), var(--primary));">NUESTRA APP OFICIAL (USB O WI-FI • 60 FPS • SIN PUBLICIDAD)</span>
+                            <h3><i class="fas fa-mobile-screen-button" style="color: var(--accent-cyan);"></i> Opción 1: EdmaCam Mobile APK (Recomendado)</h3>
+                        </div>
+                        <p>Nuestra aplicación nativa para Android diseñada específicamente para transmitir a EdmaCam Pro por cable USB con latencia cero o por red Wi-Fi.</p>
+                        
+                        <!-- Real-time USB Status Badges -->
+                        <div style="display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap;">
+                            <span id="edmaUsbStatusBadge" class="hud-badge" style="background: rgba(0,0,0,0.4); border: 1px solid var(--border-subtle); padding: 4px 10px;">
+                                <i class="fab fa-android" style="color: #94a3b8;"></i> Cable USB: Comprobando conexión...
+                            </span>
+                            <span class="hud-badge" style="background: rgba(0,0,0,0.4); border: 1px solid var(--border-subtle); padding: 4px 10px;">
+                                <i class="fas fa-network-wired" style="color: var(--accent-cyan);"></i> Puerto: 8080
+                            </span>
+                        </div>
+
+                        <ol class="method-steps">
+                            <li><strong>Conexión USB de Alta Velocidad:</strong> Conecta tu teléfono con cable USB (con <em>Depuración USB</em> activa), abre la app en el teléfono y pulsa el botón <strong>"⚡ Conectar por USB"</strong>.</li>
+                            <li><strong>Conexión Wi-Fi:</strong> Abre la app en tu teléfono y usa la dirección IP que muestra en pantalla (ej: <code>http://192.168.1.X:8080/video</code>).</li>
+                        </ol>
+
+                        <!-- Action Controls Row -->
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px;">
+                            <button id="modalConnectUsbBtn" class="action-btn btn-active-primary" style="justify-content: center;" title="Conectar inmediatamente por cable USB">
+                                <i class="fas fa-bolt"></i> ⚡ Conectar por USB (1 Clic)
+                            </button>
+                            <button id="modalQuickWifiBtn" class="action-btn" style="justify-content: center; background: rgba(6, 182, 212, 0.2); border-color: var(--accent-cyan); color: #fff;" title="Conectar por red local Wi-Fi">
+                                <i class="fas fa-wifi"></i> 📡 Conectar por Wi-Fi (IP)
+                            </button>
+                        </div>
+
+                        <!-- Mobile App Install / Transfer Row -->
+                        <div style="display: flex; gap: 8px; margin-top: 8px;">
+                            <button id="modalInstallApkBtn" class="action-btn" style="flex: 1; justify-content: center; font-size: 0.78rem;" title="Instalar EdmaCamMobile.apk directamente en tu celular conectado por USB">
+                                <i class="fab fa-android" style="color: #22c55e;"></i> Instalar APK en Celular (USB)
+                            </button>
+                            <button id="modalOpenApkFolderBtn" class="action-btn" style="flex: 1; justify-content: center; font-size: 0.78rem;" title="Abrir carpeta donde está EdmaCamMobile.apk para compartirla por WhatsApp o Drive">
+                                <i class="fas fa-folder-open" style="color: #f59e0b;"></i> Ver Archivo APK en Carpeta
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Method 2: Windows 11 Native -->
+                    <div class="phone-method-card">
+                        <div class="method-header">
+                            <span class="method-badge native">MÉTODO NATIVO (SIN APPS EN PC)</span>
+                            <h3><i class="fab fa-windows" style="color: var(--accent-cyan);"></i> Opción 2: Enlace a Windows 11 (Oficial de Microsoft)</h3>
+                        </div>
+                        <p>Windows 11 incluye soporte nativo inalámbrico para usar tu teléfono como cámara web sin instalar nada en tu computadora.</p>
+                        <ol class="method-steps">
+                            <li>Abre en tu PC los ajustes de Windows: <strong>Bluetooth y dispositivos > Dispositivos móviles</strong>.</li>
+                            <li>Activa <strong>"Permitir que esta PC acceda a sus dispositivos móviles"</strong> y <strong>"Usar como cámara conectada"</strong>.</li>
+                            <li>Vincula tu teléfono con la app <em>Enlace a Windows</em>.</li>
+                            <li>¡Listo! Tu teléfono aparecerá automáticamente en el selector de cámaras de EdmaCam Pro.</li>
+                        </ol>
+                        <button id="openWin11SettingsBtn" class="action-btn btn-active-primary" style="margin-top: 8px; width: 100%; justify-content: center;">
+                            <i class="fas fa-arrow-up-right-from-square"></i> Abrir Ajustes de Dispositivos Móviles en Windows 11
+                        </button>
+                    </div>
+
+
+
+                    <!-- Method 3: Direct Wi-Fi IP Camera Stream -->
+                    <div class="phone-method-card">
+                        <div class="method-header">
+                            <span class="method-badge wifi">STREAM DIRECTO POR RED LOCAL</span>
+                            <h3><i class="fas fa-wifi" style="color: var(--accent-cyan);"></i> Opción 3: Cámara IP Wi-Fi Directa (MJPEG / RTSP)</h3>
+                        </div>
+                        <p>Usa apps gratuitas como <strong>IP Webcam</strong> (Android/iOS) sin instalar drivers en la PC.</p>
+                        <ol class="method-steps">
+                            <li>Abre <strong>IP Webcam</strong> en tu teléfono y presiona <em>"Start Server"</em>.</li>
+                            <li>La app te dará una dirección IP local (ej: <code>http://192.168.1.50:8080/video</code>).</li>
+                            <li>Ingresa esa URL en EdmaCam Pro para conectar directamente.</li>
+                        </ol>
+                        <button id="quickActivateIpCamBtn" class="action-btn" style="margin-top: 8px; width: 100%; justify-content: center; background: rgba(6, 182, 212, 0.15); border-color: var(--accent-cyan); color: var(--accent-cyan);">
+                            <i class="fas fa-plug"></i> Activar Modo Cámara IP / Wi-Fi
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Toast Notification Pill -->
+        <div class="studio-toast" id="studioToast">
+            <i class="fas fa-circle-check"></i>
+            <span id="toastMessage">EdmaCam Pro inicializado</span>
+        </div>
+    </div>
+
+    <!-- AI & Computer Vision Libraries (100% Local & Offline) -->
+    <!-- MediaPipe Selfie Segmentation & Real-Time Face Tracking (GPU/WASM 60 FPS) -->
+    <script src="assets/vendor/mediapipe/camera_utils.js"></script>
+    <script src="assets/vendor/mediapipe/selfie_segmentation.js"></script>
+    <script src="assets/vendor/mediapipe/face_detection.js"></script>
+
+    <!-- Main Application Core -->
+    <script src="app.js"></script>
+</body>
+</html>

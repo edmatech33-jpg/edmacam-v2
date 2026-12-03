@@ -1,0 +1,79 @@
+{
+  "name": "edmacam-pro",
+  "version": "3.5.0",
+  "description": "EdmaCam Pro 3.5.0 - Next-Gen Broadcast & Camera Suite",
+  "main": "main.js",
+  "author": "edma91A",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --win --dir",
+    "dist": "electron-builder --win nsis",
+    "dist:all": "electron-builder --win nsis portable",
+    "dist:portable": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "electron": "^33.4.11",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2"
+  },
+  "build": {
+    "appId": "com.edma91a.edmacampro",
+    "productName": "EdmaCam Pro",
+    "copyright": "Copyright © 2026 edma91A",
+    "directories": {
+      "output": "instalable PC"
+    },
+    "asarUnpack": [
+      "tools/**/*",
+      "virtualcam/**/*",
+      "virtualcam_bridge.py",
+      "EdmaCamMobile.apk"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "EdmaCam Pro",
+      "uninstallDisplayName": "Desinstalar EdmaCam Pro"
+    },
+    "files": [
+      "index.html",
+      "pip.html",
+      "styles.css",
+      "app.js",
+      "main.js",
+      "preload.js",
+      "icon.png",
+      "icon.ico",
+      "assets/**/*",
+      "tools/**/*",
+      "virtualcam/**/*",
+      "virtualcam_bridge.py",
+      "EdmaCamMobile.apk"
+    ]
+  },
+  "allowScripts": {
+    "electron@33.4.11": true,
+    "electron-winstaller@5.4.0": true
+  },
+  "dependencies": {
+    "@fortawesome/fontawesome-free": "^7.3.1",
+    "@mediapipe/camera_utils": "^0.3.1675466862",
+    "@mediapipe/face_detection": "^0.4.1646425229",
+    "@mediapipe/selfie_segmentation": "^0.1.1675465747"
+  }
+}
