@@ -2156,7 +2156,6 @@ function syncActiveSceneHighlightToMode(wantScreen) {
 async function toggleScreenShare(options = {}) {
     const opts = (options && typeof options === 'object' && !('target' in options)) ? options : {};
     const skipRecModeSync = Boolean(opts.skipRecModeSync);
-    const nonBlockingPlay = Boolean(opts.nonBlockingPlay);
     const silent = Boolean(opts.silent);
 
     if (state.isScreenSharing) {
@@ -2209,17 +2208,7 @@ async function toggleScreenShare(options = {}) {
                 audio: true
             });
             DOM.screenShareVideo.srcObject = state.screenStream;
-            DOM.screenShareVideo.onloadeddata = () => { state.visualStateRev++; };
-            const playPromise = DOM.screenShareVideo.play().catch(() => {});
-            if (nonBlockingPlay) {
-                // Keep Cámara Full visible briefly until first screen frame or 450ms max
-                await Promise.race([
-                    playPromise,
-                    new Promise(resolve => setTimeout(resolve, 450))
-                ]);
-            } else {
-                await playPromise;
-            }
+            await DOM.screenShareVideo.play();
             state.isScreenSharing = true;
             state.sceneShowScreen = true;
 
@@ -6231,12 +6220,12 @@ async function applySceneConfig(rawCfg, options = {}) {
         state.sceneShowScreen = Boolean(wantScreen && state.isScreenSharing);
     } else if (state.isRecording) {
         if (wantScreen && !state.isScreenSharing) {
-            await toggleScreenShare({ skipRecModeSync: true, silent: true, nonBlockingPlay: true });
+            await toggleScreenShare({ skipRecModeSync: true, silent: true });
         }
         state.sceneShowScreen = wantScreen && Boolean(state.isScreenSharing);
     } else {
         if (wantScreen !== Boolean(state.isScreenSharing)) {
-            await toggleScreenShare({ skipRecModeSync: true, silent: true, nonBlockingPlay: true });
+            await toggleScreenShare({ skipRecModeSync: true, silent: true });
         }
         state.sceneShowScreen = wantScreen && Boolean(state.isScreenSharing);
     }
@@ -7630,7 +7619,7 @@ function setupEventListeners() {
             const wantScreen = (normalizedMode === 'full' || normalizedMode === 'separate');
             if (wantScreen) {
                 if (!state.isScreenSharing) {
-                    const started = await toggleScreenShare({ skipRecModeSync: true, silent: true, nonBlockingPlay: true });
+                    const started = await toggleScreenShare({ skipRecModeSync: true, silent: true });
                     if (!started || !state.isScreenSharing) {
                         // User cancelled Windows screen picker -> revert safely to Solo Cámara
                         state.pipRecMode = 'camera';
