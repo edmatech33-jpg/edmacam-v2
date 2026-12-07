@@ -16,7 +16,6 @@ const state = {
     // Media streams
     webcamStream: null,
     screenStream: null,
-    warmScreenStream: null,
     micStream: null,
     audioStream: null,
     mediaRecorder: null,
@@ -44,6 +43,7 @@ const state = {
 
     // System / External Audio (PC, Videos, Redes Sociales)
     isSystemAudioActive: false,
+    userEnabledSystemAudio: false,
     systemLoopbackDispStream: null,
     systemAudioStream: null,
     systemAudioSourceNode: null,
@@ -1963,7 +1963,6 @@ async function startCamera() {
             try { state.screenStream.getTracks().forEach(t => t.stop()); } catch (_) {}
             state.screenStream = null;
         }
-        disposeWarmScreenStream();
         DOM.screenShareBtn?.classList.remove('btn-active-primary');
         if (mjpegAnimId) {
             cancelAnimationFrame(mjpegAnimId);
@@ -2097,7 +2096,6 @@ function stopCamera() {
         state.screenStream = null;
         state.isScreenSharing = false;
     }
-    disposeWarmScreenStream();
 
     cancelAnimationFrame(state.animFrameId);
     clearTimeout(state.animFrameId);
@@ -2155,38 +2153,18 @@ function syncActiveSceneHighlightToMode(wantScreen) {
     renderSceneControllerUI();
 }
 
-function disposeWarmScreenStream() {
-    if (state.warmScreenStream) {
-        try { state.warmScreenStream.getTracks().forEach(t => t.stop()); } catch (_) {}
-        state.warmScreenStream = null;
-    }
-}
-
 async function toggleScreenShare(options = {}) {
     const opts = (options && typeof options === 'object' && !('target' in options)) ? options : {};
     const skipRecModeSync = Boolean(opts.skipRecModeSync);
-    const keepWarm = Boolean(opts.keepWarm);
     const nonBlockingPlay = Boolean(opts.nonBlockingPlay);
     const silent = Boolean(opts.silent);
 
     if (state.isScreenSharing) {
-        const liveVideoTrack = state.screenStream?.getVideoTracks?.()[0];
-        if (keepWarm && state.screenStream && liveVideoTrack && liveVideoTrack.readyState === 'live') {
-            // Pause and cache live desktop capture for 0ms scene switching back
-            state.screenStream.getVideoTracks().forEach(t => { t.enabled = false; });
-            if (DOM.screenShareVideo && !DOM.screenShareVideo.paused) {
-                try { DOM.screenShareVideo.pause(); } catch (_) {}
-            }
-            state.warmScreenStream = state.screenStream;
+        if (state.screenStream) {
+            state.screenStream.getTracks().forEach(t => t.stop());
             state.screenStream = null;
-        } else {
-            if (state.screenStream) {
-                state.screenStream.getTracks().forEach(t => t.stop());
-                state.screenStream = null;
-            }
-            disposeWarmScreenStream();
-            if (DOM.screenShareVideo) DOM.screenShareVideo.srcObject = null;
         }
+        if (DOM.screenShareVideo) DOM.screenShareVideo.srcObject = null;
         state.isScreenSharing = false;
         state.sceneShowScreen = false;
         state.cameraPipActive = false;
@@ -2207,75 +2185,46 @@ async function toggleScreenShare(options = {}) {
             scheduleSaveStudioPrefs();
         }
 
-        if (keepWarm) {
-            if (!DOM.systemAudioToggle?.checked) {
-                if (state.systemAudioSourceNode) {
-                    try { state.systemAudioSourceNode.disconnect(); } catch (_) {}
-                    state.systemAudioSourceNode = null;
-                }
-                state.isSystemAudioActive = false;
-                if (DOM.systemVuBarFill) DOM.systemVuBarFill.style.width = '0%';
-                if (DOM.systemVuLevelText) DOM.systemVuLevelText.textContent = '0%';
-            }
-        } else if (DOM.systemAudioToggle?.checked) {
-            // Reanudar loopback de audio si el interruptor general sigue activo
+        if (state.userEnabledSystemAudio && DOM.systemAudioToggle?.checked) {
+            // Reanudar loopback solo si el usuario activó explícitamente Audio del Sistema
             startSystemAudioCapture().catch(() => {});
         } else {
             stopSystemAudioCapture(true);
+            if (DOM.systemAudioToggle) DOM.systemAudioToggle.checked = false;
+            if (DOM.systemAudioControls) DOM.systemAudioControls.style.display = 'none';
         }
 
         if (!silent) showToast('Captura de escritorio finalizada');
         return true;
     } else {
+        if (!state.isCameraRunning) {
+            await startCamera();
+        }
         try {
-            const warmTrack = state.warmScreenStream?.getVideoTracks?.()[0];
-            const canReuseWarm = Boolean(state.warmScreenStream && warmTrack && warmTrack.readyState === 'live');
-            let reusedWarm = false;
-
-            if (canReuseWarm) {
-                state.screenStream = state.warmScreenStream;
-                state.warmScreenStream = null;
-                state.screenStream.getVideoTracks().forEach(t => { t.enabled = true; });
-                if (DOM.screenShareVideo.srcObject !== state.screenStream) {
-                    DOM.screenShareVideo.srcObject = state.screenStream;
-                }
-                const playPromise = DOM.screenShareVideo.play().catch(() => {});
-                if (!nonBlockingPlay) {
-                    await playPromise;
-                }
-                reusedWarm = true;
+            state.screenStream = await navigator.mediaDevices.getDisplayMedia({
+                video: {
+                    cursor: 'always',
+                    frameRate: { ideal: 60, max: 60 }
+                },
+                audio: true
+            });
+            DOM.screenShareVideo.srcObject = state.screenStream;
+            DOM.screenShareVideo.onloadeddata = () => { state.visualStateRev++; };
+            const playPromise = DOM.screenShareVideo.play().catch(() => {});
+            if (nonBlockingPlay) {
+                await Promise.race([
+                    playPromise,
+                    new Promise(resolve => setTimeout(resolve, 60))
+                ]);
             } else {
-                disposeWarmScreenStream();
-                if (!state.isCameraRunning) {
-                    await startCamera();
-                }
-                state.screenStream = await navigator.mediaDevices.getDisplayMedia({
-                    video: {
-                        cursor: 'always',
-                        frameRate: { ideal: 30, max: 60 }
-                    },
-                    audio: true
-                });
-                DOM.screenShareVideo.srcObject = state.screenStream;
-                DOM.screenShareVideo.onloadeddata = () => { state.visualStateRev++; };
-                const playPromise = DOM.screenShareVideo.play().catch(() => {});
-                if (nonBlockingPlay) {
-                    // Yield briefly for first frame without freezing scene transition
-                    await Promise.race([
-                        playPromise,
-                        new Promise(resolve => setTimeout(resolve, 60))
-                    ]);
-                } else {
-                    await playPromise;
-                }
+                await playPromise;
             }
-
             state.isScreenSharing = true;
             state.sceneShowScreen = true;
 
             // Conectar directamente el audio del escritorio y video compartido al motor de grabación
             const screenAudioTracks = state.screenStream.getAudioTracks();
-            if (screenAudioTracks.length > 0 && (!reusedWarm || (!state.isSystemAudioActive && (!DOM.systemAudioToggle || DOM.systemAudioToggle.checked)))) {
+            if (screenAudioTracks.length > 0) {
                 if (state.systemLoopbackDispStream) {
                     try { state.systemLoopbackDispStream.getTracks().forEach(t => t.stop()); } catch (_) {}
                     state.systemLoopbackDispStream = null;
@@ -2304,11 +2253,7 @@ async function toggleScreenShare(options = {}) {
             const videoTrack = state.screenStream.getVideoTracks()[0];
             if (videoTrack) {
                 videoTrack.onended = () => {
-                    if (state.isScreenSharing) {
-                        toggleScreenShare();
-                    } else {
-                        disposeWarmScreenStream();
-                    }
+                    if (state.isScreenSharing) toggleScreenShare();
                 };
             }
             syncFloatingPipState();
@@ -6286,7 +6231,7 @@ async function applySceneConfig(rawCfg, options = {}) {
         state.sceneShowScreen = wantScreen && Boolean(state.isScreenSharing);
     } else {
         if (wantScreen !== Boolean(state.isScreenSharing)) {
-            await toggleScreenShare({ skipRecModeSync: true, silent: true, keepWarm: true, nonBlockingPlay: true });
+            await toggleScreenShare({ skipRecModeSync: true, silent: true, nonBlockingPlay: true });
         }
         state.sceneShowScreen = wantScreen && Boolean(state.isScreenSharing);
     }
@@ -7698,7 +7643,7 @@ function setupEventListeners() {
                 syncActiveSceneHighlightToMode(true);
             } else {
                 if (state.isScreenSharing) {
-                    await toggleScreenShare({ skipRecModeSync: true, silent: true, keepWarm: true });
+                    await toggleScreenShare({ skipRecModeSync: true, silent: true });
                 }
                 state.sceneShowScreen = false;
                 state.cameraPipActive = false;
@@ -8455,9 +8400,13 @@ function setupEventListeners() {
 
     // System Audio / External PC Sound Listeners
     DOM.systemAudioToggle?.addEventListener('change', async (e) => {
+        state.userEnabledSystemAudio = Boolean(e.target.checked);
         if (e.target.checked) {
             const ok = await startSystemAudioCapture();
-            if (!ok) e.target.checked = false;
+            if (!ok) {
+                e.target.checked = false;
+                state.userEnabledSystemAudio = false;
+            }
         } else {
             stopSystemAudioCapture();
         }
