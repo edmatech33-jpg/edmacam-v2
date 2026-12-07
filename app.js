@@ -16,6 +16,7 @@ const state = {
     // Media streams
     webcamStream: null,
     screenStream: null,
+    warmScreenStream: null,
     micStream: null,
     audioStream: null,
     mediaRecorder: null,
@@ -1962,6 +1963,7 @@ async function startCamera() {
             try { state.screenStream.getTracks().forEach(t => t.stop()); } catch (_) {}
             state.screenStream = null;
         }
+        disposeWarmScreenStream();
         DOM.screenShareBtn?.classList.remove('btn-active-primary');
         if (mjpegAnimId) {
             cancelAnimationFrame(mjpegAnimId);
@@ -2095,6 +2097,7 @@ function stopCamera() {
         state.screenStream = null;
         state.isScreenSharing = false;
     }
+    disposeWarmScreenStream();
 
     cancelAnimationFrame(state.animFrameId);
     clearTimeout(state.animFrameId);
@@ -2152,12 +2155,37 @@ function syncActiveSceneHighlightToMode(wantScreen) {
     renderSceneControllerUI();
 }
 
+function disposeWarmScreenStream() {
+    if (state.warmScreenStream) {
+        try { state.warmScreenStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        state.warmScreenStream = null;
+    }
+}
+
 async function toggleScreenShare(options = {}) {
-    const skipRecModeSync = Boolean(options.skipRecModeSync);
+    const opts = (options && typeof options === 'object' && !('target' in options)) ? options : {};
+    const skipRecModeSync = Boolean(opts.skipRecModeSync);
+    const keepWarm = Boolean(opts.keepWarm);
+    const nonBlockingPlay = Boolean(opts.nonBlockingPlay);
+    const silent = Boolean(opts.silent);
+
     if (state.isScreenSharing) {
-        if (state.screenStream) {
-            state.screenStream.getTracks().forEach(t => t.stop());
+        const liveVideoTrack = state.screenStream?.getVideoTracks?.()[0];
+        if (keepWarm && state.screenStream && liveVideoTrack && liveVideoTrack.readyState === 'live') {
+            // Pause and cache live desktop capture for 0ms scene switching back
+            state.screenStream.getVideoTracks().forEach(t => { t.enabled = false; });
+            if (DOM.screenShareVideo && !DOM.screenShareVideo.paused) {
+                try { DOM.screenShareVideo.pause(); } catch (_) {}
+            }
+            state.warmScreenStream = state.screenStream;
             state.screenStream = null;
+        } else {
+            if (state.screenStream) {
+                state.screenStream.getTracks().forEach(t => t.stop());
+                state.screenStream = null;
+            }
+            disposeWarmScreenStream();
+            if (DOM.screenShareVideo) DOM.screenShareVideo.srcObject = null;
         }
         state.isScreenSharing = false;
         state.sceneShowScreen = false;
@@ -2179,35 +2207,75 @@ async function toggleScreenShare(options = {}) {
             scheduleSaveStudioPrefs();
         }
 
-        if (DOM.systemAudioToggle?.checked) {
+        if (keepWarm) {
+            if (!DOM.systemAudioToggle?.checked) {
+                if (state.systemAudioSourceNode) {
+                    try { state.systemAudioSourceNode.disconnect(); } catch (_) {}
+                    state.systemAudioSourceNode = null;
+                }
+                state.isSystemAudioActive = false;
+                if (DOM.systemVuBarFill) DOM.systemVuBarFill.style.width = '0%';
+                if (DOM.systemVuLevelText) DOM.systemVuLevelText.textContent = '0%';
+            }
+        } else if (DOM.systemAudioToggle?.checked) {
             // Reanudar loopback de audio si el interruptor general sigue activo
             startSystemAudioCapture().catch(() => {});
         } else {
             stopSystemAudioCapture(true);
         }
 
-        if (!options.silent) showToast('Captura de escritorio finalizada');
+        if (!silent) showToast('Captura de escritorio finalizada');
         return true;
     } else {
-        if (!state.isCameraRunning) {
-            await startCamera();
-        }
         try {
-            state.screenStream = await navigator.mediaDevices.getDisplayMedia({
-                video: {
-                    cursor: 'always',
-                    frameRate: { ideal: 60, max: 60 }
-                },
-                audio: true
-            });
-            DOM.screenShareVideo.srcObject = state.screenStream;
-            await DOM.screenShareVideo.play();
+            const warmTrack = state.warmScreenStream?.getVideoTracks?.()[0];
+            const canReuseWarm = Boolean(state.warmScreenStream && warmTrack && warmTrack.readyState === 'live');
+            let reusedWarm = false;
+
+            if (canReuseWarm) {
+                state.screenStream = state.warmScreenStream;
+                state.warmScreenStream = null;
+                state.screenStream.getVideoTracks().forEach(t => { t.enabled = true; });
+                if (DOM.screenShareVideo.srcObject !== state.screenStream) {
+                    DOM.screenShareVideo.srcObject = state.screenStream;
+                }
+                const playPromise = DOM.screenShareVideo.play().catch(() => {});
+                if (!nonBlockingPlay) {
+                    await playPromise;
+                }
+                reusedWarm = true;
+            } else {
+                disposeWarmScreenStream();
+                if (!state.isCameraRunning) {
+                    await startCamera();
+                }
+                state.screenStream = await navigator.mediaDevices.getDisplayMedia({
+                    video: {
+                        cursor: 'always',
+                        frameRate: { ideal: 30, max: 60 }
+                    },
+                    audio: true
+                });
+                DOM.screenShareVideo.srcObject = state.screenStream;
+                DOM.screenShareVideo.onloadeddata = () => { state.visualStateRev++; };
+                const playPromise = DOM.screenShareVideo.play().catch(() => {});
+                if (nonBlockingPlay) {
+                    // Yield briefly for first frame without freezing scene transition
+                    await Promise.race([
+                        playPromise,
+                        new Promise(resolve => setTimeout(resolve, 60))
+                    ]);
+                } else {
+                    await playPromise;
+                }
+            }
+
             state.isScreenSharing = true;
             state.sceneShowScreen = true;
 
             // Conectar directamente el audio del escritorio y video compartido al motor de grabación
             const screenAudioTracks = state.screenStream.getAudioTracks();
-            if (screenAudioTracks.length > 0) {
+            if (screenAudioTracks.length > 0 && (!reusedWarm || (!state.isSystemAudioActive && (!DOM.systemAudioToggle || DOM.systemAudioToggle.checked)))) {
                 if (state.systemLoopbackDispStream) {
                     try { state.systemLoopbackDispStream.getTracks().forEach(t => t.stop()); } catch (_) {}
                     state.systemLoopbackDispStream = null;
@@ -2233,12 +2301,19 @@ async function toggleScreenShare(options = {}) {
                 scheduleSaveStudioPrefs();
             }
 
-            state.screenStream.getVideoTracks()[0].onended = () => {
-                if (state.isScreenSharing) toggleScreenShare();
-            };
+            const videoTrack = state.screenStream.getVideoTracks()[0];
+            if (videoTrack) {
+                videoTrack.onended = () => {
+                    if (state.isScreenSharing) {
+                        toggleScreenShare();
+                    } else {
+                        disposeWarmScreenStream();
+                    }
+                };
+            }
             syncFloatingPipState();
             updateDisplayMode();
-            if (!options.silent) showToast('🖥️ Escritorio activo con miniatura flotante (arrastrable)', 'fa-desktop');
+            if (!silent) showToast('🖥️ Escritorio activo con miniatura flotante (arrastrable)', 'fa-desktop');
             return true;
         } catch (err) {
             console.warn('Screen share error or cancelled:', err);
@@ -6206,12 +6281,12 @@ async function applySceneConfig(rawCfg, options = {}) {
         state.sceneShowScreen = Boolean(wantScreen && state.isScreenSharing);
     } else if (state.isRecording) {
         if (wantScreen && !state.isScreenSharing) {
-            await toggleScreenShare({ skipRecModeSync: true, silent: true });
+            await toggleScreenShare({ skipRecModeSync: true, silent: true, nonBlockingPlay: true });
         }
         state.sceneShowScreen = wantScreen && Boolean(state.isScreenSharing);
     } else {
         if (wantScreen !== Boolean(state.isScreenSharing)) {
-            await toggleScreenShare({ skipRecModeSync: true, silent: true });
+            await toggleScreenShare({ skipRecModeSync: true, silent: true, keepWarm: true, nonBlockingPlay: true });
         }
         state.sceneShowScreen = wantScreen && Boolean(state.isScreenSharing);
     }
@@ -6563,13 +6638,16 @@ function setFloatingSceneMenuEnabled(enabled, silent = false) {
     }
 }
 
+let sceneSwitchSeq = 0;
 async function switchToScene(sceneId, options = {}) {
     const scene = state.scenes.find(s => s.id === sceneId);
     if (!scene) return;
+    const switchSeq = ++sceneSwitchSeq;
     state.activeSceneId = scene.id;
     saveScenesToStorage();
     renderSceneControllerUI();
     await applySceneConfig(scene.config, options);
+    if (switchSeq !== sceneSwitchSeq) return;
     saveStudioPrefsToStorage();
     if (!options.silent) {
         showToast(`🎬 Escena activa: ${scene.name}`, 'fa-clapperboard');
@@ -7602,7 +7680,7 @@ function setupEventListeners() {
             const wantScreen = (normalizedMode === 'full' || normalizedMode === 'separate');
             if (wantScreen) {
                 if (!state.isScreenSharing) {
-                    const started = await toggleScreenShare({ skipRecModeSync: true, silent: true });
+                    const started = await toggleScreenShare({ skipRecModeSync: true, silent: true, nonBlockingPlay: true });
                     if (!started || !state.isScreenSharing) {
                         // User cancelled Windows screen picker -> revert safely to Solo Cámara
                         state.pipRecMode = 'camera';
@@ -7620,7 +7698,7 @@ function setupEventListeners() {
                 syncActiveSceneHighlightToMode(true);
             } else {
                 if (state.isScreenSharing) {
-                    await toggleScreenShare({ skipRecModeSync: true, silent: true });
+                    await toggleScreenShare({ skipRecModeSync: true, silent: true, keepWarm: true });
                 }
                 state.sceneShowScreen = false;
                 state.cameraPipActive = false;

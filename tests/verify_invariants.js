@@ -79,4 +79,15 @@ assert.ok(
     'Floating scene menu must support collapsible compact mode'
 );
 
+// 9. Fast screen capture without window thumbnail enumeration + warm screen stream reuse
+assert.ok(
+    mainJs.includes("thumbnailSize: { width: 0, height: 0 }") &&
+    mainJs.includes("types: ['screen']"),
+    'setDisplayMediaRequestHandler must request screen sources with zero-size thumbnails'
+);
+assert.ok(
+    appJs.includes('warmScreenStream') && appJs.includes('keepWarm: true'),
+    'Scene switching must preserve warm screen stream for 0ms transitions back to desktop scenes'
+);
+
 console.log('ALL PERFORMANCE & UI INVARIANTS PASSED');

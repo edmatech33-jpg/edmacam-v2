@@ -275,20 +275,30 @@ function createWindow() {
 
     // Screen sharing & system loopback audio handler for navigator.mediaDevices.getDisplayMedia()
     if (session.defaultSession.setDisplayMediaRequestHandler) {
-        session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
-            desktopCapturer.getSources({ types: ['screen', 'window'] })
-                .then((sources) => {
-                    if (sources && sources.length > 0) {
-                        const screenSource = sources.find(s => s.id && s.id.startsWith('screen:')) || sources[0];
-                        callback({ video: screenSource, audio: 'loopback' });
-                    } else {
-                        callback({});
-                    }
-                })
-                .catch((err) => {
-                    console.error('Error getting screen sources:', err);
-                    callback({});
+        session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+            try {
+                // Request only screen sources with zero-size thumbnails so Windows skips
+                // enumerating & snapshotting every open desktop window (cuts ~2-4s latency).
+                let sources = await desktopCapturer.getSources({
+                    types: ['screen'],
+                    thumbnailSize: { width: 0, height: 0 }
                 });
+                if (!sources || sources.length === 0) {
+                    sources = await desktopCapturer.getSources({
+                        types: ['window'],
+                        thumbnailSize: { width: 0, height: 0 }
+                    });
+                }
+                if (sources && sources.length > 0) {
+                    const screenSource = sources.find(s => s.id && s.id.startsWith('screen:')) || sources[0];
+                    callback({ video: screenSource, audio: 'loopback' });
+                } else {
+                    callback({});
+                }
+            } catch (err) {
+                console.error('Error getting screen sources:', err);
+                callback({});
+            }
         });
     }
 

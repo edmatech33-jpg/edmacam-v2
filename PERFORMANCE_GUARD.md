@@ -27,6 +27,10 @@ Este documento y el script de verificación [tests/verify_invariants.js](tests/v
    * `SelfieSegmentation` y `FaceDetection` se cargan de forma diferida solo cuando se activan fondos virtuales/desenfoque o máscara facial (`320×180`), y saltan cuadros repetidos (`lastAiCameraSeq`).
    * La galería (`.drawer-grid`) mantiene `min-height: 0` y `grid-auto-rows: max-content` con scrollbar visible para no comprimir tarjetas cuando hay muchas grabaciones.
 
+6. **Cambio instantáneo entre escenas con escritorio (`main.js` y `app.js`):**
+   * `setDisplayMediaRequestHandler` en `main.js` solicita `desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })` (sin enumerar ni capturar miniaturas de todas las ventanas de Windows, evitando bloqueos de ~2–5 s).
+   * Al cambiar de una escena con pantalla a una de cámara (`keepWarm: true`), `toggleScreenShare` pausa la pista de video y guarda el flujo en `state.warmScreenStream` (en lugar de destruirlo), reutilizándolo en `0 ms` al volver a la escena de escritorio.
+
 ## Comprobación rápida antes de compilar o subir cambios
 ```bash
 node tests/verify_invariants.js
