@@ -2166,6 +2166,7 @@ async function toggleScreenShare(options = {}) {
         DOM.quickPipBtn?.classList.remove('btn-active-primary');
         DOM.nativePipBtn?.classList.remove('btn-active-primary');
         syncFloatingPipState();
+        updateDisplayMode();
 
         if (!skipRecModeSync && !state.isRecording) {
             state.pipRecMode = 'camera';
@@ -2234,6 +2235,7 @@ async function toggleScreenShare(options = {}) {
                 if (state.isScreenSharing) toggleScreenShare();
             };
             syncFloatingPipState();
+            updateDisplayMode();
             if (!options.silent) showToast('🖥️ Escritorio activo con miniatura flotante (arrastrable)', 'fa-desktop');
             return true;
         } catch (err) {
@@ -2465,14 +2467,23 @@ function isMultiCamActive() {
     return Boolean(state.multiCamEnabled && Array.isArray(state.activeExtraCameras) && state.activeExtraCameras.length > 0);
 }
 
+function needsCanvasStageDisplay() {
+    return Boolean(
+        state.isIpCamera ||
+        state.bgMode !== 'none' ||
+        state.emojiMaskActive ||
+        state.cameraPipActive ||
+        isMultiCamActive() ||
+        (state.isScreenSharing && state.sceneShowScreen) ||
+        state.lowerThirdsActive ||
+        state.watermarkActive ||
+        state.vignette > 0
+    );
+}
+
 // Returns true if any visual effect is active that requires canvas rendering.
 function needsCanvasRendering() {
-    if (state.isScreenSharing) return true;
-    if (state.bgMode !== 'none') return true;
-    if (state.cameraPipActive) return true;
-    if (isMultiCamActive()) return true;
-    if (state.emojiMaskActive) return true;
-    return false;
+    return needsCanvasStageDisplay();
 }
 
 // Ultra-fast bokeh background blur at 1/4 resolution (<0.1ms vs 25ms at 1080p)
@@ -2622,12 +2633,7 @@ function updateDisplayMode() {
         return;
     }
 
-    const canHardwareBypass = Boolean(
-        !state.isIpCamera &&
-        !checkHasActiveEffects() &&
-        !(state.isOutputStreamRunning && state.outputStreamEnabled) &&
-        !state.isRecording
-    );
+    const canHardwareBypass = Boolean(!needsCanvasStageDisplay());
 
     if (canHardwareBypass) {
         currentDisplayMode = 'bypass';
@@ -2695,6 +2701,13 @@ function startRealFpsTracker() {
             if (!state.isCameraRunning) return;
             state.cameraFrameSeq++;
             state.cameraFrameCount++;
+            if (currentDisplayMode === 'running' && !isRenderingMasterFrame) {
+                queueMicrotask(() => {
+                    if (state.isCameraRunning && currentDisplayMode === 'running' && !isRenderingMasterFrame) {
+                        renderMasterLoop(true);
+                    }
+                });
+            }
             const elapsed = now - state.lastCameraFrameTime;
             if (elapsed >= 900) {
                 state.cameraFps = Math.round((state.cameraFrameCount * 1000) / elapsed);
@@ -2775,10 +2788,88 @@ function updatePersonCutout(w, h, liveFilter, activeVideoSource) {
 
 // ==================== MASTER RENDER LOOP (60 FPS, ZERO LAG) ====================
 let isRenderingMasterFrame = false;
-function renderMasterLoop() {
+function drawBypassFrameToCanvas(targetCtx, w, h, sourceVideo, liveFilter) {
+    if (!targetCtx || !sourceVideo) return;
+    const hasTransform = (state.zoom !== 1.0 || state.flipH || state.flipV || state.rotation !== 0);
+    targetCtx.save();
+    if (liveFilter !== 'none') targetCtx.filter = liveFilter;
+    if (hasTransform) {
+        targetCtx.fillStyle = '#000000';
+        targetCtx.fillRect(0, 0, w, h);
+        targetCtx.translate(w / 2, h / 2);
+        targetCtx.scale(state.zoom, state.zoom);
+        if (state.flipH) targetCtx.scale(-1, 1);
+        if (state.flipV) targetCtx.scale(1, -1);
+        if (state.rotation !== 0) targetCtx.rotate((state.rotation * Math.PI) / 180);
+        drawVideoCover(targetCtx, sourceVideo, -w / 2, -h / 2, w, h);
+    } else {
+        drawVideoCover(targetCtx, sourceVideo, 0, 0, w, h);
+    }
+    targetCtx.restore();
+}
+
+function dispatchBridgeFrame(sourceCanvasOrVideo, liveFilter, useBypassDraw) {
+    if (!(state.isOutputStreamRunning && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && !state.outputSending)) {
+        return;
+    }
+    if (state.outputWs.bufferedAmount !== 0) return;
+    const nowMs = performance.now();
+    const minBridgeIntervalMs = state.isRecording ? 50 : 33;
+    if (nowMs - state.outputLastSent < minBridgeIntervalMs) return;
+
+    state.outputLastSent = nowMs;
+    state.outputLastSentSeq = state.cameraFrameSeq;
+    state.outputSending = true;
+
+    if (!output720Canvas) {
+        output720Canvas = document.createElement('canvas');
+        output720Canvas.width = 1280;
+        output720Canvas.height = 720;
+        output720Ctx = output720Canvas.getContext('2d', { alpha: false });
+        output720Ctx.imageSmoothingEnabled = true;
+        output720Ctx.imageSmoothingQuality = 'low';
+    }
+
+    if (useBypassDraw) {
+        drawBypassFrameToCanvas(output720Ctx, 1280, 720, sourceCanvasOrVideo, liveFilter);
+    } else {
+        const srcW = sourceCanvasOrVideo.width;
+        const srcH = sourceCanvasOrVideo.height;
+        const targetW = 1280;
+        const targetH = 720;
+        const srcAspect = srcW / Math.max(1, srcH);
+        const targetAspect = targetW / targetH;
+        let drawW = targetW;
+        let drawH = targetH;
+        let drawX = 0;
+        let drawY = 0;
+        if (Math.abs(srcAspect - targetAspect) > 0.02) {
+            if (srcAspect > targetAspect) {
+                drawH = targetH;
+                drawW = Math.round(targetH * srcAspect);
+                drawX = Math.round((targetW - drawW) / 2);
+            } else {
+                drawW = targetW;
+                drawH = Math.round(targetW / srcAspect);
+                drawY = Math.round((targetH - drawH) / 2);
+            }
+            output720Ctx.clearRect(0, 0, targetW, targetH);
+        }
+        output720Ctx.drawImage(sourceCanvasOrVideo, drawX, drawY, drawW, drawH);
+    }
+
+    output720Canvas.toBlob((blob) => {
+        state.outputSending = false;
+        if (blob && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && state.outputWs.bufferedAmount === 0) {
+            state.outputWs.send(blob);
+        }
+    }, 'image/jpeg', 0.65);
+}
+
+function renderMasterLoop(forceSensorSync = false) {
     if (!state.isCameraRunning || isRenderingMasterFrame) return;
     const perfNow = performance.now();
-    if (perfNow - (state.lastMasterRenderTime || 0) < 10.5) {
+    if (!forceSensorSync && (perfNow - (state.lastMasterRenderTime || 0) < 10.5)) {
         if (state.isMainWindowHidden || document.hidden) {
             state.animFrameId = setTimeout(renderMasterLoop, 16);
         } else {
@@ -2812,15 +2903,39 @@ function renderMasterLoop() {
         }
     }
 
+    const liveFilter = getLiveFilterString();
+    const outputActive = Boolean(state.isOutputStreamRunning && state.outputStreamEnabled);
+    const activeVideoSource = getActiveVideoSource();
+
+    // Zero-latency hardware bypass: <video> element displays camera directly on GPU compositor.
+    // Canvas work is skipped completely unless recording or dispatching to edmacam PRO bridge.
+    if (currentDisplayMode === 'bypass') {
+        if (state.isRecording && recordingCanvas && recordingCtx && activeVideoSource) {
+            const rw = recordingCanvas.width;
+            const rh = recordingCanvas.height;
+            const hasTransform = (state.zoom !== 1.0 || state.flipH || state.flipV || state.rotation !== 0);
+            if (liveFilter !== 'none' || hasTransform) {
+                drawBypassFrameToCanvas(recordingCtx, rw, rh, activeVideoSource, liveFilter);
+            } else {
+                drawSourceCenterCrop(activeVideoSource, recordingCanvas, recordingCtx);
+            }
+        }
+        if (outputActive && activeVideoSource) {
+            const bridgeNeedsSend = state.outputLastSentSeq !== state.cameraFrameSeq || (perfNow - state.outputLastSent >= 250);
+            if (bridgeNeedsSend) {
+                dispatchBridgeFrame(activeVideoSource, liveFilter, true);
+            }
+        }
+        scheduleNextMasterRender();
+        return;
+    }
+
     const canvas = DOM.outputCanvas;
     const ctx = DOM.outputCtx;
     const w = canvas.width;
     const h = canvas.height;
-
-    const liveFilter = getLiveFilterString();
     const hasEffects = checkHasActiveEffects();
 
-    const outputActive = Boolean(state.isOutputStreamRunning && state.outputStreamEnabled);
     if (!hasEffects && !state.lowerThirdsActive && !state.watermarkActive && state.vignette === 0 && !outputActive && !state.isRecording) {
         scheduleNextMasterRender();
         return;
@@ -2859,8 +2974,6 @@ function renderMasterLoop() {
     state.lastRenderedVisualRev = state.visualStateRev;
 
     ctx.clearRect(0, 0, w, h);
-
-    const activeVideoSource = getActiveVideoSource();
 
     // 1. RENDER BASE / BACKGROUND LAYER (Screen share stays untransformed by camera framing)
     if (isScreenActive) {
@@ -3078,64 +3191,14 @@ function renderMasterLoop() {
         }
     }
 
-    // 8. DISPATCH FRAME TO EDMACAM PRO OUTPUT DEVICE (30 FPS max, lightweight background JPEG -> Python RGB)
-    if (state.isOutputStreamRunning && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && !state.outputSending) {
-        if (state.outputWs.bufferedAmount === 0) {
-            const nowMs = performance.now();
-            const minBridgeIntervalMs = state.isRecording ? 50 : 33;
-            const bridgeNeedsSend = hasContinuousRedraw || state.outputLastSentSeq !== state.cameraFrameSeq || (nowMs - state.outputLastSent >= 250);
-            if (bridgeNeedsSend && (nowMs - state.outputLastSent >= minBridgeIntervalMs)) {
-                state.outputLastSent = nowMs;
-                state.outputLastSentSeq = state.cameraFrameSeq;
-                state.outputSending = true;
-
-                let canvasToSend = (state.outputSource === 'camera' && state.isScreenSharing && cleanCameraBuffer)
-                    ? cleanCameraBuffer
-                    : DOM.outputCanvas;
-
-                if (canvasToSend.width !== 1280 || canvasToSend.height !== 720) {
-                    if (!output720Canvas) {
-                        output720Canvas = document.createElement('canvas');
-                        output720Canvas.width = 1280;
-                        output720Canvas.height = 720;
-                        output720Ctx = output720Canvas.getContext('2d', { alpha: false });
-                        output720Ctx.imageSmoothingEnabled = true;
-                        output720Ctx.imageSmoothingQuality = 'low';
-                    }
-
-                    const srcW = canvasToSend.width;
-                    const srcH = canvasToSend.height;
-                    const targetW = 1280;
-                    const targetH = 720;
-                    const srcAspect = srcW / Math.max(1, srcH);
-                    const targetAspect = targetW / targetH;
-                    let drawW = targetW;
-                    let drawH = targetH;
-                    let drawX = 0;
-                    let drawY = 0;
-                    if (Math.abs(srcAspect - targetAspect) > 0.02) {
-                        if (srcAspect > targetAspect) {
-                            drawH = targetH;
-                            drawW = Math.round(targetH * srcAspect);
-                            drawX = Math.round((targetW - drawW) / 2);
-                        } else {
-                            drawW = targetW;
-                            drawH = Math.round(targetW / srcAspect);
-                            drawY = Math.round((targetH - drawH) / 2);
-                        }
-                        output720Ctx.clearRect(0, 0, targetW, targetH);
-                    }
-                    output720Ctx.drawImage(canvasToSend, drawX, drawY, drawW, drawH);
-                    canvasToSend = output720Canvas;
-                }
-
-                canvasToSend.toBlob((blob) => {
-                    state.outputSending = false;
-                    if (blob && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && state.outputWs.bufferedAmount === 0) {
-                        state.outputWs.send(blob);
-                    }
-                }, 'image/jpeg', 0.65);
-            }
+    // 8. DISPATCH FRAME TO EDMACAM PRO OUTPUT DEVICE (30 FPS max, dedicated offscreen canvas -> 0 stage stall)
+    if (outputActive) {
+        const bridgeNeedsSend = hasContinuousRedraw || state.outputLastSentSeq !== state.cameraFrameSeq || (perfNow - state.outputLastSent >= 250);
+        if (bridgeNeedsSend) {
+            const canvasToSend = (state.outputSource === 'camera' && state.isScreenSharing && cleanCameraBuffer)
+                ? cleanCameraBuffer
+                : DOM.outputCanvas;
+            dispatchBridgeFrame(canvasToSend, liveFilter, false);
         }
     }
 
@@ -4127,14 +4190,19 @@ function updateRecordingCanvasFrame(isCameraOnly) {
         return;
     }
     const liveFilter = getLiveFilterString();
-    let srcCanvas;
     if (isCamOnly) {
-        srcCanvas = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, liveFilter);
-    } else {
-        srcCanvas = DOM.outputCanvas;
+        const srcCanvas = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, liveFilter);
+        drawSourceCenterCrop(srcCanvas, recordingCanvas, recordingCtx);
+        return;
     }
-
-    drawSourceCenterCrop(srcCanvas, recordingCanvas, recordingCtx);
+    if (currentDisplayMode === 'bypass') {
+        const activeSrc = getActiveVideoSource();
+        if (activeSrc) {
+            drawBypassFrameToCanvas(recordingCtx, recordingCanvas.width, recordingCanvas.height, activeSrc, liveFilter);
+        }
+        return;
+    }
+    drawSourceCenterCrop(DOM.outputCanvas, recordingCanvas, recordingCtx);
 }
 
 // ==================== RECORDING & CAPTURES ====================
@@ -4584,18 +4652,15 @@ function takeSnapshot() {
         state.pipRecMode === 'camera' && (state.isScreenSharing || state.cameraPipActive)
     );
     let targetCanvas = DOM.outputCanvas;
+    const liveFilter = getLiveFilterString();
     if (isCameraOnly) {
         const w = DOM.outputCanvas.width || 1280;
         const h = DOM.outputCanvas.height || 720;
-        targetCanvas = renderCleanCameraFrame(w, h, getLiveFilterString());
-    } else {
-        // Ensure outputCanvas has the current frame even when in direct passthrough mode
-        const hasEffects = checkHasActiveEffects();
+        targetCanvas = renderCleanCameraFrame(w, h, liveFilter);
+    } else if (currentDisplayMode === 'bypass') {
         const activeVideoSrc = getActiveVideoSource();
-        if (!hasEffects && activeVideoSrc) {
-            DOM.outputCtx.save();
-            DOM.outputCtx.drawImage(activeVideoSrc, 0, 0, DOM.outputCanvas.width, DOM.outputCanvas.height);
-            DOM.outputCtx.restore();
+        if (activeVideoSrc) {
+            drawBypassFrameToCanvas(DOM.outputCtx, DOM.outputCanvas.width, DOM.outputCanvas.height, activeVideoSrc, liveFilter);
         }
     }
 
@@ -7251,6 +7316,7 @@ function setupEventListeners() {
     DOM.lowerThirdsToggle?.addEventListener('change', (e) => {
         state.lowerThirdsActive = e.target.checked;
         DOM.lowerThirdsInputs.style.display = state.lowerThirdsActive ? 'flex' : 'none';
+        updateDisplayMode();
     });
 
     DOM.ltNameInput?.addEventListener('input', (e) => {
@@ -7267,6 +7333,7 @@ function setupEventListeners() {
     DOM.watermarkToggle?.addEventListener('change', (e) => {
         state.watermarkActive = e.target.checked;
         DOM.watermarkInputs.style.display = state.watermarkActive ? 'flex' : 'none';
+        updateDisplayMode();
     });
 
     DOM.watermarkFileInput?.addEventListener('change', (e) => {
@@ -7298,6 +7365,7 @@ function setupEventListeners() {
         if (DOM.pipControls) DOM.pipControls.style.display = state.cameraPipActive ? 'flex' : 'none';
         DOM.quickPipBtn?.classList.toggle('btn-active-primary', state.cameraPipActive);
         syncFloatingPipState();
+        updateDisplayMode();
         showToast(state.cameraPipActive ? 'Cámara en miniatura activada' : 'Cámara en pantalla completa', 'fa-window-restore');
     }
 
@@ -7822,6 +7890,7 @@ function setupEventListeners() {
         if (state.emojiMaskActive && state.emojiLipSync && (!state.micStream || !state.audioAnalyser)) {
             setupMicrophone().catch(() => {});
         }
+        updateDisplayMode();
         showToast(state.emojiMaskActive ? `Máscara activa: ${state.emojiMaskType === 'image' ? 'Imagen' : state.selectedEmoji}` : 'Máscara desactivada');
     });
 
@@ -8367,6 +8436,7 @@ function setupEventListeners() {
         if (state.emojiMaskActive && !state.isFaceDetectorReady) {
             initFaceDetector();
         }
+        updateDisplayMode();
         showToast(state.emojiMaskActive ? `Máscara activa: ${state.selectedEmoji}` : 'Máscara desactivada');
     });
 
