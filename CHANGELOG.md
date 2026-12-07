@@ -6,6 +6,7 @@
 * **Reducción drástica de uso de procesador:** puente de salida `edmacam PRO` optimizado a 30 FPS nativos (`PixelFormat.RGB` sin doble conversión RGBA en Python), límite de envío en grabación (20 FPS) y omisión automática de fotogramas repetidos (`cameraFrameSeq`).
 * **Interruptor rápido de transmisión en barra superior:** clic en `Transmitiendo` / `Salida Pausada` para pausar el puente externo y activar passthrough por hardware cuando solo grabas o previsualizas localmente.
 * **Passthrough directo por hardware `<video>` y sincronización `rVFC`:** la vista previa principal muestra directamente el flujo de video GPU sin esperar al bucle Canvas2D cuando no hay capas gráficas de lienzo activas, y sincroniza el lienzo al instante con `requestVideoFrameCallback` cuando sí hay efectos.
+* **Grabación MP4 fluida sin tirones:** `recordingCanvas` se actualiza solo cuando llega un cuadro real del sensor (omitiendo redibujos repetidos o pausados), estabiliza la captura a 30 FPS en 1080p/4K/pantalla compartida y prioriza el codificador de video reduciendo el tráfico del puente externo mientras graba.
 * **Bucle de renderizado inteligente:** umbral de VSync sin pérdida de cuadros a 60 Hz (`< 10.5 ms`), deduplicación de cuadros estáticos en webcam, `imageSmoothingQuality = 'medium'`, carga diferida bajo demanda de MediaPipe IA (`320×180`), y DOM del vúmetro limitado por cambios.
 
 ### 🎬 Galería de Grabaciones Completa y Videos Adelantables en Windows 11

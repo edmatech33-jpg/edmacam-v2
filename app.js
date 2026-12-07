@@ -179,8 +179,10 @@ const state = {
     outputSource: 'camera', // 'camera' (Solo cámara con fondos y filtros) | 'screen' (Lienzo completo / pantalla compartida)
     cameraFrameSeq: 0,
     lastRenderedCamSeq: -1,
+    lastRecordedCamSeq: -1,
     visualStateRev: 0,
     lastRenderedVisualRev: -1,
+    lastRecordedVisualRev: -1,
 
     // Scene Controller
     scenes: [],
@@ -2701,9 +2703,9 @@ function startRealFpsTracker() {
             if (!state.isCameraRunning) return;
             state.cameraFrameSeq++;
             state.cameraFrameCount++;
-            if (currentDisplayMode === 'running' && !isRenderingMasterFrame) {
+            if ((currentDisplayMode === 'running' || state.isRecording) && !isRenderingMasterFrame) {
                 queueMicrotask(() => {
-                    if (state.isCameraRunning && currentDisplayMode === 'running' && !isRenderingMasterFrame) {
+                    if (state.isCameraRunning && (currentDisplayMode === 'running' || state.isRecording) && !isRenderingMasterFrame) {
                         renderMasterLoop(true);
                     }
                 });
@@ -2814,7 +2816,7 @@ function dispatchBridgeFrame(sourceCanvasOrVideo, liveFilter, useBypassDraw) {
     }
     if (state.outputWs.bufferedAmount !== 0) return;
     const nowMs = performance.now();
-    const minBridgeIntervalMs = state.isRecording ? 50 : 33;
+    const minBridgeIntervalMs = state.isRecording ? 66 : 33;
     if (nowMs - state.outputLastSent < minBridgeIntervalMs) return;
 
     state.outputLastSent = nowMs;
@@ -2910,14 +2912,19 @@ function renderMasterLoop(forceSensorSync = false) {
     // Zero-latency hardware bypass: <video> element displays camera directly on GPU compositor.
     // Canvas work is skipped completely unless recording or dispatching to edmacam PRO bridge.
     if (currentDisplayMode === 'bypass') {
-        if (state.isRecording && recordingCanvas && recordingCtx && activeVideoSource) {
-            const rw = recordingCanvas.width;
-            const rh = recordingCanvas.height;
-            const hasTransform = (state.zoom !== 1.0 || state.flipH || state.flipV || state.rotation !== 0);
-            if (liveFilter !== 'none' || hasTransform) {
-                drawBypassFrameToCanvas(recordingCtx, rw, rh, activeVideoSource, liveFilter);
-            } else {
-                drawSourceCenterCrop(activeVideoSource, recordingCanvas, recordingCtx);
+        if (state.isRecording && !state.isRecordingPaused && recordingCanvas && recordingCtx && activeVideoSource) {
+            const recNeedsFrame = state.cameraFrameSeq === 0 || state.lastRecordedCamSeq !== state.cameraFrameSeq || state.lastRecordedVisualRev !== state.visualStateRev;
+            if (recNeedsFrame) {
+                state.lastRecordedCamSeq = state.cameraFrameSeq;
+                state.lastRecordedVisualRev = state.visualStateRev;
+                const rw = recordingCanvas.width;
+                const rh = recordingCanvas.height;
+                const hasTransform = (state.zoom !== 1.0 || state.flipH || state.flipV || state.rotation !== 0);
+                if (liveFilter !== 'none' || hasTransform) {
+                    drawBypassFrameToCanvas(recordingCtx, rw, rh, activeVideoSource, liveFilter);
+                } else {
+                    drawSourceCenterCrop(activeVideoSource, recordingCanvas, recordingCtx);
+                }
             }
         }
         if (outputActive && activeVideoSource) {
@@ -2956,8 +2963,7 @@ function renderMasterLoop(forceSensorSync = false) {
         isScreenActive ||
         state.bgMode === 'animated' ||
         hasAnimatedBorder ||
-        isMultiCamActive() ||
-        state.isRecording
+        isMultiCamActive()
     );
 
     if (
@@ -3184,7 +3190,7 @@ function renderMasterLoop(forceSensorSync = false) {
     }
 
     // Update recording frame buffer(s) with exact aspect ratio
-    if (state.isRecording) {
+    if (state.isRecording && !state.isRecordingPaused) {
         updateRecordingCanvasFrame(isCameraRecordingOnly);
         if (isSeparateRecording && cameraTrackCanvas && cleanCameraBuffer) {
             drawSourceCenterCrop(cleanCameraBuffer, cameraTrackCanvas, cameraTrackCtx);
@@ -4355,7 +4361,7 @@ async function startRecording() {
         recordingCanvas.width = recW;
         recordingCanvas.height = recH;
         recordingCtx.imageSmoothingEnabled = true;
-        recordingCtx.imageSmoothingQuality = 'medium';
+        recordingCtx.imageSmoothingQuality = 'low';
 
         if (isSeparateTracks) {
             if (!cameraTrackCanvas) {
@@ -4365,21 +4371,23 @@ async function startRecording() {
             cameraTrackCanvas.width = recW;
             cameraTrackCanvas.height = recH;
             cameraTrackCtx.imageSmoothingEnabled = true;
-            cameraTrackCtx.imageSmoothingQuality = 'medium';
+            cameraTrackCtx.imageSmoothingQuality = 'low';
         }
 
         // 2. Activar bandera de grabación antes de capturar stream para que renderMasterLoop actualice el buffer
         state.isRecording = true;
+        state.lastRecordedCamSeq = -1;
+        state.lastRecordedVisualRev = -1;
         updateRecordingCanvasFrame(isCameraOnly);
         if (isSeparateTracks) {
             const camBuf = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString());
             drawSourceCenterCrop(camBuf, cameraTrackCanvas, cameraTrackCtx);
         }
 
-        // Evitar saturar el codificador en grabaciones largas 4K, doble pista o sensores 30 FPS
-        const captureFps = (isSeparateTracks || recW >= 3840)
+        // Mantener 30 FPS estables en 1080p/4K/pantalla compartida/efectos pesados para evitar sobrecarga del codificador
+        const captureFps = (isSeparateTracks || recW >= 1920 || state.isScreenSharing || state.bgMode !== 'none')
             ? 30
-            : ((state.isScreenSharing || (state.cameraFps || 0) >= 45) ? 60 : 30);
+            : ((state.cameraFps || 0) >= 45 ? 60 : 30);
 
         // Pre-calentar cuadros de video en el flujo para sincronización A/V exacta desde t=0
         const streamToRecord = recordingCanvas.captureStream(captureFps);
@@ -4457,9 +4465,9 @@ async function startRecording() {
             });
         });
 
-        state.mediaRecorder.start(1500);
+        state.mediaRecorder.start(2500);
         if (state.cameraMediaRecorder) {
-            state.cameraMediaRecorder.start(1500);
+            state.cameraMediaRecorder.start(2500);
         }
         state.isRecordingPaused = false;
         state.recordingAccumulatedTime = 0;
