@@ -24,7 +24,7 @@
     "productName": "EdmaCam Pro",
     "copyright": "Copyright © 2026 edma91A",
     "directories": {
-      "output": "instalable PC"
+      "output": "instalable PC/${version}"
     },
     "asarUnpack": [
       "tools/**/*",
