@@ -89,10 +89,19 @@ assert.ok(
     !appJs.includes('warmScreenStream') && appJs.includes('userEnabledSystemAudio'),
     'Must not retain hidden background screen-capture cache when returning to camera scenes'
 );
+
+// 10. Single-frame timer guard (prevent rAF multiplication from rVFC) & open-window recording UI offload
+const schedMatch = appJs.match(/function scheduleNextMasterRender\(\)\s*\{([\s\S]*?)\n\}/);
 assert.ok(
-    mainJs.includes('disable-gpu-memory-buffer-video-frames') &&
-    appJs.includes("DOM.webcamVideo.style.opacity = state.isIpCamera ? '0' : '0.002';"),
-    'Must guard D3D11 mailbox stability and prevent Blink opacity:0 culling of webcamVideo'
+    schedMatch &&
+    schedMatch[1].includes('cancelAnimationFrame(state.animFrameId)') &&
+    schedMatch[1].includes('clearTimeout(state.animFrameId)'),
+    'scheduleNextMasterRender must cancel prior animFrameId to prevent exponential rAF multiplication'
+);
+assert.ok(
+    appJs.includes("document.body.classList.add('is-recording')") &&
+    stylesCss.includes('body.is-recording .top-bar'),
+    'Open window during recording must disable backdrop-filter blur and heavy CSS animations'
 );
 
 console.log('ALL PERFORMANCE & UI INVARIANTS PASSED');

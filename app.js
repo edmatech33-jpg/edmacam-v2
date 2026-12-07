@@ -2670,8 +2670,7 @@ function updateDisplayMode() {
 
         DOM.webcamVideo.style.display = state.isIpCamera ? 'none' : 'block';
         DOM.webcamVideo.style.zIndex = '1';
-        // Keep non-zero opacity behind opaque #outputCanvas so Chromium never culls camera frames
-        DOM.webcamVideo.style.opacity = state.isIpCamera ? '0' : '0.002';
+        DOM.webcamVideo.style.opacity = '0';
         DOM.webcamVideo.style.filter = '';
         if (!state.isIpCamera && DOM.webcamVideo.srcObject && DOM.webcamVideo.paused) {
             DOM.webcamVideo.play().catch(() => {});
@@ -2897,29 +2896,27 @@ function dispatchBridgeFrame(sourceCanvasOrVideo, liveFilter, useBypassDraw) {
     }, 'image/jpeg', 0.65);
 }
 
+function scheduleNextMasterRender() {
+    cancelAnimationFrame(state.animFrameId);
+    clearTimeout(state.animFrameId);
+    if (!state.isCameraRunning) return;
+    if (state.isMainWindowHidden || document.hidden) {
+        state.animFrameId = setTimeout(renderMasterLoop, 16);
+    } else {
+        state.animFrameId = requestAnimationFrame(renderMasterLoop);
+    }
+}
+
 function renderMasterLoop(forceSensorSync = false) {
     if (!state.isCameraRunning || isRenderingMasterFrame) return;
     const perfNow = performance.now();
     if (!forceSensorSync && (perfNow - (state.lastMasterRenderTime || 0) < 10.5)) {
-        if (state.isMainWindowHidden || document.hidden) {
-            state.animFrameId = setTimeout(renderMasterLoop, 16);
-        } else {
-            state.animFrameId = requestAnimationFrame(renderMasterLoop);
-        }
+        scheduleNextMasterRender();
         return;
     }
     isRenderingMasterFrame = true;
     try {
     state.lastMasterRenderTime = perfNow;
-
-    function scheduleNextMasterRender() {
-        if (!state.isCameraRunning) return;
-        if (state.isMainWindowHidden || document.hidden) {
-            state.animFrameId = setTimeout(renderMasterLoop, 16);
-        } else {
-            state.animFrameId = requestAnimationFrame(renderMasterLoop);
-        }
-    }
 
     // Render loop FPS meter
     state.frameCount++;
@@ -4499,6 +4496,7 @@ async function startRecording() {
             state.cameraMediaRecorder.start(2500);
         }
         state.isRecordingPaused = false;
+        document.body.classList.add('is-recording');
         state.recordingAccumulatedTime = 0;
         state.recordingSegmentStartTime = Date.now();
         state.recordingStartTime = state.recordingSegmentStartTime;
@@ -4535,6 +4533,7 @@ async function startRecording() {
         }, 500);
     } catch (err) {
         state.isRecording = false;
+        document.body.classList.remove('is-recording');
         for (const streamId of activeDiskStreams) {
             try { await window.electronAPI?.abortRecordingStream?.({ streamId }); } catch (_) {}
         }
@@ -4654,6 +4653,7 @@ function stopRecording() {
 
         state.isRecording = false;
         state.isRecordingPaused = false;
+        document.body.classList.remove('is-recording');
         state.recordingAccumulatedTime = 0;
         state.recordingSegmentStartTime = null;
 

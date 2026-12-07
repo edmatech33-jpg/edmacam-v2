@@ -117,8 +117,6 @@ app.commandLine.appendSwitch('disable-background-media-suspend');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // Disables D3D11 texture capture locks in Windows Media Foundation that cause "Failed to reserve output capture buffer"
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,MediaFoundationD3D11VideoCapture,ZeroCopyVideoCapture');
-// Prevent "Buffer handle is null. Not creating a mailbox from it." on D3D11 video/screen transitions
-app.commandLine.appendSwitch('disable-gpu-memory-buffer-video-frames');
 
 // Catch any unhandled process exceptions to prevent fatal error modal popups
 process.on('uncaughtException', (err) => {

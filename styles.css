@@ -2929,3 +2929,23 @@ body.light-theme .voice-viz-card.active {
     color: var(--primary);
     background: rgba(99, 102, 241, 0.14);
 }
+
+/* Zero-lag open-window recording guard: disable multi-pass backdrop blur and 60fps box-shadow repaints while recording */
+body.is-recording .top-bar,
+body.is-recording .hud-badge,
+body.is-recording .studio-action-bar,
+body.is-recording .studio-dock,
+body.is-recording .btn-pause-rec,
+body.is-recording .quick-preset-floating,
+body.is-recording .status-pill {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+body.is-recording .hud-badge.hud-live i,
+body.is-recording .hud-badge.hud-rec,
+body.is-recording .recording-pill-live,
+body.is-recording .btn-rec-master.recording,
+body.is-recording .argb-swatch-btn {
+    animation: none !important;
+}
