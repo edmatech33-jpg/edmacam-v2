@@ -43,6 +43,23 @@
             color: #f8fafc;
         }
 
+        #sceneFloatingCard.collapsed {
+            padding: 5px 8px;
+            border-radius: 999px;
+            gap: 0;
+        }
+
+        #sceneFloatingCard.collapsed .title-label,
+        #sceneFloatingCard.collapsed .optional-action,
+        #sceneFloatingCard.collapsed .scenes-wrap {
+            display: none !important;
+        }
+
+        #sceneFloatingCard.collapsed .drag-handle {
+            flex: 0 0 auto;
+            padding: 2px 4px 2px 2px;
+        }
+
         .top-strip {
             display: flex;
             align-items: center;
@@ -325,9 +342,9 @@
     <div id="sceneBarShell">
         <div id="sceneFloatingCard">
             <div class="top-strip">
-                <div id="sceneDragHandle" class="drag-handle" title="Arrastra para mover este menú flotante (invisible en la grabación)">
+                <div id="sceneDragHandle" class="drag-handle" title="Arrastra para mover este menú flotante (doble clic para comprimir/expandir)">
                     <span class="grip-dots">⋮⋮</span>
-                    <span>ESCENAS</span>
+                    <span class="title-label">ESCENAS</span>
                 </div>
                 <div class="top-actions">
                     <div class="rec-controls-group" title="Controles fijos de grabación">
@@ -347,13 +364,18 @@
                             </span>
                         </button>
                     </div>
-                    <button id="sceneCropBtn" class="mini-btn" type="button" title="Ajustar zona segura del escritorio (ocultar barra de tareas o recortar ventana)">
+                    <button id="sceneCropBtn" class="mini-btn optional-action" type="button" title="Ajustar zona segura del escritorio (ocultar barra de tareas o recortar ventana)">
                         <span>✂️ Zona</span>
                     </button>
-                    <button id="focusAppBtn" class="mini-btn" type="button" title="Abrir ventana principal de EdmaCam Pro">
+                    <button id="focusAppBtn" class="mini-btn optional-action" type="button" title="Abrir ventana principal de EdmaCam Pro">
                         <span>App</span>
                     </button>
-                    <button id="closeMenuBtn" class="mini-btn close" type="button" title="Ocultar menú flotante de escenas">
+                    <button id="collapseMenuBtn" class="mini-btn" type="button" title="Comprimir menú flotante">
+                        <span id="collapseMenuIcon" aria-hidden="true">
+                            <svg viewBox="0 0 16 16"><path d="M3.5 10 L8 5.5 L12.5 10" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+                        </span>
+                    </button>
+                    <button id="closeMenuBtn" class="mini-btn close optional-action" type="button" title="Ocultar menú flotante de escenas">
                         <span>✕</span>
                     </button>
                 </div>
@@ -364,6 +386,7 @@
 
     <script>
         (function () {
+            const sceneFloatingCard = document.getElementById('sceneFloatingCard');
             const dragHandle = document.getElementById('sceneDragHandle');
             const scenesWrap = document.getElementById('scenesWrap');
             const startRecBtn = document.getElementById('startRecBtn');
@@ -374,6 +397,8 @@
             const stopRecBtn = document.getElementById('stopRecBtn');
             const sceneCropBtn = document.getElementById('sceneCropBtn');
             const focusAppBtn = document.getElementById('focusAppBtn');
+            const collapseMenuBtn = document.getElementById('collapseMenuBtn');
+            const collapseMenuIcon = document.getElementById('collapseMenuIcon');
             const closeMenuBtn = document.getElementById('closeMenuBtn');
 
             let isDragging = false;
@@ -410,6 +435,13 @@
                 const activeSceneId = payload.activeSceneId || '';
                 const isRecording = Boolean(payload.isRecording);
                 const isPaused = Boolean(payload.isRecordingPaused);
+                const isCollapsed = Boolean(payload.collapsed);
+
+                sceneFloatingCard.classList.toggle('collapsed', isCollapsed);
+                collapseMenuBtn.title = isCollapsed ? 'Expandir menú de escenas' : 'Comprimir menú flotante';
+                collapseMenuIcon.innerHTML = isCollapsed
+                    ? '<svg viewBox="0 0 16 16"><path d="M3.5 6 L8 10.5 L12.5 6" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>'
+                    : '<svg viewBox="0 0 16 16"><path d="M3.5 10 L8 5.5 L12.5 10" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
 
                 liveIsRecording = isRecording;
                 liveIsPaused = isPaused;
@@ -498,6 +530,15 @@
 
             dragHandle.addEventListener('pointerup', stopDragging);
             dragHandle.addEventListener('pointercancel', stopDragging);
+            dragHandle.addEventListener('dblclick', (e) => {
+                e.stopPropagation();
+                window.sceneMenuAPI?.toggleCollapse();
+            });
+
+            collapseMenuBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                window.sceneMenuAPI?.toggleCollapse();
+            });
 
             startRecBtn.addEventListener('click', (e) => {
                 e.stopPropagation();

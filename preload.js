@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld('sceneMenuAPI', {
     selectScene: (sceneId) => ipcRenderer.send('sceneMenu:selectScene', sceneId),
     startRecording: () => ipcRenderer.send('sceneMenu:startRecording'),
     openScreenCrop: () => ipcRenderer.send('screenCrop:requestOpenFromChild'),
+    toggleCollapse: (collapsed) => ipcRenderer.send('sceneMenu:toggleCollapse', collapsed),
     closeMenu: () => ipcRenderer.send('sceneMenu:close'),
     startDrag: () => ipcRenderer.send('sceneMenu:dragStart'),
     moveDrag: () => ipcRenderer.send('sceneMenu:dragMove'),

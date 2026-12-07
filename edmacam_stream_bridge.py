@@ -35,6 +35,8 @@ last_live_frame_time = 0.0
 standby_frame = None
 
 
+# ARCHITECTURE LOCK: Keep 30 FPS + PixelFormat.RGB so Python avoids per-frame
+# RGB->RGBA software conversion overhead while keeping external DirectShow crisp.
 def init_camera_output():
     global cam_out, output_ready, active_cam_name, standby_frame
     width = 1280

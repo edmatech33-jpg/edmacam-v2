@@ -12,11 +12,12 @@
 ### 🎬 Galería de Grabaciones Completa y Videos Adelantables en Windows 11
 * **Remuxer MP4 Progresivo (`mp4Remuxer.js`):** conversión automática e instantánea de fMP4 fragmentado sin duración (`mvhd.duration = 0`) a MP4 `faststart` estándar (`stts`/`stss`/`stsc`/`stsz`/`stco`) para que el Reproductor multimedia de Windows 11 muestre duración real y permita adelantar/atrasar la línea de tiempo libremente.
 * **Reparación de videos anteriores:** botón **"Reparar tiempos"** en la cabecera y en tarjetas individuales para corregir archivos grabados previamente.
-* **Persistencia real y gestión en disco:** carga automática de archivos de la carpeta configurada, visor ampliado (lightbox), botón para abrir en el Reproductor de Windows y borrado seguro hacia la Papelera de reciclaje (`shell.trashItem`).
+* **Persistencia real y gestión en disco:** carga automática de archivos de la carpeta configurada, visor ampliado (lightbox), botón para abrir en el Reproductor de Windows, borrado seguro hacia la Papelera de reciclaje (`shell.trashItem`) y scroll vertical fluido sin compresión de tarjetas cuando hay múltiples grabaciones (`min-height: 0` + `grid-auto-rows: max-content`).
 
 ### ✂️ Escenas, Miniatura, Zona Segura y Salida Nativa `edmacam PRO`
 * **Zona Segura libre con el cursor (`screen_crop.html`):** recorte interactivo de cualquier región del escritorio o exclusión de la barra de tareas desde Escenas, Dock o menú flotante.
-* **Menú flotante de escenas mejorado (`scene_menu.html`):** botones fijos de grabación con íconos SVG blancos de alto contraste (Grabar / Pausar / Detener) y reloj en vivo del tiempo grabado (`00:00:00`).
+* **Menú flotante de escenas mejorado (`scene_menu.html`):** botones fijos de grabación con íconos SVG blancos de alto contraste (Grabar / Pausar / Detener), reloj en vivo (`00:00:00`) y modo **comprimido/expandible** (`collapseMenuBtn` o doble clic) en píldora compacta para ocupar mínimo espacio en pantalla.
+* **Protección contra regresiones:** documentación permanente en [PERFORMANCE_GUARD.md](PERFORMANCE_GUARD.md) y test automático en [tests/verify_invariants.js](tests/verify_invariants.js) (`npm run check`).
 * **Sincronización dominante y persistencia integral:** sincronización bidireccional entre *Controlador de Escenas* y *Al Grabar en Video (MP4)*, soporte Multi-Cámara con encendido/apagado independiente, 6 visualizadores radiales reactivos a voz (`pip-visualizer.js`), nuevo icono de lente propio, limpieza total de marcas externas y salida DirectShow nativa `edmacam PRO`.
 
 ---

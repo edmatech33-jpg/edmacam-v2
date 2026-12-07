@@ -40,6 +40,7 @@ let screenCropInitPayload = {
 };
 let floatingSceneMenuState = {
     enabled: false,
+    collapsed: false,
     scenes: [],
     activeSceneId: '',
     isRecording: false,
@@ -949,9 +950,12 @@ function computeSceneMenuBounds() {
         ? screen.getDisplayMatching(mainWindow.getBounds())
         : screen.getPrimaryDisplay();
     const workArea = display.workArea || display.bounds;
+    const isCollapsed = Boolean(floatingSceneMenuState.collapsed);
     const count = Math.max(1, (floatingSceneMenuState.scenes || []).length);
-    const width = Math.min(Math.max(580, Math.min(780, count * 145 + 170)), workArea.width - 32);
-    const height = count > 4 ? 124 : 96;
+    const width = isCollapsed
+        ? Math.min(310, workArea.width - 32)
+        : Math.min(Math.max(600, Math.min(800, count * 145 + 185)), workArea.width - 32);
+    const height = isCollapsed ? 52 : (count > 4 ? 124 : 96);
 
     let x = workArea.x + Math.round((workArea.width - width) / 2);
     let y = workArea.y + 14;
@@ -1061,6 +1065,13 @@ ipcMain.on('sceneMenu:close', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('sceneMenu:closed');
     }
+});
+
+ipcMain.on('sceneMenu:toggleCollapse', (event, forceVal) => {
+    floatingSceneMenuState.collapsed = typeof forceVal === 'boolean'
+        ? forceVal
+        : !Boolean(floatingSceneMenuState.collapsed);
+    syncFloatingSceneMenuWindow();
 });
 
 ipcMain.on('sceneMenu:dragStart', () => {

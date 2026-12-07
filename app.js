@@ -2469,6 +2469,12 @@ function isMultiCamActive() {
     return Boolean(state.multiCamEnabled && Array.isArray(state.activeExtraCameras) && state.activeExtraCameras.length > 0);
 }
 
+// ============================================================================
+// ARCHITECTURE LOCK (ZERO-LAG GPU PASSTHROUGH) — DO NOT REGRESS
+// Preview passthrough MUST stay decoupled from `isOutputStreamRunning` and
+// `isRecording`. Only canvas-only overlays/virtual-bg/PiP/screen should return
+// true here. Filters/LUTs/zoom/rotation run natively on `<video>` via GPU CSS.
+// ============================================================================
 function needsCanvasStageDisplay() {
     return Boolean(
         state.isIpCamera ||
@@ -2810,6 +2816,15 @@ function drawBypassFrameToCanvas(targetCtx, w, h, sourceVideo, liveFilter) {
     targetCtx.restore();
 }
 
+// ============================================================================
+// ARCHITECTURE LOCK (BRIDGE & RECORDING SCHEDULING) — DO NOT REGRESS
+// 1. NEVER call `.toBlob()` on `DOM.outputCanvas` directly (always copy to
+//    offscreen `output720Canvas` first so display compositor texture never stalls).
+// 2. Keep bridge dispatch capped at >=33ms (30 FPS) and >=66ms (15 FPS) while
+//    recording, skipped whenever `cameraFrameSeq` has not advanced.
+// 3. NEVER put `state.isRecording` into `hasContinuousRedraw` or redraw
+//    `recordingCanvas` on duplicate camera frames.
+// ============================================================================
 function dispatchBridgeFrame(sourceCanvasOrVideo, liveFilter, useBypassDraw) {
     if (!(state.isOutputStreamRunning && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && !state.outputSending)) {
         return;
@@ -4891,7 +4906,7 @@ function formatGalleryDuration(seconds) {
 
 function addMediaItem(url, type, blob, savedPath = null, extra = {}) {
     const now = new Date();
-    const timestamp = extra.timestamp || now.toLocaleTimeString();
+    const timestamp = extra.timestamp || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const name = extra.name || (savedPath ? savedPath.split(/[\\/]/).pop() : (type === 'video' ? 'Grabación' : 'Captura'));
     const normPath = savedPath ? savedPath.toLowerCase() : null;
     if (normPath) {
@@ -4967,7 +4982,7 @@ async function syncGalleryFromDisk(options = {}) {
                     name: f.name,
                     size: f.size || 0,
                     mtimeMs: f.mtimeMs || 0,
-                    timestamp: dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                    timestamp: dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
                     durationSec: prevDurationByPath.get(lower) || 0,
                     needsRepair: Boolean(f.needsRepair)
                 };

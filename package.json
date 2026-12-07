@@ -7,6 +7,7 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
+    "check": "node tests/verify_invariants.js",
     "pack": "electron-builder --win --dir",
     "dist": "electron-builder --win nsis",
     "dist:all": "electron-builder --win nsis portable",
