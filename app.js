@@ -2212,9 +2212,10 @@ async function toggleScreenShare(options = {}) {
             DOM.screenShareVideo.onloadeddata = () => { state.visualStateRev++; };
             const playPromise = DOM.screenShareVideo.play().catch(() => {});
             if (nonBlockingPlay) {
+                // Keep Cámara Full visible briefly until first screen frame or 450ms max
                 await Promise.race([
                     playPromise,
-                    new Promise(resolve => setTimeout(resolve, 60))
+                    new Promise(resolve => setTimeout(resolve, 450))
                 ]);
             } else {
                 await playPromise;
@@ -2680,8 +2681,12 @@ function updateDisplayMode() {
 
         DOM.webcamVideo.style.display = state.isIpCamera ? 'none' : 'block';
         DOM.webcamVideo.style.zIndex = '1';
-        DOM.webcamVideo.style.opacity = '0';
+        // Keep non-zero opacity behind opaque #outputCanvas so Chromium never culls camera frames
+        DOM.webcamVideo.style.opacity = state.isIpCamera ? '0' : '0.002';
         DOM.webcamVideo.style.filter = '';
+        if (!state.isIpCamera && DOM.webcamVideo.srcObject && DOM.webcamVideo.paused) {
+            DOM.webcamVideo.play().catch(() => {});
+        }
     }
 
     applyTransformToElements();

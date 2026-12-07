@@ -30,6 +30,7 @@ Este documento y el script de verificación [tests/verify_invariants.js](tests/v
 6. **Cambio rápido entre escenas sin caché en segundo plano (`main.js` y `app.js`):**
    * `setDisplayMediaRequestHandler` en `main.js` solicita `desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })` (sin enumerar ni capturar miniaturas de todas las ventanas de Windows, evitando bloqueos de ~2–5 s).
    * Al volver a una escena de solo cámara (`!wantScreen`), `toggleScreenShare` detiene por completo `screenStream` y `systemAudio` (salvo que `userEnabledSystemAudio === true`), evitando capturas ocultas en segundo plano que causen lag en el video.
+   * `main.js` incluye `--disable-gpu-memory-buffer-video-frames`, `#screenShareVideo` evita `display: none`, y en modo `running` `#webcamVideo` usa `opacity: '0.002'` detrás de `#outputCanvas` para que Chromium nunca suspenda ni pierda cuadros de cámara durante la transición.
 
 ## Comprobación rápida antes de compilar o subir cambios
 ```bash

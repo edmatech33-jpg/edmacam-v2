@@ -89,5 +89,10 @@ assert.ok(
     !appJs.includes('warmScreenStream') && appJs.includes('userEnabledSystemAudio'),
     'Must not retain hidden background screen-capture cache when returning to camera scenes'
 );
+assert.ok(
+    mainJs.includes('disable-gpu-memory-buffer-video-frames') &&
+    appJs.includes("DOM.webcamVideo.style.opacity = state.isIpCamera ? '0' : '0.002';"),
+    'Must guard D3D11 mailbox stability and prevent Blink opacity:0 culling of webcamVideo'
+);
 
 console.log('ALL PERFORMANCE & UI INVARIANTS PASSED');

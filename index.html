@@ -1090,8 +1090,8 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                     </div>
                 </div>
 
-                <!-- Hidden Processing Elements -->
-                <video id="screenShareVideo" autoplay playsinline muted style="display: none;"></video>
+                <!-- Hidden Processing Elements (keep non-display:none on screenShareVideo so Chromium decodes WGC frames immediately) -->
+                <video id="screenShareVideo" autoplay playsinline muted style="position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0.001; pointer-events: none; z-index: -1;"></video>
                 <canvas id="maskCanvas" style="display: none;"></canvas>
                 <canvas id="bgCanvas" style="display: none;"></canvas>
 
