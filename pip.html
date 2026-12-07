@@ -21,6 +21,7 @@
         }
 
         #pipContainer {
+            position: relative;
             width: 100%;
             height: 100%;
             padding: 16px;
@@ -29,9 +30,22 @@
             justify-content: stretch;
         }
 
+        #pipContainer.voice-viz-active {
+            padding: 34px;
+        }
+
+        #pipVizCanvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 1;
+        }
+
         @property --argb-angle {
             syntax: '<angle>';
-            inherits: false;
+            inherits: true;
             initial-value: 0deg;
         }
 
@@ -118,6 +132,17 @@
         #pipWrapper.none-active #pipFrame {
             border: none;
             box-shadow: none;
+        }
+
+        #pipWrapper.voice-reactive .pip-argb-glow,
+        #pipWrapper.voice-reactive.argb-active #pipFrame,
+        #pipWrapper.voice-reactive.cyber-active #pipFrame,
+        #pipWrapper.voice-reactive.pulse-active #pipFrame {
+            animation: none !important;
+        }
+
+        #pipWrapper.voice-reactive .pip-argb-glow {
+            opacity: var(--pip-voice-opacity, 0.45);
         }
 
         #pipFrame.dragging {
@@ -275,6 +300,12 @@
             display: none !important;
         }
 
+        #pipWrapper.is-extra-pip .pip-hover-bar,
+        #pipWrapper.is-extra-pip .pip-rec-badge,
+        #pipWrapper.is-extra-pip .pip-resize-handle {
+            display: none !important;
+        }
+
         #pipWrapper.shape-circle .pip-hover-bar {
             bottom: 12%;
         }
@@ -305,6 +336,7 @@
 
         #pipWrapper {
             position: relative;
+            z-index: 2;
             width: 100%;
             height: 100%;
         }
@@ -396,6 +428,7 @@
 </head>
 <body>
     <div id="pipContainer">
+        <canvas id="pipVizCanvas"></canvas>
         <div id="pipWrapper">
             <div id="pipArgbGlow" class="pip-argb-glow"></div>
             <div id="pipFrame">
@@ -427,8 +460,12 @@
         </div>
     </div>
 
+    <script src="pip-visualizer.js"></script>
     <script>
         (function () {
+            const pipContainer = document.getElementById('pipContainer');
+            const pipVizCanvas = document.getElementById('pipVizCanvas');
+            const pipVizCtx = pipVizCanvas ? pipVizCanvas.getContext('2d') : null;
             const pipWrapper = document.getElementById('pipWrapper');
             const pipArgbGlow = document.getElementById('pipArgbGlow');
             const pipFrame = document.getElementById('pipFrame');
@@ -442,9 +479,22 @@
             const pipPauseText = document.getElementById('pipPauseText');
             const pipStopRecBtn = document.getElementById('pipStopRecBtn');
             const resizeHandles = document.querySelectorAll('.pip-resize-handle');
+            const pipId = new URLSearchParams(window.location.search).get('id') || '';
+            if (pipId) {
+                pipWrapper.classList.add('is-extra-pip');
+            }
 
             let isDecodingFrame = false;
             let pendingBuffer = null;
+            let currentBaseBorderWidth = 4;
+            let currentBorderMode = 'solid';
+            let currentBorderColor = '#6366f1';
+            let currentShape = 'rounded';
+            let isVoiceReactive = false;
+            let currentVoiceStyle = 'border';
+            let lastVoiceLevel = 0;
+            let lastVoicePhaseRad = 0;
+            let lastVoiceBins = null;
 
             function syncCanvasResolution() {
                 const rect = pipFrame.getBoundingClientRect();
@@ -455,6 +505,54 @@
                     pipCanvas.width = w;
                     pipCanvas.height = h;
                 }
+                if (pipVizCanvas && pipContainer) {
+                    const cRect = pipContainer.getBoundingClientRect();
+                    const cw = Math.max(64, Math.round(cRect.width * dpr));
+                    const ch = Math.max(64, Math.round(cRect.height * dpr));
+                    if (pipVizCanvas.width !== cw || pipVizCanvas.height !== ch) {
+                        pipVizCanvas.width = cw;
+                        pipVizCanvas.height = ch;
+                    }
+                }
+            }
+
+            function renderVoiceVisualizer() {
+                if (!pipVizCtx || !pipVizCanvas || !pipContainer) return;
+                syncCanvasResolution();
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                pipVizCtx.save();
+                pipVizCtx.setTransform(1, 0, 0, 1, 0, 0);
+                pipVizCtx.clearRect(0, 0, pipVizCanvas.width, pipVizCanvas.height);
+
+                if (!isVoiceReactive || currentVoiceStyle === 'border' || !window.EdmaPipVisualizer) {
+                    pipVizCtx.restore();
+                    return;
+                }
+
+                const cRect = pipContainer.getBoundingClientRect();
+                const fRect = pipFrame.getBoundingClientRect();
+                const rx = fRect.left - cRect.left;
+                const ry = fRect.top - cRect.top;
+                const rw = fRect.width;
+                const rh = fRect.height;
+
+                pipVizCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                window.EdmaPipVisualizer.render(pipVizCtx, {
+                    style: currentVoiceStyle,
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    shape: currentShape,
+                    borderMode: currentBorderMode,
+                    borderColor: currentBorderColor,
+                    borderWidth: currentBaseBorderWidth,
+                    phaseRad: lastVoicePhaseRad,
+                    level: lastVoiceLevel,
+                    bins: lastVoiceBins,
+                    maxReach: 28
+                });
+                pipVizCtx.restore();
             }
 
             if (window.ResizeObserver) {
@@ -513,6 +611,15 @@
                 const mode = cfg.pipBorderMode || (cfg.pipRainbowBorder ? 'argb' : 'solid');
                 const color = cfg.pipBorderColor || '#6366f1';
                 const bw = Math.max(2, Math.min(10, Number(cfg.pipBorderWidth) || 4));
+                currentBaseBorderWidth = bw;
+                currentBorderMode = mode;
+                currentBorderColor = color;
+                currentShape = cfg.pipShape || 'rounded';
+                isVoiceReactive = Boolean(cfg.pipVoiceReactive);
+                currentVoiceStyle = cfg.pipVoiceStyle || 'border';
+                if (pipContainer) {
+                    pipContainer.classList.toggle('voice-viz-active', isVoiceReactive && currentVoiceStyle !== 'border');
+                }
 
                 let radius = '12px';
                 if (cfg.pipShape === 'circle') {
@@ -529,6 +636,7 @@
                 pipWrapper.classList.toggle('cyber-active', mode === 'cyber');
                 pipWrapper.classList.toggle('pulse-active', mode === 'pulse');
                 pipWrapper.classList.toggle('none-active', mode === 'none');
+                pipWrapper.classList.toggle('voice-reactive', isVoiceReactive);
 
                 pipFrame.style.borderRadius = radius;
                 pipArgbGlow.style.borderRadius = radius;
@@ -578,6 +686,7 @@
                     pipRecBadge.style.left = '12px';
                     pipRecBadge.style.transform = 'none';
                 }
+                renderVoiceVisualizer();
             }
 
             let isDragging = false;
@@ -626,7 +735,7 @@
                 isDragging = true;
                 pipFrame.classList.add('dragging');
                 try { pipFrame.setPointerCapture(e.pointerId); } catch (_) {}
-                window.pipAPI?.startDrag();
+                window.pipAPI?.startDrag(pipId);
             });
 
             pipFrame.addEventListener('pointermove', () => {
@@ -635,7 +744,7 @@
                 requestAnimationFrame(() => {
                     dragMoveQueued = false;
                     if (isDragging) {
-                        window.pipAPI?.moveDrag();
+                        window.pipAPI?.moveDrag(pipId);
                     }
                 });
             });
@@ -647,7 +756,7 @@
                 try {
                     if (e && e.pointerId !== undefined) pipFrame.releasePointerCapture(e.pointerId);
                 } catch (_) {}
-                window.pipAPI?.endDrag();
+                window.pipAPI?.endDrag(pipId);
             }
 
             pipFrame.addEventListener('pointerup', stopDragging);
@@ -668,6 +777,26 @@
                 window.pipAPI?.stopRecording();
             });
 
+            function applyVoiceData(data) {
+                if (!isVoiceReactive || !data) return;
+                const level = Math.max(0, Math.min(1, Number(data.level) || 0));
+                const phaseDeg = Number(data.phaseDeg) || 0;
+                lastVoiceLevel = level;
+                lastVoicePhaseRad = (phaseDeg * Math.PI) / 180;
+                if (Array.isArray(data.bins)) {
+                    lastVoiceBins = data.bins.map(v => Math.max(0, Math.min(1, Number(v) / 100)));
+                }
+                const dynBw = (currentBaseBorderWidth + level * 3.5).toFixed(1);
+                pipWrapper.style.setProperty('--argb-angle', `${phaseDeg}deg`);
+                pipWrapper.style.setProperty('--pip-bw', `${dynBw}px`);
+                pipWrapper.style.setProperty('--pip-voice-opacity', (0.38 + level * 0.62).toFixed(2));
+                if (currentBorderMode === 'pulse' || currentBorderMode === 'solid') {
+                    const glowPx = Math.round(8 + currentBaseBorderWidth + level * 26);
+                    pipFrame.style.boxShadow = `0 0 ${glowPx}px ${currentBorderColor}`;
+                }
+                renderVoiceVisualizer();
+            }
+
             if (window.pipAPI) {
                 window.pipAPI.onFrame((buffer) => {
                     if (buffer) renderFrameBuffer(buffer);
@@ -675,7 +804,10 @@
                 window.pipAPI.onConfig((cfg) => {
                     applyConfig(cfg);
                 });
-                window.pipAPI.notifyReady();
+                window.pipAPI.onVoiceData?.((data) => {
+                    applyVoiceData(data);
+                });
+                window.pipAPI.notifyReady(pipId);
             }
         })();
     </script>

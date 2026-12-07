@@ -11,9 +11,6 @@ set "ADB=D:\ANDROID_INSTALL\sdk\platform-tools\adb.exe"
 if not exist "%ADB%" (
     set "ADB=%~dp0tools\adb\adb.exe"
 )
-if not exist "%ADB%" (
-    set "ADB=%~dp0ejemplo\iVCam\adb\adb.exe"
-)
 
 cd /d "%~dp0"
 

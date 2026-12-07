@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>EdmaCam Pro - Controlador Flotante de Escenas</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: transparent;
+            user-select: none;
+            -webkit-user-select: none;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+
+        #sceneBarShell {
+            width: 100%;
+            height: 100%;
+            padding: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #sceneFloatingCard {
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 8px 10px;
+            border-radius: 14px;
+            background: rgba(9, 13, 22, 0.92);
+            border: 1px solid rgba(99, 102, 241, 0.45);
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+            backdrop-filter: blur(18px);
+            color: #f8fafc;
+        }
+
+        .top-strip {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .drag-handle {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            cursor: grab;
+            padding: 2px 6px 2px 2px;
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: 0.06em;
+            color: #a5b4fc;
+            flex: 1;
+            min-width: 0;
+            touch-action: none;
+        }
+
+        .drag-handle.dragging {
+            cursor: grabbing;
+        }
+
+        .grip-dots {
+            opacity: 0.7;
+            font-size: 12px;
+            letter-spacing: -1px;
+        }
+
+        @keyframes blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.25; }
+        }
+
+        .rec-timer {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 3px 8px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.85);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            color: #94a3b8;
+            font-size: 10.5px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: 0.03em;
+            min-width: 58px;
+            transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+        }
+
+        .rec-timer.is-live {
+            background: rgba(220, 38, 38, 0.22);
+            border-color: rgba(248, 113, 113, 0.65);
+            color: #ffffff;
+        }
+
+        .rec-timer.is-paused {
+            background: rgba(37, 99, 235, 0.32);
+            border-color: rgba(147, 197, 253, 0.75);
+            color: #ffffff;
+        }
+
+        .top-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            flex-shrink: 0;
+        }
+
+        .mini-btn {
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(255, 255, 255, 0.08);
+            color: #e2e8f0;
+            border-radius: 999px;
+            padding: 3px 8px;
+            font-size: 10px;
+            font-weight: 700;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease, color 0.14s ease;
+        }
+
+        .mini-btn:hover:not(:disabled) {
+            background: rgba(99, 102, 241, 0.65);
+            border-color: rgba(129, 140, 248, 0.85);
+            color: #ffffff;
+        }
+
+        .mini-btn:disabled {
+            opacity: 0.48;
+            cursor: default;
+        }
+
+        .mini-btn.pause:disabled,
+        .mini-btn.stop:disabled {
+            opacity: 0.82;
+        }
+
+        .mini-btn svg {
+            display: block;
+            width: 12px;
+            height: 12px;
+            fill: #ffffff;
+            color: #ffffff;
+            flex-shrink: 0;
+        }
+
+        .rec-controls-group {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 4px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .mini-btn.rec-start {
+            background: rgba(220, 38, 38, 0.22);
+            border-color: rgba(248, 113, 113, 0.55);
+            color: #fecaca;
+            padding: 3px 9px;
+        }
+
+        .mini-btn.rec-start:hover:not(:disabled) {
+            background: rgba(220, 38, 38, 0.9);
+            border-color: rgba(252, 165, 165, 0.9);
+            color: #ffffff;
+        }
+
+        .mini-btn.rec-start.is-live {
+            background: rgba(220, 38, 38, 0.92);
+            border-color: #f87171;
+            color: #ffffff;
+            opacity: 1;
+            box-shadow: 0 0 10px rgba(239, 68, 68, 0.55);
+        }
+
+        .mini-btn.rec-start .btn-rec-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #ef4444;
+            flex-shrink: 0;
+        }
+
+        .mini-btn.rec-start.is-live .btn-rec-dot {
+            background: #ffffff;
+            animation: blink 1.1s infinite ease-in-out;
+        }
+
+        .mini-btn.pause {
+            background: rgba(51, 65, 85, 0.88);
+            border-color: rgba(255, 255, 255, 0.35);
+            color: #ffffff;
+            padding: 4px 8px;
+        }
+
+        .mini-btn.pause.active {
+            background: rgba(30, 64, 175, 0.9);
+            border-color: rgba(147, 197, 253, 0.85);
+            color: #ffffff;
+        }
+
+        .mini-btn.pause.active:hover:not(:disabled) {
+            background: rgba(59, 130, 246, 0.95);
+            border-color: #bfdbfe;
+        }
+
+        .mini-btn.pause.is-paused {
+            background: rgba(37, 99, 235, 0.95);
+            border-color: #93c5fd;
+            color: #ffffff;
+        }
+
+        .mini-btn.stop {
+            background: rgba(185, 28, 28, 0.55);
+            border-color: rgba(252, 165, 165, 0.55);
+            color: #ffffff;
+            padding: 4px 8px;
+        }
+
+        .mini-btn.stop.active {
+            background: rgba(220, 38, 38, 0.95);
+            border-color: #fca5a5;
+            color: #ffffff;
+        }
+
+        .mini-btn.stop.active:hover:not(:disabled) {
+            background: rgba(239, 68, 68, 1);
+        }
+
+        .mini-btn.close:hover {
+            background: rgba(239, 68, 68, 0.75);
+            border-color: rgba(248, 113, 113, 0.7);
+        }
+
+        .scenes-wrap {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            max-height: 76px;
+            overflow-y: auto;
+        }
+
+        .scenes-wrap::-webkit-scrollbar {
+            height: 4px;
+            width: 4px;
+        }
+
+        .scenes-wrap::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.2);
+            border-radius: 4px;
+        }
+
+        .scene-chip-btn {
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.06);
+            color: #cbd5e1;
+            border-radius: 999px;
+            padding: 4px 10px;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            max-width: 170px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+        }
+
+        .scene-chip-btn:hover {
+            background: rgba(255, 255, 255, 0.14);
+            color: #ffffff;
+            border-color: rgba(255, 255, 255, 0.28);
+        }
+
+        .scene-chip-btn.active {
+            background: rgba(99, 102, 241, 0.34);
+            border-color: #818cf8;
+            color: #ffffff;
+            box-shadow: 0 0 12px rgba(99, 102, 241, 0.45);
+        }
+
+        .scene-num {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 15px;
+            height: 15px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.14);
+            font-size: 9.5px;
+            font-weight: 800;
+            flex-shrink: 0;
+        }
+
+        .scene-chip-btn.active .scene-num {
+            background: #6366f1;
+            color: #ffffff;
+        }
+
+        .scene-label {
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+    </style>
+</head>
+<body>
+    <div id="sceneBarShell">
+        <div id="sceneFloatingCard">
+            <div class="top-strip">
+                <div id="sceneDragHandle" class="drag-handle" title="Arrastra para mover este menú flotante (invisible en la grabación)">
+                    <span class="grip-dots">⋮⋮</span>
+                    <span>ESCENAS</span>
+                </div>
+                <div class="top-actions">
+                    <div class="rec-controls-group" title="Controles fijos de grabación">
+                        <button id="startRecBtn" class="mini-btn rec-start" type="button" title="Iniciar grabación (MP4)">
+                            <span class="btn-rec-dot"></span>
+                            <span id="startRecLabel">Grabar</span>
+                        </button>
+                        <span id="recTimerDisplay" class="rec-timer" title="Tiempo grabado">00:00:00</span>
+                        <button id="pauseRecBtn" class="mini-btn pause" type="button" title="Pausar / Reanudar grabación" disabled>
+                            <span id="pauseRecIcon" aria-hidden="true">
+                                <svg viewBox="0 0 16 16"><rect x="3" y="2.5" width="3.5" height="11" rx="1" fill="#ffffff"></rect><rect x="9.5" y="2.5" width="3.5" height="11" rx="1" fill="#ffffff"></rect></svg>
+                            </span>
+                        </button>
+                        <button id="stopRecBtn" class="mini-btn stop" type="button" title="Detener y guardar grabación" disabled>
+                            <span aria-hidden="true">
+                                <svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2" fill="#ffffff"></rect></svg>
+                            </span>
+                        </button>
+                    </div>
+                    <button id="sceneCropBtn" class="mini-btn" type="button" title="Ajustar zona segura del escritorio (ocultar barra de tareas o recortar ventana)">
+                        <span>✂️ Zona</span>
+                    </button>
+                    <button id="focusAppBtn" class="mini-btn" type="button" title="Abrir ventana principal de EdmaCam Pro">
+                        <span>App</span>
+                    </button>
+                    <button id="closeMenuBtn" class="mini-btn close" type="button" title="Ocultar menú flotante de escenas">
+                        <span>✕</span>
+                    </button>
+                </div>
+            </div>
+            <div class="scenes-wrap" id="scenesWrap"></div>
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            const dragHandle = document.getElementById('sceneDragHandle');
+            const scenesWrap = document.getElementById('scenesWrap');
+            const startRecBtn = document.getElementById('startRecBtn');
+            const startRecLabel = document.getElementById('startRecLabel');
+            const recTimerDisplay = document.getElementById('recTimerDisplay');
+            const pauseRecBtn = document.getElementById('pauseRecBtn');
+            const pauseRecIcon = document.getElementById('pauseRecIcon');
+            const stopRecBtn = document.getElementById('stopRecBtn');
+            const sceneCropBtn = document.getElementById('sceneCropBtn');
+            const focusAppBtn = document.getElementById('focusAppBtn');
+            const closeMenuBtn = document.getElementById('closeMenuBtn');
+
+            let isDragging = false;
+            let dragQueued = false;
+            let liveIsRecording = false;
+            let liveIsPaused = false;
+            let baseElapsedMs = 0;
+            let syncedAtMs = 0;
+            let timerIntervalId = null;
+
+            function formatRecClock(totalMs) {
+                const totalSec = Math.max(0, Math.floor((totalMs || 0) / 1000));
+                const h = Math.floor(totalSec / 3600);
+                const m = Math.floor((totalSec % 3600) / 60);
+                const s = totalSec % 60;
+                const pad = (n) => String(n).padStart(2, '0');
+                return `${pad(h)}:${pad(m)}:${pad(s)}`;
+            }
+
+            function refreshTimerText() {
+                if (!liveIsRecording) {
+                    recTimerDisplay.textContent = '00:00:00';
+                    return;
+                }
+                const elapsed = liveIsPaused
+                    ? baseElapsedMs
+                    : baseElapsedMs + Math.max(0, Date.now() - syncedAtMs);
+                recTimerDisplay.textContent = formatRecClock(elapsed);
+            }
+
+            function renderScenes(payload) {
+                if (!payload) return;
+                const scenes = Array.isArray(payload.scenes) ? payload.scenes : [];
+                const activeSceneId = payload.activeSceneId || '';
+                const isRecording = Boolean(payload.isRecording);
+                const isPaused = Boolean(payload.isRecordingPaused);
+
+                liveIsRecording = isRecording;
+                liveIsPaused = isPaused;
+                baseElapsedMs = Number(payload.recordingElapsedMs) || 0;
+                syncedAtMs = Date.now();
+
+                if (timerIntervalId) {
+                    clearInterval(timerIntervalId);
+                    timerIntervalId = null;
+                }
+                if (liveIsRecording && !liveIsPaused) {
+                    timerIntervalId = setInterval(refreshTimerText, 250);
+                }
+                refreshTimerText();
+
+                recTimerDisplay.classList.toggle('is-live', isRecording && !isPaused);
+                recTimerDisplay.classList.toggle('is-paused', isRecording && isPaused);
+
+                startRecBtn.classList.toggle('is-live', isRecording);
+                startRecBtn.disabled = isRecording;
+                startRecLabel.textContent = isRecording ? (isPaused ? 'PAUSA' : 'REC') : 'Grabar';
+
+                pauseRecBtn.disabled = !isRecording;
+                pauseRecBtn.classList.toggle('active', isRecording);
+                pauseRecBtn.classList.toggle('is-paused', isPaused);
+                pauseRecIcon.innerHTML = isPaused
+                    ? '<svg viewBox="0 0 16 16"><polygon points="4,2.5 13.5,8 4,13.5" fill="#ffffff"></polygon></svg>'
+                    : '<svg viewBox="0 0 16 16"><rect x="3" y="2.5" width="3.5" height="11" rx="1" fill="#ffffff"></rect><rect x="9.5" y="2.5" width="3.5" height="11" rx="1" fill="#ffffff"></rect></svg>';
+                pauseRecBtn.title = isPaused ? 'Reanudar grabación' : 'Pausar grabación';
+
+                stopRecBtn.disabled = !isRecording;
+                stopRecBtn.classList.toggle('active', isRecording);
+
+                scenesWrap.innerHTML = '';
+                scenes.forEach((sc, idx) => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = `scene-chip-btn${sc.id === activeSceneId ? ' active' : ''}`;
+                    btn.title = sc.name;
+
+                    const num = document.createElement('span');
+                    num.className = 'scene-num';
+                    num.textContent = idx < 9 ? String(idx + 1) : '•';
+                    btn.appendChild(num);
+
+                    const lbl = document.createElement('span');
+                    lbl.className = 'scene-label';
+                    lbl.textContent = sc.name;
+                    btn.appendChild(lbl);
+
+                    btn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        window.sceneMenuAPI?.selectScene(sc.id);
+                    });
+
+                    scenesWrap.appendChild(btn);
+                });
+            }
+
+            dragHandle.addEventListener('pointerdown', (e) => {
+                if (e.button !== 0) return;
+                isDragging = true;
+                dragHandle.classList.add('dragging');
+                try { dragHandle.setPointerCapture(e.pointerId); } catch (_) {}
+                window.sceneMenuAPI?.startDrag();
+            });
+
+            dragHandle.addEventListener('pointermove', () => {
+                if (!isDragging || dragQueued) return;
+                dragQueued = true;
+                requestAnimationFrame(() => {
+                    dragQueued = false;
+                    if (isDragging) window.sceneMenuAPI?.moveDrag();
+                });
+            });
+
+            function stopDragging(e) {
+                if (!isDragging) return;
+                isDragging = false;
+                dragHandle.classList.remove('dragging');
+                try {
+                    if (e && e.pointerId !== undefined) dragHandle.releasePointerCapture(e.pointerId);
+                } catch (_) {}
+                window.sceneMenuAPI?.endDrag();
+            }
+
+            dragHandle.addEventListener('pointerup', stopDragging);
+            dragHandle.addEventListener('pointercancel', stopDragging);
+
+            startRecBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (!startRecBtn.disabled) {
+                    window.sceneMenuAPI?.startRecording();
+                }
+            });
+
+            pauseRecBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (!pauseRecBtn.disabled) {
+                    window.pipAPI?.togglePauseRecording();
+                }
+            });
+
+            stopRecBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (!stopRecBtn.disabled) {
+                    window.pipAPI?.stopRecording();
+                }
+            });
+
+            focusAppBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                window.pipAPI?.focusMain();
+            });
+
+            sceneCropBtn?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                window.sceneMenuAPI?.openScreenCrop();
+            });
+
+            closeMenuBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                window.sceneMenuAPI?.closeMenu();
+            });
+
+            if (window.sceneMenuAPI) {
+                window.sceneMenuAPI.onUpdate(renderScenes);
+                window.sceneMenuAPI.notifyReady();
+            }
+        })();
+    </script>
+</body>
+</html>

@@ -173,38 +173,6 @@ Luego añade el botón en `index.html`:
 3. Miniatura circular en esquina
 4. Fondo de gradiente corporativo
 
-## 🛠️ Integración con OBS Studio
-
-### Para usar con OBS:
-
-1. **Opción 1: Captura de Ventana**
-   - En OBS: Fuente → Captura de ventana
-   - Selecciona la ventana de EdmaCam Pro
-   - Activa pantalla completa en EdmaCam Pro
-
-2. **Opción 2: Captura de Pantalla**
-   - En OBS: Fuente → Captura de pantalla
-   - Recorta solo el área del video
-
-3. **Tips para mejor integración**:
-   - Desactiva miniaturas y overlays (usa los de OBS)
-   - Usa resolución 1920x1080 para Full HD
-   - Configura el mismo framerate (30/60 FPS)
-
-## 📱 Uso en Videollamadas
-
-### Zoom, Teams, Meet:
-
-1. Instala un virtual camera driver:
-   - Windows: OBS Virtual Camera, ManyCam
-   - Mac: OBS Virtual Camera, CamTwist
-   
-2. Usa OBS para capturar EdmaCam Pro
-
-3. En Zoom/Teams:
-   - Selecciona "OBS Virtual Camera" como cámara
-   - Disfruta de efectos profesionales
-
 ## 🎓 Casos de Uso Creativos
 
 ### Para Educadores
@@ -249,41 +217,9 @@ Setup recomendado:
 - 🎤 Micrófono: Solo si grabas con audio
 - 💾 Descargas: Solo cuando descargas explícitamente
 
-## 📱 Conexión Directa con Teléfono Móvil (Suite iVCam Integrada)
+## 📱 Conexión Directa con Teléfono Móvil (EdmaCam Mobile USB / Wi-Fi)
 
-EdmaCam Pro cuenta con integración nativa con la suite **iVCam** (ubicada en la carpeta `ejemplo/iVCam`):
-
-### Pasos para conectar tu celular con la app/APK:
-1. **Instalar el Driver Virtual de Windows:**
-   - En EdmaCam Pro ve a **Ajustes > Conectar Teléfono Móvil como Cámara**.
-   - Presiona **"1. Instalar Driver Virtual"** y acepta el permiso de Administrador de Windows (UAC).
-   - El script ejecutará `devcon.exe install driver\iVCam.inf iVCamDevice` registrando la cámara en el sistema.
-2. **Instalar la app en tu teléfono:**
-   - Presiona **"Descargar APK Android"** o **"App Store (iPhone)"**.
-   - Instala la app oficial de iVCam en tu dispositivo.
-3. **Iniciar la transmisión:**
-   - Presiona **"2. Iniciar Servidor iVCam"** en EdmaCam Pro (ejecuta el puente `iVCam.exe`).
-   - Abre la aplicación en tu celular (por cable USB o conectado a la misma red Wi-Fi).
-   - En el selector de cámaras de EdmaCam Pro aparecerá: `📱 e2eSoft iVCam (Teléfono Móvil)` a 60 FPS con calidad 1080p/4K.
-
-## 🎥 Salida de Cámara Virtual (Para Filmora, Zoom, Google Meet y Teams)
-
-Permite usar **EdmaCam Pro** como motor de imagen en tiempo real para otros programas de grabación y edición:
-
-### ¿Por qué ocurre el error de "Cámara utilizada por otra aplicación"?
-En Windows, las cámaras físicas USB (`USB Camera`) solo pueden ser abiertas por un programa a la vez por protección de hardware. Al activar la **Cámara Virtual de EdmaCam Pro**, EdmaCam Pro envía el video editado (con IA de fondo eliminado, filtros y overlays) a un driver de cámara virtual que **Filmora puede abrir sin ningún conflicto**.
-
-### Pasos para transmitir a Filmora:
-1. **Instalar el Driver DirectShow:**
-   - En EdmaCam Pro ve a **Ajustes > Salida de Cámara Virtual**.
-   - Presiona **"1. Instalar Driver (1 Clic)"** y acepta el permiso de Administrador de Windows.
-2. **Iniciar la Transmisión:**
-   - Presiona **"2. Iniciar Transmisión"** (o el botón **"Cámara Virtual"** en la barra superior).
-3. **Seleccionar en Filmora:**
-   - Abre el grabador de **Wondershare Filmora**.
-   - En el menú desplegable donde dice `USB Camera`, selecciona:
-     👉 **`Unity Video Capture`** (o `OBS-Camera`).
-   - ¡Listo! Filmora recibirá tu imagen editada en vivo a 60 FPS con fondo eliminado y filtros.
+EdmaCam Pro se conecta de forma nativa con **EdmaCam Mobile** por cable USB (ADB) o red Wi-Fi local a 60 FPS y hasta 1080p/4K sin depender de software externo.
 
 ## 🆘 Soporte y Comunidad
 

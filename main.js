@@ -18,6 +18,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn, exec, execSync, execFileSync } = require('child_process');
 const dgram = require('dgram');
+const { finalizeRecordedVideoFile } = require('./mp4Remuxer');
 
 let mainWindow = null;
 let pipWindow = null;
@@ -26,6 +27,25 @@ let pipVisibilityTimer = null;
 let lastNotifiedPipVisible = false;
 let pipDragSession = null;
 let pipResizeSession = null;
+const extraPipWindows = new Map();
+let extraPipDragSession = null;
+let sceneMenuWindow = null;
+let sceneMenuReady = false;
+let sceneMenuDragSession = null;
+let sceneMenuCustomPos = null; // { x, y }
+let screenCropWindow = null;
+let screenCropInitPayload = {
+    crop: { enabled: false, x: 0, y: 0, w: 1, h: 1 },
+    workAreaNorm: { x: 0, y: 0, w: 1, h: 0.955 }
+};
+let floatingSceneMenuState = {
+    enabled: false,
+    scenes: [],
+    activeSceneId: '',
+    isRecording: false,
+    isRecordingPaused: false,
+    recordingElapsedMs: 0
+};
 const PIP_MIN_PCT = 10;
 const PIP_MAX_PCT = 65;
 const PIP_SHADOW_PAD = 16;
@@ -40,8 +60,11 @@ let pipState = {
     pipBorderMode: 'solid',
     pipBorderWidth: 4,
     pipRainbowBorder: false,
+    pipVoiceReactive: false,
+    pipVoiceStyle: 'border',
     normX: null,
-    normY: null
+    normY: null,
+    extraPips: []
 };
 let appTray = null;
 let isQuitting = false;
@@ -113,7 +136,7 @@ function getUnpackedPath(...segments) {
     return path.join(__dirname, ...segments);
 }
 
-// Helper to robustly locate a working Python executable on Windows
+// Helper to locate Python runtime for EdmaCam Pro output bridge
 function getPythonCommand() {
     const candidates = [];
     const seen = new Set();
@@ -146,7 +169,6 @@ function getPythonCommand() {
         }
     };
 
-    // 1. Check 'where.exe python' in PATH first (ignoring WindowsApps store alias)
     try {
         const out = execSync('where.exe python', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
         const lines = out.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -157,7 +179,6 @@ function getPythonCommand() {
         }
     } catch (_) { }
 
-    // 2. Check standard user and system Python directories
     const localAppData = process.env.LOCALAPPDATA;
     if (localAppData) {
         addFromPythonDir(path.join(localAppData, 'Programs', 'Python'));
@@ -167,26 +188,22 @@ function getPythonCommand() {
         addFromPythonDir(path.join(programFiles, 'Python'));
     }
 
-    // 3. Common root C:\PythonXX installations
     for (const ver of ['313', '312', '311', '310', '39']) {
         addCandidate(`C:\\Python${ver}\\python.exe`);
     }
 
-    // 4. py.exe launchers last (may exist without any registered Python runtime)
     if (localAppData) {
         addCandidate(path.join(localAppData, 'Programs', 'Python', 'Launcher', 'py.exe'));
     }
     const winDir = process.env.SYSTEMROOT || 'C:\\Windows';
     addCandidate(path.join(winDir, 'py.exe'));
 
-    // Prefer an interpreter that already has the virtual camera dependencies installed
     for (const cmd of candidates) {
         if (canRun(cmd, ['-c', 'import pyvirtualcam, websockets, numpy, PIL'])) {
             return cmd;
         }
     }
 
-    // Otherwise return the first runnable Python interpreter
     for (const cmd of candidates) {
         if (canRun(cmd, ['-V'])) {
             return cmd;
@@ -211,7 +228,7 @@ function createWindow() {
         height: 900,
         minWidth: 1024,
         minHeight: 680,
-        title: 'EdmaCam Pro 3.5.0 - Next-Gen Broadcast & Camera Suite',
+        title: 'EdmaCam Pro 3.6.0 - Next-Gen Broadcast & Camera Suite',
         icon: appIconPath,
         backgroundColor: '#07090e',
         show: true,
@@ -343,6 +360,10 @@ function createWindow() {
             try { pipWindow.destroy(); } catch (_) { }
             pipWindow = null;
         }
+        for (const [id, entry] of extraPipWindows.entries()) {
+            try { if (entry.win && !entry.win.isDestroyed()) entry.win.destroy(); } catch (_) { }
+            extraPipWindows.delete(id);
+        }
     });
 
     createTray();
@@ -366,6 +387,13 @@ function getPipAspectRatio(shape) {
     return 9 / 16;
 }
 
+function getPipShadowPad(cfg) {
+    if (cfg && cfg.pipVoiceReactive && cfg.pipVoiceStyle && cfg.pipVoiceStyle !== 'border') {
+        return 34;
+    }
+    return PIP_SHADOW_PAD;
+}
+
 function computePipBounds(cfg) {
     const display = getPipReferenceDisplay();
     const dBounds = display.bounds;
@@ -374,7 +402,7 @@ function computePipBounds(cfg) {
     const contentW = Math.max(120, Math.round(dBounds.width * pipScale));
     const contentH = Math.round(contentW * getPipAspectRatio(cfg.pipShape));
 
-    const pad = PIP_SHADOW_PAD;
+    const pad = getPipShadowPad(cfg);
     const width = contentW + pad * 2;
     const height = contentH + pad * 2;
     const margin = 20;
@@ -493,6 +521,59 @@ function ensurePipWindow() {
     return pipWindow;
 }
 
+function ensureExtraPipWindow(cfg) {
+    const id = cfg.id;
+    let entry = extraPipWindows.get(id);
+    if (entry && entry.win && !entry.win.isDestroyed()) {
+        entry.cfg = { ...cfg };
+        return entry;
+    }
+
+    const bounds = computePipBounds(cfg);
+    const win = new BrowserWindow({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        icon: getAppIconPath(),
+        frame: false,
+        transparent: true,
+        backgroundColor: '#00000000',
+        hasShadow: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        resizable: false,
+        maximizable: false,
+        minimizable: false,
+        fullscreenable: false,
+        show: false,
+        webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: false,
+            backgroundThrottling: false,
+            preload: path.join(__dirname, 'preload.js')
+        }
+    });
+
+    try { win.setContentProtection(true); } catch (_) { }
+    try { win.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (_) { }
+
+    win.loadFile(path.join(__dirname, 'pip.html'), { query: { id } }).catch((err) => {
+        console.error('Failed to load extra pip.html:', err);
+    });
+
+    entry = { win, ready: false, cfg: { ...cfg }, customPos: null };
+    extraPipWindows.set(id, entry);
+
+    win.on('closed', () => {
+        extraPipWindows.delete(id);
+    });
+
+    return entry;
+}
+
 function updateFloatingPipVisibility() {
     const mainIsInForeground = Boolean(
         mainWindow &&
@@ -511,13 +592,77 @@ function updateFloatingPipVisibility() {
             try { win.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
         }
         try { win.setContentProtection(true); } catch (_) { }
-        notifyPipVisibility(true);
     } else {
         if (pipWindow && !pipWindow.isDestroyed() && pipWindow.isVisible()) {
             pipWindow.hide();
         }
-        notifyPipVisibility(false);
     }
+
+    const extraList = Array.isArray(pipState.extraPips) ? pipState.extraPips : [];
+    const activeExtraIds = new Set(extraList.map(ep => ep.id));
+    for (const [id, entry] of extraPipWindows.entries()) {
+        if (!activeExtraIds.has(id)) {
+            try { if (entry.win && !entry.win.isDestroyed()) entry.win.destroy(); } catch (_) { }
+            extraPipWindows.delete(id);
+        }
+    }
+
+    const canShowExtras = Boolean(!isQuitting && !mainIsInForeground && (pipState.isScreenSharing || pipState.isRecording) && extraList.length > 0);
+    let anyExtraShown = false;
+    if (canShowExtras) {
+        for (const ep of extraList) {
+            const mergedCfg = {
+                ...ep,
+                isExtra: true,
+                isRecording: Boolean(pipState.isRecording),
+                isRecordingPaused: Boolean(pipState.isRecordingPaused)
+            };
+            if (mergedCfg.pipPosition === 'custom' && entryHasCustomPos(ep.id, mergedCfg)) {
+                const stored = extraPipWindows.get(ep.id)?.customPos;
+                if (stored) {
+                    mergedCfg.normX = stored.normX;
+                    mergedCfg.normY = stored.normY;
+                }
+            }
+            const entry = ensureExtraPipWindow(mergedCfg);
+            entry.cfg = mergedCfg;
+            if (!extraPipDragSession || extraPipDragSession.id !== ep.id) {
+                const targetBounds = computePipBounds(mergedCfg);
+                const cur = entry.win.getBounds();
+                if (
+                    cur.x !== targetBounds.x ||
+                    cur.y !== targetBounds.y ||
+                    cur.width !== targetBounds.width ||
+                    cur.height !== targetBounds.height
+                ) {
+                    entry.win.setBounds(targetBounds);
+                }
+            }
+            if (!entry.win.isVisible()) {
+                entry.win.showInactive();
+                try { entry.win.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+            }
+            try { entry.win.setContentProtection(true); } catch (_) { }
+            if (entry.ready) {
+                entry.win.webContents.send('pip:config', mergedCfg);
+            }
+            anyExtraShown = true;
+        }
+    } else {
+        for (const entry of extraPipWindows.values()) {
+            if (entry.win && !entry.win.isDestroyed() && entry.win.isVisible()) {
+                entry.win.hide();
+            }
+        }
+    }
+
+    notifyPipVisibility(shouldShow || anyExtraShown);
+}
+
+function entryHasCustomPos(id, cfg) {
+    if (typeof cfg.normX === 'number' && typeof cfg.normY === 'number') return true;
+    const entry = extraPipWindows.get(id);
+    return Boolean(entry && entry.customPos);
 }
 
 function schedulePipVisibilityUpdate(delayMs = 70) {
@@ -535,7 +680,16 @@ function schedulePipVisibilityUpdate(delayMs = 70) {
     }
 }
 
-ipcMain.on('pip:ready', () => {
+ipcMain.on('pip:ready', (event, pipId = '') => {
+    if (pipId) {
+        const entry = extraPipWindows.get(pipId);
+        if (entry && entry.win && !entry.win.isDestroyed()) {
+            entry.ready = true;
+            try { entry.win.setContentProtection(true); } catch (_) { }
+            entry.win.webContents.send('pip:config', entry.cfg);
+        }
+        return;
+    }
     pipWindowReady = true;
     if (pipWindow && !pipWindow.isDestroyed()) {
         try { pipWindow.setContentProtection(true); } catch (_) { }
@@ -546,7 +700,7 @@ ipcMain.on('pip:ready', () => {
 ipcMain.on('pip:updateState', (event, nextState) => {
     if (!nextState || typeof nextState !== 'object') return;
     pipState = { ...pipState, ...nextState };
-    if (!pipState.active) {
+    if (!pipState.active && (!Array.isArray(pipState.extraPips) || pipState.extraPips.length === 0)) {
         schedulePipVisibilityUpdate(0);
         return;
     }
@@ -562,7 +716,42 @@ ipcMain.on('pip:frame', (event, buffer) => {
     }
 });
 
-ipcMain.on('pip:dragStart', () => {
+ipcMain.on('pip:extraFrame', (event, payload) => {
+    if (!payload || !payload.id || !payload.buffer) return;
+    const entry = extraPipWindows.get(payload.id);
+    if (entry && entry.win && !entry.win.isDestroyed() && entry.ready && entry.win.isVisible()) {
+        entry.win.webContents.send('pip:frame', payload.buffer);
+    }
+});
+
+ipcMain.on('pip:voiceData', (event, voiceData) => {
+    if (pipWindow && !pipWindow.isDestroyed() && pipWindowReady && pipWindow.isVisible()) {
+        pipWindow.webContents.send('pip:voiceData', voiceData);
+    }
+    for (const entry of extraPipWindows.values()) {
+        if (entry.win && !entry.win.isDestroyed() && entry.ready && entry.win.isVisible()) {
+            entry.win.webContents.send('pip:voiceData', voiceData);
+        }
+    }
+});
+
+ipcMain.on('pip:dragStart', (event, pipId = '') => {
+    if (pipId) {
+        const entry = extraPipWindows.get(pipId);
+        if (!entry || !entry.win || entry.win.isDestroyed()) return;
+        const cursor = screen.getCursorScreenPoint();
+        const bounds = entry.win.getBounds();
+        extraPipDragSession = {
+            id: pipId,
+            startCursorX: cursor.x,
+            startCursorY: cursor.y,
+            startWinX: bounds.x,
+            startWinY: bounds.y,
+            width: bounds.width,
+            height: bounds.height
+        };
+        return;
+    }
     if (!pipWindow || pipWindow.isDestroyed()) return;
     const cursor = screen.getCursorScreenPoint();
     const bounds = pipWindow.getBounds();
@@ -576,7 +765,39 @@ ipcMain.on('pip:dragStart', () => {
     };
 });
 
-ipcMain.on('pip:dragMove', () => {
+ipcMain.on('pip:dragMove', (event, pipId = '') => {
+    if (pipId) {
+        if (!extraPipDragSession || extraPipDragSession.id !== pipId) return;
+        const entry = extraPipWindows.get(pipId);
+        if (!entry || !entry.win || entry.win.isDestroyed()) return;
+        const cursor = screen.getCursorScreenPoint();
+        const targetX = extraPipDragSession.startWinX + (cursor.x - extraPipDragSession.startCursorX);
+        const targetY = extraPipDragSession.startWinY + (cursor.y - extraPipDragSession.startCursorY);
+        const display = screen.getDisplayNearestPoint({ x: cursor.x, y: cursor.y });
+        const dBounds = display.bounds;
+
+        const clampedX = Math.max(dBounds.x, Math.min(dBounds.x + dBounds.width - extraPipDragSession.width, targetX));
+        const clampedY = Math.max(dBounds.y, Math.min(dBounds.y + dBounds.height - extraPipDragSession.height, targetY));
+
+        entry.win.setBounds({
+            x: clampedX,
+            y: clampedY,
+            width: extraPipDragSession.width,
+            height: extraPipDragSession.height
+        });
+
+        const normX = (clampedX - dBounds.x) / Math.max(1, dBounds.width - extraPipDragSession.width);
+        const normY = (clampedY - dBounds.y) / Math.max(1, dBounds.height - extraPipDragSession.height);
+        entry.customPos = { normX, normY };
+        entry.cfg.pipPosition = 'custom';
+        entry.cfg.normX = normX;
+        entry.cfg.normY = normY;
+
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('pip:extraPositionChanged', { id: pipId, normX, normY });
+        }
+        return;
+    }
     if (!pipDragSession || !pipWindow || pipWindow.isDestroyed()) return;
     const cursor = screen.getCursorScreenPoint();
     const targetX = pipDragSession.startWinX + (cursor.x - pipDragSession.startCursorX);
@@ -606,13 +827,19 @@ ipcMain.on('pip:dragMove', () => {
     }
 });
 
-ipcMain.on('pip:dragEnd', () => {
+ipcMain.on('pip:dragEnd', (event, pipId = '') => {
+    if (pipId) {
+        if (extraPipDragSession && extraPipDragSession.id === pipId) {
+            extraPipDragSession = null;
+        }
+        return;
+    }
     pipDragSession = null;
 });
 
 ipcMain.on('pip:resizeStart', (event, corner = 'se') => {
     if (!pipWindow || pipWindow.isDestroyed()) return;
-    const pad = PIP_SHADOW_PAD;
+    const pad = getPipShadowPad(pipState);
     const cursor = screen.getCursorScreenPoint();
     const bounds = pipWindow.getBounds();
     const display = screen.getDisplayMatching(bounds);
@@ -637,7 +864,7 @@ ipcMain.on('pip:resizeStart', (event, corner = 'se') => {
 
 ipcMain.on('pip:resizeMove', () => {
     if (!pipResizeSession || !pipWindow || pipWindow.isDestroyed()) return;
-    const pad = PIP_SHADOW_PAD;
+    const pad = getPipShadowPad(pipState);
     const s = pipResizeSession;
     const cursor = screen.getCursorScreenPoint();
     const dx = cursor.x - s.startCursorX;
@@ -710,6 +937,293 @@ ipcMain.on('pip:togglePauseRecording', () => {
     }
 });
 
+ipcMain.on('sceneMenu:startRecording', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('sceneMenu:startRecording');
+    }
+});
+
+// ==================== FLOATING SCENE MENU WINDOW (HIDDEN FROM RECORDING) ====================
+function computeSceneMenuBounds() {
+    const display = (mainWindow && !mainWindow.isDestroyed())
+        ? screen.getDisplayMatching(mainWindow.getBounds())
+        : screen.getPrimaryDisplay();
+    const workArea = display.workArea || display.bounds;
+    const count = Math.max(1, (floatingSceneMenuState.scenes || []).length);
+    const width = Math.min(Math.max(580, Math.min(780, count * 145 + 170)), workArea.width - 32);
+    const height = count > 4 ? 124 : 96;
+
+    let x = workArea.x + Math.round((workArea.width - width) / 2);
+    let y = workArea.y + 14;
+    if (sceneMenuCustomPos) {
+        x = Math.max(workArea.x, Math.min(workArea.x + workArea.width - width, sceneMenuCustomPos.x));
+        y = Math.max(workArea.y, Math.min(workArea.y + workArea.height - height, sceneMenuCustomPos.y));
+    }
+    return { x, y, width, height };
+}
+
+function ensureSceneMenuWindow() {
+    if (sceneMenuWindow && !sceneMenuWindow.isDestroyed()) return sceneMenuWindow;
+    const bounds = computeSceneMenuBounds();
+    sceneMenuReady = false;
+    sceneMenuWindow = new BrowserWindow({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        icon: getAppIconPath(),
+        frame: false,
+        transparent: true,
+        backgroundColor: '#00000000',
+        hasShadow: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        resizable: false,
+        maximizable: false,
+        minimizable: false,
+        fullscreenable: false,
+        show: false,
+        webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: false,
+            backgroundThrottling: false,
+            preload: path.join(__dirname, 'preload.js')
+        }
+    });
+
+    try { sceneMenuWindow.setContentProtection(true); } catch (_) { }
+    try { sceneMenuWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    try { sceneMenuWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (_) { }
+
+    sceneMenuWindow.loadFile(path.join(__dirname, 'scene_menu.html')).catch((err) => {
+        console.error('Failed to load scene_menu.html:', err);
+    });
+
+    sceneMenuWindow.on('closed', () => {
+        sceneMenuWindow = null;
+        sceneMenuReady = false;
+        sceneMenuDragSession = null;
+    });
+
+    return sceneMenuWindow;
+}
+
+function syncFloatingSceneMenuWindow() {
+    if (isQuitting || !floatingSceneMenuState.enabled) {
+        if (sceneMenuWindow && !sceneMenuWindow.isDestroyed() && sceneMenuWindow.isVisible()) {
+            sceneMenuWindow.hide();
+        }
+        return;
+    }
+
+    const win = ensureSceneMenuWindow();
+    if (!sceneMenuDragSession) {
+        const bounds = computeSceneMenuBounds();
+        const cur = win.getBounds();
+        if (cur.width !== bounds.width || cur.height !== bounds.height || !sceneMenuCustomPos) {
+            win.setBounds(bounds);
+        }
+    }
+    if (!win.isVisible()) {
+        win.showInactive();
+        try { win.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    }
+    try { win.setContentProtection(true); } catch (_) { }
+    if (sceneMenuReady) {
+        win.webContents.send('sceneMenu:updateState', floatingSceneMenuState);
+    }
+}
+
+ipcMain.on('sceneMenu:ready', () => {
+    sceneMenuReady = true;
+    if (sceneMenuWindow && !sceneMenuWindow.isDestroyed()) {
+        try { sceneMenuWindow.setContentProtection(true); } catch (_) { }
+        sceneMenuWindow.webContents.send('sceneMenu:updateState', floatingSceneMenuState);
+    }
+});
+
+ipcMain.on('sceneMenu:updateState', (event, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    floatingSceneMenuState = { ...floatingSceneMenuState, ...payload };
+    syncFloatingSceneMenuWindow();
+});
+
+ipcMain.on('sceneMenu:selectScene', (event, sceneId) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('sceneMenu:selectScene', sceneId);
+    }
+});
+
+ipcMain.on('sceneMenu:close', () => {
+    floatingSceneMenuState.enabled = false;
+    syncFloatingSceneMenuWindow();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('sceneMenu:closed');
+    }
+});
+
+ipcMain.on('sceneMenu:dragStart', () => {
+    if (!sceneMenuWindow || sceneMenuWindow.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const bounds = sceneMenuWindow.getBounds();
+    sceneMenuDragSession = {
+        startCursorX: cursor.x,
+        startCursorY: cursor.y,
+        startWinX: bounds.x,
+        startWinY: bounds.y,
+        width: bounds.width,
+        height: bounds.height
+    };
+});
+
+ipcMain.on('sceneMenu:dragMove', () => {
+    if (!sceneMenuDragSession || !sceneMenuWindow || sceneMenuWindow.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const targetX = sceneMenuDragSession.startWinX + (cursor.x - sceneMenuDragSession.startCursorX);
+    const targetY = sceneMenuDragSession.startWinY + (cursor.y - sceneMenuDragSession.startCursorY);
+    const display = screen.getDisplayNearestPoint({ x: cursor.x, y: cursor.y });
+    const dBounds = display.bounds;
+
+    const clampedX = Math.max(dBounds.x, Math.min(dBounds.x + dBounds.width - sceneMenuDragSession.width, targetX));
+    const clampedY = Math.max(dBounds.y, Math.min(dBounds.y + dBounds.height - sceneMenuDragSession.height, targetY));
+
+    sceneMenuCustomPos = { x: clampedX, y: clampedY };
+    sceneMenuWindow.setBounds({
+        x: clampedX,
+        y: clampedY,
+        width: sceneMenuDragSession.width,
+        height: sceneMenuDragSession.height
+    });
+});
+
+ipcMain.on('sceneMenu:dragEnd', () => {
+    sceneMenuDragSession = null;
+});
+
+// ==================== SCREEN SAFE ZONE CROP OVERLAY ====================
+function getScreenWorkAreaNormalized() {
+    const display = getPipReferenceDisplay();
+    const b = display.bounds;
+    const wa = display.workArea || b;
+    return {
+        x: Number(((wa.x - b.x) / Math.max(1, b.width)).toFixed(4)),
+        y: Number(((wa.y - b.y) / Math.max(1, b.height)).toFixed(4)),
+        w: Number((wa.width / Math.max(1, b.width)).toFixed(4)),
+        h: Number((wa.height / Math.max(1, b.height)).toFixed(4))
+    };
+}
+
+function openScreenCropWindow(currentCrop) {
+    const display = getPipReferenceDisplay();
+    const b = display.bounds;
+    screenCropInitPayload = {
+        crop: currentCrop && typeof currentCrop === 'object'
+            ? {
+                enabled: Boolean(currentCrop.enabled),
+                x: Number(currentCrop.x) || 0,
+                y: Number(currentCrop.y) || 0,
+                w: Number(currentCrop.w) || 1,
+                h: Number(currentCrop.h) || 1
+            }
+            : { enabled: false, x: 0, y: 0, w: 1, h: 1 },
+        workAreaNorm: getScreenWorkAreaNormalized()
+    };
+
+    if (screenCropWindow && !screenCropWindow.isDestroyed()) {
+        screenCropWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+        screenCropWindow.webContents.send('screenCrop:init', screenCropInitPayload);
+        screenCropWindow.show();
+        screenCropWindow.focus();
+        return;
+    }
+
+    screenCropWindow = new BrowserWindow({
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        height: b.height,
+        icon: getAppIconPath(),
+        frame: false,
+        transparent: true,
+        backgroundColor: '#00000000',
+        hasShadow: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        resizable: false,
+        movable: false,
+        fullscreenable: false,
+        show: false,
+        webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: false,
+            preload: path.join(__dirname, 'preload.js')
+        }
+    });
+
+    try { screenCropWindow.setContentProtection(true); } catch (_) { }
+    try { screenCropWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    try { screenCropWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (_) { }
+
+    screenCropWindow.loadFile(path.join(__dirname, 'screen_crop.html')).catch((err) => {
+        console.error('Failed to load screen_crop.html:', err);
+    });
+
+    screenCropWindow.on('closed', () => {
+        screenCropWindow = null;
+    });
+}
+
+ipcMain.handle('screenCrop:getWorkAreaNorm', () => {
+    return getScreenWorkAreaNormalized();
+});
+
+ipcMain.on('screenCrop:open', (event, currentCrop) => {
+    openScreenCropWindow(currentCrop);
+});
+
+ipcMain.on('screenCrop:requestOpenFromChild', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('screenCrop:openRequested');
+    } else {
+        openScreenCropWindow(screenCropInitPayload.crop);
+    }
+});
+
+ipcMain.on('screenCrop:ready', () => {
+    if (screenCropWindow && !screenCropWindow.isDestroyed()) {
+        try { screenCropWindow.setContentProtection(true); } catch (_) { }
+        screenCropWindow.webContents.send('screenCrop:init', screenCropInitPayload);
+        screenCropWindow.show();
+        screenCropWindow.focus();
+    }
+});
+
+ipcMain.on('screenCrop:preview', (event, rect) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('screenCrop:updated', rect);
+    }
+});
+
+ipcMain.on('screenCrop:apply', (event, rect) => {
+    if (rect && typeof rect === 'object') {
+        screenCropInitPayload.crop = rect;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('screenCrop:updated', rect);
+    }
+    if (screenCropWindow && !screenCropWindow.isDestroyed()) {
+        screenCropWindow.close();
+    }
+});
+
+ipcMain.on('screenCrop:close', () => {
+    if (screenCropWindow && !screenCropWindow.isDestroyed()) {
+        screenCropWindow.close();
+    }
+});
+
 // ==================== SYSTEM TRAY (MINIMIZE-TO-TRAY) ====================
 function createTray() {
     if (appTray) return;
@@ -730,7 +1244,7 @@ function createTray() {
                     }
                 },
                 {
-                    label: '🎥 Filmora DirectShow: 60 FPS (En Vivo)',
+                    label: '🎥 Salida edmacam PRO: 60 FPS (En Vivo)',
                     enabled: false
                 },
                 { type: 'separator' },
@@ -752,7 +1266,7 @@ function createTray() {
         }
 
         updateTrayMenu();
-        appTray.setToolTip('EdmaCam Pro 3.5.0 - Cámara Virtual (En Vivo 60 FPS)');
+        appTray.setToolTip('EdmaCam Pro 3.6.0 - Salida edmacam PRO (30 FPS)');
 
         appTray.on('click', () => {
             focusMainWindow();
@@ -826,6 +1340,155 @@ ipcMain.handle('dialog:showSave', async (event, { defaultFilename, type }) => {
     return null;
 });
 
+const activeRecordingStreams = new Map();
+
+function closeAllRecordingStreamsSync() {
+    for (const [streamId, entry] of activeRecordingStreams.entries()) {
+        try {
+            entry.stream.end();
+        } catch (_) { }
+        activeRecordingStreams.delete(streamId);
+    }
+}
+
+ipcMain.handle('recording:startStream', async (event, { filename, customFolder }) => {
+    try {
+        const folder = customFolder || path.join(app.getPath('videos'), 'EdmaCam Pro');
+        if (!fs.existsSync(folder)) {
+            fs.mkdirSync(folder, { recursive: true });
+        }
+        const safeName = filename || `EdmaCamPro_${Date.now()}.mp4`;
+        const savePath = path.join(folder, safeName);
+        const stream = fs.createWriteStream(savePath, { highWaterMark: 1024 * 1024 });
+
+        await new Promise((resolve, reject) => {
+            stream.once('open', resolve);
+            stream.once('error', reject);
+        });
+
+        const streamId = `rec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        activeRecordingStreams.set(streamId, {
+            stream,
+            filePath: savePath,
+            bytesWritten: 0
+        });
+        return { success: true, streamId, filePath: savePath };
+    } catch (err) {
+        console.error('Error starting recording stream:', err);
+        return { success: false, error: err.message };
+    }
+});
+
+ipcMain.handle('recording:writeChunk', async (event, { streamId, chunk }) => {
+    const entry = activeRecordingStreams.get(streamId);
+    if (!entry || !entry.stream || entry.stream.destroyed) {
+        return { success: false, error: 'Recording stream is not active' };
+    }
+    try {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (buf.length === 0) {
+            return { success: true, bytesWritten: entry.bytesWritten };
+        }
+        const canContinue = entry.stream.write(buf);
+        entry.bytesWritten += buf.length;
+        if (!canContinue) {
+            await new Promise((resolve, reject) => {
+                const onDrain = () => {
+                    entry.stream.off('error', onErr);
+                    resolve();
+                };
+                const onErr = (err) => {
+                    entry.stream.off('drain', onDrain);
+                    reject(err);
+                };
+                entry.stream.once('drain', onDrain);
+                entry.stream.once('error', onErr);
+            });
+        }
+        return { success: true, bytesWritten: entry.bytesWritten };
+    } catch (err) {
+        console.error('Error writing recording chunk:', err);
+        return { success: false, error: err.message };
+    }
+});
+
+ipcMain.handle('recording:finishStream', async (event, { streamId, targetPath }) => {
+    const entry = activeRecordingStreams.get(streamId);
+    if (!entry) {
+        return { success: false, error: 'Recording stream not found' };
+    }
+    activeRecordingStreams.delete(streamId);
+    try {
+        if (entry.stream && !entry.stream.closed && !entry.stream.destroyed) {
+            await new Promise((resolve, reject) => {
+                entry.stream.once('finish', resolve);
+                entry.stream.once('error', reject);
+                entry.stream.end();
+            });
+        }
+        let finalPath = entry.filePath;
+        if (targetPath && targetPath !== entry.filePath) {
+            const targetDir = path.dirname(targetPath);
+            if (!fs.existsSync(targetDir)) {
+                fs.mkdirSync(targetDir, { recursive: true });
+            }
+            try {
+                await fs.promises.rename(entry.filePath, targetPath);
+            } catch (renameErr) {
+                if (renameErr.code === 'EXDEV') {
+                    await fs.promises.copyFile(entry.filePath, targetPath);
+                    await fs.promises.unlink(entry.filePath);
+                } else {
+                    throw renameErr;
+                }
+            }
+            finalPath = targetPath;
+        }
+        let remuxInfo = null;
+        try {
+            remuxInfo = await finalizeRecordedVideoFile(finalPath);
+            if (remuxInfo?.filePath && remuxInfo.filePath !== finalPath) {
+                finalPath = remuxInfo.filePath;
+            }
+        } catch (remuxErr) {
+            console.warn('Video timeline finalization fallback (keeping raw stream):', remuxErr);
+        }
+        return {
+            success: true,
+            filePath: finalPath,
+            bytesWritten: entry.bytesWritten,
+            remuxed: Boolean(remuxInfo?.remuxed),
+            durationSec: remuxInfo?.durationSec || 0
+        };
+    } catch (err) {
+        console.error('Error finishing recording stream:', err);
+        return { success: false, filePath: entry.filePath, error: err.message };
+    }
+});
+
+ipcMain.handle('recording:abortStream', async (event, { streamId }) => {
+    const entry = activeRecordingStreams.get(streamId);
+    if (!entry) return { success: true };
+    activeRecordingStreams.delete(streamId);
+    try {
+        entry.stream.destroy();
+    } catch (_) { }
+    return { success: true };
+});
+
+ipcMain.handle('file:copyFile', async (event, { sourcePath, targetPath }) => {
+    try {
+        if (!sourcePath || !targetPath || !fs.existsSync(sourcePath)) {
+            return { success: false, error: 'Source file not found' };
+        }
+        await fs.promises.copyFile(sourcePath, targetPath);
+        return { success: true, filePath: targetPath };
+    } catch (err) {
+        console.error('Error copying file:', err);
+        return { success: false, error: err.message };
+    }
+});
+
 ipcMain.handle('file:saveMedia', async (event, { filename, buffer, targetPath, customFolder }) => {
     try {
         let savePath = targetPath;
@@ -837,6 +1500,17 @@ ipcMain.handle('file:saveMedia', async (event, { filename, buffer, targetPath, c
             savePath = path.join(folder, filename);
         }
         await fs.promises.writeFile(savePath, Buffer.from(buffer));
+        const ext = path.extname(savePath).toLowerCase();
+        if (ext === '.mp4' || ext === '.webm') {
+            try {
+                const remuxInfo = await finalizeRecordedVideoFile(savePath);
+                if (remuxInfo?.filePath && remuxInfo.filePath !== savePath) {
+                    savePath = remuxInfo.filePath;
+                }
+            } catch (remuxErr) {
+                console.warn('Video saveMedia finalization fallback:', remuxErr);
+            }
+        }
         return { success: true, filePath: savePath };
     } catch (err) {
         console.error('Error saving file:', err);
@@ -858,6 +1532,143 @@ ipcMain.handle('shell:showItemInFolder', async (event, filePath) => {
         return true;
     }
     return false;
+});
+
+function detectMp4NeedsRepair(filePath) {
+    let fd = null;
+    try {
+        fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.allocUnsafe(8192);
+        const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+        if (bytesRead < 32 || buf.toString('ascii', 4, 8) !== 'ftyp') return false;
+        let pos = 0;
+        while (pos + 8 <= bytesRead) {
+            const boxSz = buf.readUInt32BE(pos);
+            const boxType = buf.toString('ascii', pos + 4, pos + 8);
+            if (boxSz < 8) break;
+            if (boxType === 'moov') {
+                const moovEnd = Math.min(bytesRead, pos + boxSz);
+                let cPos = pos + 8;
+                while (cPos + 8 <= moovEnd) {
+                    const cSz = buf.readUInt32BE(cPos);
+                    const cType = buf.toString('ascii', cPos + 4, cPos + 8);
+                    if (cSz < 8) break;
+                    if (cType === 'mvex') return true;
+                    if (cType === 'mvhd' && cPos + 28 <= moovEnd) {
+                        const ver = buf[cPos + 8];
+                        if (ver === 0 && cPos + 28 <= moovEnd) {
+                            if (buf.readUInt32BE(cPos + 24) === 0) return true;
+                        } else if (ver === 1 && cPos + 40 <= moovEnd) {
+                            if (buf.readBigUInt64BE(cPos + 32) === 0n) return true;
+                        }
+                    }
+                    cPos += cSz;
+                }
+                return false;
+            }
+            pos += boxSz;
+        }
+        return false;
+    } catch (_) {
+        return false;
+    } finally {
+        if (fd !== null) {
+            try { fs.closeSync(fd); } catch (_) { }
+        }
+    }
+}
+
+ipcMain.handle('file:listMedia', async (event, customFolder) => {
+    try {
+        const folder = customFolder || path.join(app.getPath('videos'), 'EdmaCam Pro');
+        if (!fs.existsSync(folder)) {
+            return { success: true, folder, items: [] };
+        }
+        const entries = await fs.promises.readdir(folder, { withFileTypes: true });
+        const videoExts = new Set(['.mp4', '.webm', '.mkv', '.mov']);
+        const imageExts = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+        const items = [];
+        for (const entry of entries) {
+            if (!entry.isFile()) continue;
+            if (entry.name.endsWith('.remux.tmp')) continue;
+            const ext = path.extname(entry.name).toLowerCase();
+            const isVideo = videoExts.has(ext);
+            const isImage = imageExts.has(ext);
+            if (!isVideo && !isImage) continue;
+            const fullPath = path.join(folder, entry.name);
+            try {
+                const st = await fs.promises.stat(fullPath);
+                if (st.size <= 0) continue;
+                items.push({
+                    name: entry.name,
+                    filePath: fullPath,
+                    type: isVideo ? 'video' : 'image',
+                    ext,
+                    size: st.size,
+                    mtimeMs: st.mtimeMs,
+                    needsRepair: isVideo && ext === '.mp4' ? detectMp4NeedsRepair(fullPath) : false
+                });
+            } catch (_) { }
+        }
+        items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        return { success: true, folder, items };
+    } catch (err) {
+        console.error('Error listing media folder:', err);
+        return { success: false, items: [], error: err.message };
+    }
+});
+
+ipcMain.handle('file:trashMedia', async (event, paths) => {
+    const list = Array.isArray(paths) ? paths : (paths ? [paths] : []);
+    const trashedPaths = [];
+    const failedPaths = [];
+    for (const target of list) {
+        if (!target || typeof target !== 'string') continue;
+        if (!fs.existsSync(target)) {
+            trashedPaths.push(target);
+            continue;
+        }
+        try {
+            await shell.trashItem(target);
+            trashedPaths.push(target);
+        } catch (trashErr) {
+            try {
+                await fs.promises.unlink(target);
+                trashedPaths.push(target);
+            } catch (unlinkErr) {
+                failedPaths.push({ path: target, error: unlinkErr.message || trashErr.message });
+            }
+        }
+    }
+    return { success: failedPaths.length === 0, trashedPaths, failedPaths };
+});
+
+ipcMain.handle('file:openFile', async (event, filePath) => {
+    try {
+        if (!filePath || !fs.existsSync(filePath)) {
+            return { success: false, error: 'Archivo no encontrado en disco' };
+        }
+        const errMsg = await shell.openPath(filePath);
+        if (errMsg) {
+            return { success: false, error: errMsg };
+        }
+        return { success: true };
+    } catch (err) {
+        return { success: false, error: err.message };
+    }
+});
+
+ipcMain.handle('file:repairVideoTimeline', async (event, filePath) => {
+    try {
+        if (!filePath || !fs.existsSync(filePath)) {
+            return { success: false, error: 'Archivo no encontrado' };
+        }
+        const res = await finalizeRecordedVideoFile(filePath);
+        return { success: true, ...res };
+    } catch (err) {
+        console.error('Error repairing video timeline:', err);
+        return { success: false, error: err.message };
+    }
 });
 
 ipcMain.handle('path:getDefaultStorage', () => {
@@ -1059,23 +1870,41 @@ ipcMain.handle('mobile:openApkFolder', async () => {
     return { success: false, error: 'Archivo no encontrado' };
 });
 
-// ==================== VIRTUAL CAMERA OUTPUT INTEGRATION (FOR FILMORA / ZOOM / MEET) ====================
-let virtualCamProcess = null;
+// ==================== EDMACAM PRO OUTPUT DEVICE STREAM BRIDGE ====================
+let streamBridgeProcess = null;
 
-ipcMain.handle('virtualcam:installDriver', async () => {
+ipcMain.handle('edmacamOutput:getDriverName', async () => {
     return new Promise((resolve) => {
-        const batPath = getUnpackedPath('virtualcam', 'install_virtual_camera.bat');
+        if (process.platform !== 'win32') {
+            resolve({ friendlyName: '' });
+            return;
+        }
+        const regKey = 'HKLM\\SOFTWARE\\Classes\\CLSID\\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\\Instance\\{5C2CD55C-92AD-4999-8666-912BD3E70010}';
+        exec(`reg query "${regKey}" /v FriendlyName`, (error, stdout) => {
+            if (error || !stdout) {
+                resolve({ friendlyName: '' });
+                return;
+            }
+            const m = stdout.match(/FriendlyName\s+REG_SZ\s+(.+)/i);
+            resolve({ friendlyName: m ? m[1].trim() : '' });
+        });
+    });
+});
+
+ipcMain.handle('edmacamOutput:installDriver', async () => {
+    return new Promise((resolve) => {
+        const batPath = getUnpackedPath('driver', 'install_edmacam_driver.bat');
         const dir = path.dirname(batPath);
 
         if (!fs.existsSync(batPath)) {
-            resolve({ success: false, error: 'install_virtual_camera.bat no encontrado' });
+            resolve({ success: false, error: 'install_edmacam_driver.bat no encontrado' });
             return;
         }
 
-        const psCommand = `Start-Process -FilePath "${batPath}" -WorkingDirectory "${dir}" -Verb RunAs`;
+        const psCommand = `Start-Process -FilePath "${batPath}" -WorkingDirectory "${dir}" -Verb RunAs -Wait`;
         exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCommand}"`, (error) => {
             if (error) {
-                console.error('VirtualCam install error:', error);
+                console.error('Driver install error:', error);
                 resolve({ success: false, error: error.message });
             } else {
                 resolve({ success: true });
@@ -1084,30 +1913,30 @@ ipcMain.handle('virtualcam:installDriver', async () => {
     });
 });
 
-function startVirtualCamBridgeInternal() {
-    if (virtualCamProcess) return Promise.resolve({ success: true, running: true });
+function startStreamBridgeInternal() {
+    if (streamBridgeProcess) return Promise.resolve({ success: true, running: true });
 
     return new Promise((resolve) => {
-        const scriptPath = getUnpackedPath('virtualcam_bridge.py');
+        const scriptPath = getUnpackedPath('edmacam_stream_bridge.py');
         if (!fs.existsSync(scriptPath)) {
-            resolve({ success: false, error: 'virtualcam_bridge.py no encontrado' });
+            resolve({ success: false, error: 'edmacam_stream_bridge.py no encontrado' });
             return;
         }
 
         const pythonCmd = getPythonCommand();
-        console.log(`[VirtualCam Auto-Start] Iniciando puente con Python: ${pythonCmd}`);
+        console.log(`[EdmaCam Output] Iniciando puente de transmisión con Python: ${pythonCmd}`);
 
         let resolved = false;
 
         try {
-            virtualCamProcess = spawn(pythonCmd, ['-u', scriptPath], {
+            streamBridgeProcess = spawn(pythonCmd, ['-u', scriptPath], {
                 cwd: path.dirname(scriptPath),
                 stdio: ['ignore', 'pipe', 'pipe']
             });
 
-            virtualCamProcess.on('error', (err) => {
-                console.error('[VirtualCam Process Error]:', err);
-                virtualCamProcess = null;
+            streamBridgeProcess.on('error', (err) => {
+                console.error('[EdmaCam Output Process Error]:', err);
+                streamBridgeProcess = null;
                 if (!resolved) {
                     resolved = true;
                     resolve({
@@ -1117,17 +1946,17 @@ function startVirtualCamBridgeInternal() {
                 }
             });
 
-            virtualCamProcess.stdout.on('data', (data) => {
-                console.log(`[VirtualCam stdout]: ${data}`);
+            streamBridgeProcess.stdout.on('data', (data) => {
+                console.log(`[EdmaCam Output]: ${data}`);
             });
 
-            virtualCamProcess.stderr.on('data', (data) => {
-                console.error(`[VirtualCam stderr]: ${data}`);
+            streamBridgeProcess.stderr.on('data', (data) => {
+                console.error(`[EdmaCam Output stderr]: ${data}`);
             });
 
-            virtualCamProcess.on('exit', (code) => {
-                console.log(`[VirtualCam exited with code ${code}]`);
-                virtualCamProcess = null;
+            streamBridgeProcess.on('exit', (code) => {
+                console.log(`[EdmaCam Output exited with code ${code}]`);
+                streamBridgeProcess = null;
             });
 
             setTimeout(() => {
@@ -1138,8 +1967,8 @@ function startVirtualCamBridgeInternal() {
             }, 500);
 
         } catch (err) {
-            console.error('[VirtualCam Exception]:', err);
-            virtualCamProcess = null;
+            console.error('[EdmaCam Output Exception]:', err);
+            streamBridgeProcess = null;
             if (!resolved) {
                 resolved = true;
                 resolve({ success: false, error: err.message });
@@ -1148,22 +1977,22 @@ function startVirtualCamBridgeInternal() {
     });
 }
 
-ipcMain.handle('virtualcam:startBridge', async () => {
-    return startVirtualCamBridgeInternal();
+ipcMain.handle('edmacamOutput:startBridge', async () => {
+    return startStreamBridgeInternal();
 });
 
-ipcMain.handle('virtualcam:stopBridge', async () => {
-    if (virtualCamProcess) {
+ipcMain.handle('edmacamOutput:stopBridge', async () => {
+    if (streamBridgeProcess) {
         try {
-            virtualCamProcess.kill();
+            streamBridgeProcess.kill();
         } catch (_) { }
-        virtualCamProcess = null;
+        streamBridgeProcess = null;
     }
     return { success: true };
 });
 
-ipcMain.handle('virtualcam:status', async () => {
-    return { running: Boolean(virtualCamProcess) };
+ipcMain.handle('edmacamOutput:status', async () => {
+    return { running: Boolean(streamBridgeProcess) };
 });
 
 // ==================== AUTO-DISCOVERY UDP ENGINE FOR MOBILE PHONE ====================
@@ -1231,8 +2060,7 @@ app.whenReady().then(() => {
     if (mainWindow && mainWindow.webContents) {
         mainWindow.webContents.setBackgroundThrottling(false);
     }
-    // Auto-start virtual camera bridge seamlessly in the background for Filmora
-    startVirtualCamBridgeInternal();
+    startStreamBridgeInternal();
 
     app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) {
@@ -1245,6 +2073,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
     isQuitting = true;
+    closeAllRecordingStreamsSync();
     if (pipVisibilityTimer) {
         clearTimeout(pipVisibilityTimer);
         pipVisibilityTimer = null;
@@ -1252,6 +2081,18 @@ app.on('before-quit', () => {
     if (pipWindow && !pipWindow.isDestroyed()) {
         try { pipWindow.destroy(); } catch (_) { }
         pipWindow = null;
+    }
+    for (const [id, entry] of extraPipWindows.entries()) {
+        try { if (entry.win && !entry.win.isDestroyed()) entry.win.destroy(); } catch (_) { }
+        extraPipWindows.delete(id);
+    }
+    if (sceneMenuWindow && !sceneMenuWindow.isDestroyed()) {
+        try { sceneMenuWindow.destroy(); } catch (_) { }
+        sceneMenuWindow = null;
+    }
+    if (screenCropWindow && !screenCropWindow.isDestroyed()) {
+        try { screenCropWindow.destroy(); } catch (_) { }
+        screenCropWindow = null;
     }
     if (appTray) {
         try { appTray.destroy(); } catch (_) { }
@@ -1262,9 +2103,9 @@ app.on('before-quit', () => {
         try { discoverySocket.close(); } catch (_) { }
         discoverySocket = null;
     }
-    if (virtualCamProcess) {
-        try { virtualCamProcess.kill(); } catch (_) { }
-        virtualCamProcess = null;
+    if (streamBridgeProcess) {
+        try { streamBridgeProcess.kill(); } catch (_) { }
+        streamBridgeProcess = null;
     }
 });
 

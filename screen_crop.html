@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>EdmaCam Pro - Zona Segura de Escritorio</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: transparent;
+            user-select: none;
+            -webkit-user-select: none;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+
+        #cropOverlayRoot {
+            position: fixed;
+            inset: 0;
+            width: 100vw;
+            height: 100vh;
+            cursor: crosshair;
+        }
+
+        .veil {
+            position: absolute;
+            background: rgba(2, 6, 23, 0.58);
+            backdrop-filter: blur(1px);
+            pointer-events: auto;
+        }
+
+        #safeBox {
+            position: absolute;
+            border: 2px solid #38bdf8;
+            box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.9), 0 0 24px rgba(56, 189, 248, 0.35);
+            cursor: move;
+            touch-action: none;
+        }
+
+        .safe-tag {
+            position: absolute;
+            top: 10px;
+            left: 12px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.88);
+            border: 1px solid rgba(56, 189, 248, 0.5);
+            color: #e0f2fe;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            pointer-events: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .safe-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #22c55e;
+            box-shadow: 0 0 8px #22c55e;
+        }
+
+        .edge-handle {
+            position: absolute;
+            z-index: 10;
+            touch-action: none;
+        }
+
+        .edge-handle.n { top: -7px; left: 16px; right: 16px; height: 14px; cursor: ns-resize; }
+        .edge-handle.s { bottom: -7px; left: 16px; right: 16px; height: 14px; cursor: ns-resize; }
+        .edge-handle.w { left: -7px; top: 16px; bottom: 16px; width: 14px; cursor: ew-resize; }
+        .edge-handle.e { right: -7px; top: 16px; bottom: 16px; width: 14px; cursor: ew-resize; }
+
+        .edge-handle.n::after,
+        .edge-handle.s::after {
+            content: '';
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            width: 56px;
+            height: 5px;
+            border-radius: 999px;
+            background: #38bdf8;
+            box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
+        }
+
+        .edge-handle.w::after,
+        .edge-handle.e::after {
+            content: '';
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            width: 5px;
+            height: 56px;
+            border-radius: 999px;
+            background: #38bdf8;
+            box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
+        }
+
+        .corner-handle {
+            position: absolute;
+            width: 18px;
+            height: 18px;
+            z-index: 15;
+            touch-action: none;
+        }
+
+        .corner-handle::after {
+            content: '';
+            position: absolute;
+            inset: 3px;
+            border-radius: 4px;
+            background: #ffffff;
+            border: 2px solid #0284c7;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+        }
+
+        .corner-handle.nw { top: -9px; left: -9px; cursor: nwse-resize; }
+        .corner-handle.ne { top: -9px; right: -9px; cursor: nesw-resize; }
+        .corner-handle.sw { bottom: -9px; left: -9px; cursor: nesw-resize; }
+        .corner-handle.se { bottom: -9px; right: -9px; cursor: nwse-resize; }
+
+        #toolbar {
+            position: fixed;
+            left: 50%;
+            top: 18px;
+            transform: translateX(-50%);
+            z-index: 30;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 12px;
+            border-radius: 14px;
+            background: rgba(7, 9, 14, 0.92);
+            border: 1px solid rgba(56, 189, 248, 0.4);
+            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+            backdrop-filter: blur(12px);
+            white-space: nowrap;
+        }
+
+        .tb-dims {
+            font-size: 12px;
+            font-weight: 700;
+            color: #7dd3fc;
+            padding: 4px 8px;
+            border-radius: 8px;
+            background: rgba(56, 189, 248, 0.12);
+            border: 1px solid rgba(56, 189, 248, 0.25);
+        }
+
+        .tb-btn {
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            background: rgba(255, 255, 255, 0.08);
+            color: #f1f5f9;
+            border-radius: 9px;
+            padding: 6px 11px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.14s ease, border-color 0.14s ease;
+        }
+
+        .tb-btn:hover {
+            background: rgba(255, 255, 255, 0.16);
+            border-color: rgba(255, 255, 255, 0.32);
+        }
+
+        .tb-btn.primary {
+            background: #6366f1;
+            border-color: #818cf8;
+            color: #ffffff;
+        }
+
+        .tb-btn.primary:hover {
+            background: #4f46e5;
+        }
+
+        .tb-btn.accent {
+            background: rgba(14, 165, 233, 0.24);
+            border-color: rgba(56, 189, 248, 0.55);
+            color: #e0f2fe;
+        }
+
+        .tb-btn.accent:hover {
+            background: rgba(14, 165, 233, 0.42);
+        }
+    </style>
+</head>
+<body>
+    <div id="cropOverlayRoot">
+        <div id="maskTop" class="veil"></div>
+        <div id="maskBottom" class="veil"></div>
+        <div id="maskLeft" class="veil"></div>
+        <div id="maskRight" class="veil"></div>
+
+        <div id="safeBox">
+            <div class="safe-tag">
+                <span class="safe-dot"></span>
+                <span>ZONA SEGURA DE GRABACIÓN (Arrastra bordes o esquinas)</span>
+            </div>
+
+            <div class="edge-handle n" data-mode="n"></div>
+            <div class="edge-handle s" data-mode="s"></div>
+            <div class="edge-handle w" data-mode="w"></div>
+            <div class="edge-handle e" data-mode="e"></div>
+
+            <div class="corner-handle nw" data-mode="nw"></div>
+            <div class="corner-handle ne" data-mode="ne"></div>
+            <div class="corner-handle sw" data-mode="sw"></div>
+            <div class="corner-handle se" data-mode="se"></div>
+        </div>
+
+        <div id="toolbar">
+            <span id="dimsBadge" class="tb-dims">100%</span>
+            <button id="hideTaskbarBtn" class="tb-btn accent" type="button" title="Ajusta automáticamente para ocultar la barra de tareas de Windows">
+                Ocultar Barra Windows
+            </button>
+            <button id="fullScreenBtn" class="tb-btn" type="button" title="Restaurar pantalla completa (100%)">
+                100% Completa
+            </button>
+            <button id="cancelBtn" class="tb-btn" type="button">Cancelar (Esc)</button>
+            <button id="applyBtn" class="tb-btn primary" type="button">✓ Aplicar Zona</button>
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            const safeBox = document.getElementById('safeBox');
+            const maskTop = document.getElementById('maskTop');
+            const maskBottom = document.getElementById('maskBottom');
+            const maskLeft = document.getElementById('maskLeft');
+            const maskRight = document.getElementById('maskRight');
+            const dimsBadge = document.getElementById('dimsBadge');
+            const hideTaskbarBtn = document.getElementById('hideTaskbarBtn');
+            const fullScreenBtn = document.getElementById('fullScreenBtn');
+            const cancelBtn = document.getElementById('cancelBtn');
+            const applyBtn = document.getElementById('applyBtn');
+            const toolbar = document.getElementById('toolbar');
+
+            let initialCrop = { enabled: false, x: 0, y: 0, w: 1, h: 1 };
+            let workAreaNorm = { x: 0, y: 0, w: 1, h: 0.955 };
+            let screenW = window.innerWidth || 1920;
+            let screenH = window.innerHeight || 1080;
+
+            let rectPx = { x: 0, y: 0, w: screenW, h: screenH };
+            const MIN_SIZE = 120;
+            let dragState = null;
+            let previewQueued = false;
+
+            function syncViewport() {
+                const nw = window.innerWidth || 1920;
+                const nh = window.innerHeight || 1080;
+                if (nw !== screenW || nh !== screenH) {
+                    const rx = rectPx.x / Math.max(1, screenW);
+                    const ry = rectPx.y / Math.max(1, screenH);
+                    const rw = rectPx.w / Math.max(1, screenW);
+                    const rh = rectPx.h / Math.max(1, screenH);
+                    screenW = nw;
+                    screenH = nh;
+                    rectPx = {
+                        x: Math.round(rx * screenW),
+                        y: Math.round(ry * screenH),
+                        w: Math.round(rw * screenW),
+                        h: Math.round(rh * screenH)
+                    };
+                }
+            }
+
+            function getNormalizedCrop(forceEnabled = true) {
+                const x = Math.max(0, Math.min(0.95, rectPx.x / Math.max(1, screenW)));
+                const y = Math.max(0, Math.min(0.95, rectPx.y / Math.max(1, screenH)));
+                const w = Math.max(0.05, Math.min(1 - x, rectPx.w / Math.max(1, screenW)));
+                const h = Math.max(0.05, Math.min(1 - y, rectPx.h / Math.max(1, screenH)));
+                const isFull = x <= 0.002 && y <= 0.002 && w >= 0.996 && h >= 0.996;
+                return {
+                    enabled: forceEnabled ? !isFull : false,
+                    x: Number(x.toFixed(4)),
+                    y: Number(y.toFixed(4)),
+                    w: Number(w.toFixed(4)),
+                    h: Number(h.toFixed(4))
+                };
+            }
+
+            function renderRect(emitPreview = false) {
+                syncViewport();
+                const x = Math.max(0, Math.min(screenW - MIN_SIZE, Math.round(rectPx.x)));
+                const y = Math.max(0, Math.min(screenH - MIN_SIZE, Math.round(rectPx.y)));
+                const w = Math.max(MIN_SIZE, Math.min(screenW - x, Math.round(rectPx.w)));
+                const h = Math.max(MIN_SIZE, Math.min(screenH - y, Math.round(rectPx.h)));
+                rectPx = { x, y, w, h };
+
+                safeBox.style.left = `${x}px`;
+                safeBox.style.top = `${y}px`;
+                safeBox.style.width = `${w}px`;
+                safeBox.style.height = `${h}px`;
+
+                maskTop.style.left = '0px';
+                maskTop.style.top = '0px';
+                maskTop.style.width = `${screenW}px`;
+                maskTop.style.height = `${y}px`;
+
+                maskBottom.style.left = '0px';
+                maskBottom.style.top = `${y + h}px`;
+                maskBottom.style.width = `${screenW}px`;
+                maskBottom.style.height = `${Math.max(0, screenH - (y + h))}px`;
+
+                maskLeft.style.left = '0px';
+                maskLeft.style.top = `${y}px`;
+                maskLeft.style.width = `${x}px`;
+                maskLeft.style.height = `${h}px`;
+
+                maskRight.style.left = `${x + w}px`;
+                maskRight.style.top = `${y}px`;
+                maskRight.style.width = `${Math.max(0, screenW - (x + w))}px`;
+                maskRight.style.height = `${h}px`;
+
+                const dpr = window.devicePixelRatio || 1;
+                const physW = Math.round(w * dpr);
+                const physH = Math.round(h * dpr);
+                const pctW = Math.round((w / Math.max(1, screenW)) * 100);
+                const pctH = Math.round((h / Math.max(1, screenH)) * 100);
+                dimsBadge.textContent = `${physW}×${physH} (${pctW}%×${pctH}%)`;
+
+                // Keep toolbar visible if safeBox covers top center vs bottom
+                if (y < 68 && (y + h) > screenH - 72) {
+                    toolbar.style.top = '14px';
+                    toolbar.style.bottom = 'auto';
+                } else if (y >= 68) {
+                    toolbar.style.top = `${Math.max(12, y - 56)}px`;
+                    toolbar.style.bottom = 'auto';
+                } else {
+                    toolbar.style.top = 'auto';
+                    toolbar.style.bottom = '16px';
+                }
+
+                if (emitPreview && !previewQueued) {
+                    previewQueued = true;
+                    requestAnimationFrame(() => {
+                        previewQueued = false;
+                        window.screenCropAPI?.sendPreview(getNormalizedCrop(true));
+                    });
+                }
+            }
+
+            safeBox.addEventListener('pointerdown', (e) => {
+                if (e.button !== 0) return;
+                const handle = e.target.closest('[data-mode]');
+                const mode = handle ? handle.dataset.mode : 'move';
+                dragState = {
+                    mode,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    orig: { ...rectPx }
+                };
+                try { (handle || safeBox).setPointerCapture(e.pointerId); } catch (_) {}
+                e.stopPropagation();
+            });
+
+            window.addEventListener('pointermove', (e) => {
+                if (!dragState) return;
+                const dx = e.clientX - dragState.startX;
+                const dy = e.clientY - dragState.startY;
+                const o = dragState.orig;
+                const m = dragState.mode;
+
+                if (m === 'move') {
+                    rectPx.x = Math.max(0, Math.min(screenW - o.w, o.x + dx));
+                    rectPx.y = Math.max(0, Math.min(screenH - o.h, o.y + dy));
+                    renderRect(true);
+                    return;
+                }
+
+                let left = o.x;
+                let top = o.y;
+                let right = o.x + o.w;
+                let bottom = o.y + o.h;
+
+                if (m.includes('w')) left = Math.max(0, Math.min(right - MIN_SIZE, o.x + dx));
+                if (m.includes('e')) right = Math.min(screenW, Math.max(left + MIN_SIZE, o.x + o.w + dx));
+                if (m.includes('n')) top = Math.max(0, Math.min(bottom - MIN_SIZE, o.y + dy));
+                if (m.includes('s')) bottom = Math.min(screenH, Math.max(top + MIN_SIZE, o.y + o.h + dy));
+
+                rectPx = { x: left, y: top, w: right - left, h: bottom - top };
+                renderRect(true);
+            });
+
+            function endDrag() {
+                dragState = null;
+            }
+            window.addEventListener('pointerup', endDrag);
+            window.addEventListener('pointercancel', endDrag);
+
+            hideTaskbarBtn.addEventListener('click', () => {
+                syncViewport();
+                rectPx = {
+                    x: Math.round(workAreaNorm.x * screenW),
+                    y: Math.round(workAreaNorm.y * screenH),
+                    w: Math.round(workAreaNorm.w * screenW),
+                    h: Math.round(workAreaNorm.h * screenH)
+                };
+                renderRect(true);
+            });
+
+            fullScreenBtn.addEventListener('click', () => {
+                syncViewport();
+                rectPx = { x: 0, y: 0, w: screenW, h: screenH };
+                renderRect(true);
+            });
+
+            cancelBtn.addEventListener('click', () => {
+                window.screenCropAPI?.sendPreview(initialCrop);
+                window.screenCropAPI?.close();
+            });
+
+            applyBtn.addEventListener('click', () => {
+                window.screenCropAPI?.apply(getNormalizedCrop(true));
+            });
+
+            window.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    cancelBtn.click();
+                } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    applyBtn.click();
+                }
+            });
+
+            window.addEventListener('resize', () => renderRect(false));
+
+            if (window.screenCropAPI) {
+                window.screenCropAPI.onInit((payload) => {
+                    syncViewport();
+                    if (payload?.workAreaNorm) {
+                        workAreaNorm = payload.workAreaNorm;
+                    }
+                    const c = payload?.crop || { enabled: false, x: 0, y: 0, w: 1, h: 1 };
+                    initialCrop = {
+                        enabled: Boolean(c.enabled),
+                        x: Number(c.x) || 0,
+                        y: Number(c.y) || 0,
+                        w: Number(c.w) || 1,
+                        h: Number(c.h) || 1
+                    };
+                    if (initialCrop.enabled) {
+                        rectPx = {
+                            x: Math.round(initialCrop.x * screenW),
+                            y: Math.round(initialCrop.y * screenH),
+                            w: Math.round(initialCrop.w * screenW),
+                            h: Math.round(initialCrop.h * screenH)
+                        };
+                    } else {
+                        rectPx = { x: 0, y: 0, w: screenW, h: screenH };
+                    }
+                    renderRect(false);
+                });
+                window.screenCropAPI.notifyReady();
+            } else {
+                renderRect(false);
+            }
+        })();
+    </script>
+</body>
+</html>

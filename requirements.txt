@@ -1,4 +1,4 @@
-# Dependencias Python para virtualcam_bridge.py y generate_icon.py
+# Dependencias Python para edmacam_stream_bridge.py y generate_icon.py
 numpy>=2.0.0
 Pillow>=10.0.0
 pyvirtualcam>=0.12.0

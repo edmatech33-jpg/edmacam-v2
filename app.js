@@ -91,10 +91,15 @@ const state = {
     lastFilterString: '',
 
     // Video Transform & Controls
+    transformTarget: 'main', // 'main' | 'pip' | 'both'
     zoom: 1.0,
     flipH: false,
     flipV: false,
     rotation: 0,
+    pipZoom: 1.0,
+    pipFlipH: false,
+    pipFlipV: false,
+    pipRotation: 0,
 
     // Background System
     bgMode: 'none', // Default 'none' for instantaneous 0-lag camera feed!
@@ -136,6 +141,8 @@ const state = {
     pipBorderMode: 'solid', // 'solid', 'argb', 'cyber', 'pulse', 'none'
     pipBorderWidth: 4,
     pipRainbowBorder: false,
+    pipVoiceReactive: false,
+    pipVoiceStyle: 'border',
     pipRecMode: localStorage.getItem('edmacam-pip-rec-mode') || 'full', // 'full' (Escritorio + Cám) | 'camera' (Solo cámara)
     isFloatingPipVisible: false,
     isMainWindowHidden: false,
@@ -152,38 +159,62 @@ const state = {
     theme: localStorage.getItem('edmacam-theme') || 'dark',
 
     // Storage Location (Custom folder for recordings & photos)
-    customStorageFolder: localStorage.getItem('edmacam_custom_storage_folder') || '',
-    alwaysPromptSave: localStorage.getItem('edmacam_always_prompt_save') === 'true',
+    customStorageFolder: localStorage.getItem('edmacam_custom_storage_folder') || localStorage.getItem('studio_custom_storage_folder') || '',
+    alwaysPromptSave: (localStorage.getItem('edmacam_always_prompt_save') ?? localStorage.getItem('studio_always_prompt_save')) === 'true',
+    preferredPrimaryCameraId: '',
+    preferredAudioDeviceId: '',
+    hasSavedAudioPref: false,
+    hasSavedCameraPref: false,
 
     // Gallery
     mediaItems: [],
 
-    // Virtual Camera Output (DirectShow for Filmora / Zoom / Meet)
-    isVirtualCamRunning: false,
-    vcamWs: null,
-    vcamLastSent: 0,
-    vcamSending: false,
-    vcamSource: 'camera' // 'camera' (Solo cámara con fondos y filtros) | 'screen' (Lienzo completo / pantalla compartida)
+    // Live Stream Output (DirectShow 'edmacam PRO' device for external apps)
+    isOutputStreamRunning: false,
+    outputStreamEnabled: localStorage.getItem('edmacam_output_enabled') !== 'false',
+    outputWs: null,
+    outputLastSent: 0,
+    outputLastSentSeq: -1,
+    outputSending: false,
+    outputSource: 'camera', // 'camera' (Solo cámara con fondos y filtros) | 'screen' (Lienzo completo / pantalla compartida)
+    cameraFrameSeq: 0,
+    lastRenderedCamSeq: -1,
+    visualStateRev: 0,
+    lastRenderedVisualRev: -1,
+
+    // Scene Controller
+    scenes: [],
+    activeSceneId: null,
+    lastScreenSceneId: null,
+    lastCameraSceneId: null,
+    editingSceneId: null,
+    sceneShowScreen: true,
+    floatingSceneMenuEnabled: localStorage.getItem('edmacam_floating_scene_menu') === 'true',
+    availableVideoInputs: [],
+    discoveredIpCameras: [],
+    multiCamEnabled: false,
+    activeExtraCameras: [],
+    screenCrop: { enabled: false, x: 0, y: 0, w: 1, h: 1 }
 };
 
 // Offscreen canvas for high-accuracy, zero-lag AI inference
 const aiInputCanvas = document.createElement('canvas');
-aiInputCanvas.width = 480;
-aiInputCanvas.height = 270;
+aiInputCanvas.width = 320;
+aiInputCanvas.height = 180;
 const aiInputCtx = aiInputCanvas.getContext('2d', { willReadFrequently: true });
 
 // Downscaled canvas for GPU-accelerated mask feathering & edge anti-aliasing (<0.1ms vs 25ms at 1080p)
 const smoothMaskCanvas = document.createElement('canvas');
-smoothMaskCanvas.width = 480;
-smoothMaskCanvas.height = 270;
+smoothMaskCanvas.width = 320;
+smoothMaskCanvas.height = 180;
 const smoothMaskCtx = smoothMaskCanvas.getContext('2d');
 smoothMaskCtx.imageSmoothingEnabled = true;
 smoothMaskCtx.imageSmoothingQuality = 'medium';
 
 // Downscaled canvas for ultra-fast cinematic bokeh background blur
 const fastBlurCanvas = document.createElement('canvas');
-fastBlurCanvas.width = 480;
-fastBlurCanvas.height = 270;
+fastBlurCanvas.width = 320;
+fastBlurCanvas.height = 180;
 const fastBlurCtx = fastBlurCanvas.getContext('2d');
 fastBlurCtx.imageSmoothingEnabled = true;
 fastBlurCtx.imageSmoothingQuality = 'medium';
@@ -193,9 +224,9 @@ const chromaCanvas = document.createElement('canvas');
 chromaCanvas.width = 640;
 chromaCanvas.height = 360;
 
-// Dedicated 720p hardware-downscaled buffer for Filmora Virtual Camera WebSocket feed
-let vcam720Canvas = null;
-let vcam720Ctx = null;
+// Dedicated 720p hardware-downscaled buffer for edmacam PRO stream bridge
+let output720Canvas = null;
+let output720Ctx = null;
 const chromaCtx = chromaCanvas.getContext('2d', { willReadFrequently: true });
 
 state.smoothMaskCanvas = smoothMaskCanvas;
@@ -230,9 +261,20 @@ function cacheDOMElements() {
     DOM.themeDarkBtn = document.getElementById('themeDarkBtn');
     DOM.themeLightBtn = document.getElementById('themeLightBtn');
 
-    // Tabs & Panels
+    // Tabs & Panels & Scene Controller
     DOM.dockTabBtns = document.querySelectorAll('.dock-tab-btn');
     DOM.panelSections = document.querySelectorAll('.panel-section');
+    DOM.sceneControllerBar = document.getElementById('sceneControllerBar');
+    DOM.sceneBarChips = document.getElementById('sceneBarChips');
+    DOM.quickSaveSceneBtn = document.getElementById('quickSaveSceneBtn');
+    DOM.quickUpdateSceneBtn = document.getElementById('quickUpdateSceneBtn');
+    DOM.manageScenesBtn = document.getElementById('manageScenesBtn');
+    DOM.toggleFloatingSceneMenuBtn = document.getElementById('toggleFloatingSceneMenuBtn');
+    DOM.floatingSceneMenuToggle = document.getElementById('floatingSceneMenuToggle');
+    DOM.sceneControllerList = document.getElementById('sceneControllerList');
+    DOM.newSceneNameInput = document.getElementById('newSceneNameInput');
+    DOM.saveNewSceneBtn = document.getElementById('saveNewSceneBtn');
+    DOM.resetScenesBtn = document.getElementById('resetScenesBtn');
 
     // Background Controls
     DOM.bgModeSelect = document.getElementById('bgModeSelect');
@@ -303,10 +345,23 @@ function cacheDOMElements() {
     DOM.pipBorderWidthSlider = document.getElementById('pipBorderWidthSlider');
     DOM.pipBorderWidthBadge = document.getElementById('pipBorderWidthBadge');
     DOM.pipBorderWidthGroup = document.getElementById('pipBorderWidthGroup');
+    DOM.pipVoiceReactiveGroup = document.getElementById('pipVoiceReactiveGroup');
+    DOM.pipVoiceReactiveToggle = document.getElementById('pipVoiceReactiveToggle');
+    DOM.pipVoiceStyleGroup = document.getElementById('pipVoiceStyleGroup');
+    DOM.pipVoiceStyleCards = document.querySelectorAll('#pipVoiceStyleGrid .voice-viz-card');
+    DOM.dockMultiCamGroup = document.getElementById('dockMultiCamGroup');
+    DOM.dockMultiCamSubtitle = document.getElementById('dockMultiCamSubtitle');
+    DOM.multiCamToggle = document.getElementById('multiCamToggle');
     DOM.pipRecModeFullBtn = document.getElementById('pipRecModeFullBtn');
     DOM.pipRecModeCameraBtn = document.getElementById('pipRecModeCameraBtn');
     DOM.pipRecModeSeparateBtn = document.getElementById('pipRecModeSeparateBtn');
     DOM.nativePipBtn = document.getElementById('nativePipBtn');
+    DOM.screenCropToggle = document.getElementById('screenCropToggle');
+    DOM.screenCropSubtitle = document.getElementById('screenCropSubtitle');
+    DOM.screenCropActions = document.getElementById('screenCropActions');
+    DOM.openScreenCropBtn = document.getElementById('openScreenCropBtn');
+    DOM.hideTaskbarCropBtn = document.getElementById('hideTaskbarCropBtn');
+    DOM.resetScreenCropBtn = document.getElementById('resetScreenCropBtn');
 
     // Face Emoji & Image Mask Controls
     DOM.emojiMaskToggle = document.getElementById('emojiMaskToggle');
@@ -373,16 +428,19 @@ function cacheDOMElements() {
     DOM.edmaUsbStatusBadge = document.getElementById('edmaUsbStatusBadge');
     DOM.quickActivateIpCamBtn = document.getElementById('quickActivateIpCamBtn');
     DOM.adbStatusBadge = document.getElementById('adbStatusBadge');
-    DOM.vcamTopBadge = document.getElementById('vcamTopBadge');
-    DOM.vcamTopDot = document.getElementById('vcamTopDot');
-    DOM.vcamTopText = document.getElementById('vcamTopText');
-    DOM.vcamSourceCameraBtn = document.getElementById('vcamSourceCameraBtn');
-    DOM.vcamSourceScreenBtn = document.getElementById('vcamSourceScreenBtn');
+    DOM.streamOutTopBadge = document.getElementById('streamOutTopBadge');
+    DOM.streamOutTopDot = document.getElementById('streamOutTopDot');
+    DOM.streamOutTopText = document.getElementById('streamOutTopText');
+    DOM.streamSourceCameraBtn = document.getElementById('streamSourceCameraBtn');
+    DOM.streamSourceScreenBtn = document.getElementById('streamSourceScreenBtn');
     DOM.ipCamControls = document.getElementById('ipCamControls');
     DOM.ipCamUrlInput = document.getElementById('ipCamUrlInput');
     DOM.connectIpCamBtn = document.getElementById('connectIpCamBtn');
     DOM.resQualitySelect = document.getElementById('resQualitySelect');
     DOM.hudResTag = document.getElementById('hudResTag');
+    DOM.transformTargetMainBtn = document.getElementById('transformTargetMainBtn');
+    DOM.transformTargetPipBtn = document.getElementById('transformTargetPipBtn');
+    DOM.transformTargetBothBtn = document.getElementById('transformTargetBothBtn');
     DOM.zoomSlider = document.getElementById('zoomSlider');
     DOM.zoomValBadge = document.getElementById('zoomValBadge');
     DOM.flipHBtn = document.getElementById('flipHBtn');
@@ -435,12 +493,52 @@ function cacheDOMElements() {
     DOM.galleryDrawer = document.getElementById('galleryDrawer');
     DOM.galleryGrid = document.getElementById('galleryGrid');
     DOM.galleryEmptyState = document.getElementById('galleryEmptyState');
+    DOM.galleryCountBadge = document.getElementById('galleryCountBadge');
+    DOM.galleryRefreshBtn = document.getElementById('galleryRefreshBtn');
+    DOM.galleryRepairAllBtn = document.getElementById('galleryRepairAllBtn');
+    DOM.galleryRepairBtnText = document.getElementById('galleryRepairBtnText');
     DOM.clearGalleryBtn = document.getElementById('clearGalleryBtn');
     DOM.closeGalleryBtn = document.getElementById('closeGalleryBtn');
+    DOM.galleryPreviewModal = document.getElementById('galleryPreviewModal');
+    DOM.galleryPreviewTitle = document.getElementById('galleryPreviewTitle');
+    DOM.galleryPreviewBody = document.getElementById('galleryPreviewBody');
+    DOM.closeGalleryPreviewBtn = document.getElementById('closeGalleryPreviewBtn');
     DOM.shortcutsModal = document.getElementById('shortcutsModal');
     DOM.closeShortcutsBtn = document.getElementById('closeShortcutsBtn');
     DOM.studioToast = document.getElementById('studioToast');
     DOM.toastMessage = document.getElementById('toastMessage');
+
+    // Scene Editor Modal Controls
+    DOM.sceneEditorModal = document.getElementById('sceneEditorModal');
+    DOM.sceneEdModalTitle = document.getElementById('sceneEdModalTitle');
+    DOM.closeSceneEdBtn = document.getElementById('closeSceneEdBtn');
+    DOM.sceneEdNameInput = document.getElementById('sceneEdNameInput');
+    DOM.sceneEdRatioSelect = document.getElementById('sceneEdRatioSelect');
+    DOM.sceneEdBgModeSelect = document.getElementById('sceneEdBgModeSelect');
+    DOM.sceneEdScreenToggle = document.getElementById('sceneEdScreenToggle');
+    DOM.sceneEdPrimaryCamSelect = document.getElementById('sceneEdPrimaryCamSelect');
+    DOM.sceneEdPipToggle = document.getElementById('sceneEdPipToggle');
+    DOM.sceneEdPipOptions = document.getElementById('sceneEdPipOptions');
+    DOM.sceneEdPipShapeSelect = document.getElementById('sceneEdPipShapeSelect');
+    DOM.sceneEdPipPosSelect = document.getElementById('sceneEdPipPosSelect');
+    DOM.sceneEdPipSizeSlider = document.getElementById('sceneEdPipSizeSlider');
+    DOM.sceneEdPipSizeBadge = document.getElementById('sceneEdPipSizeBadge');
+    DOM.sceneEdPipBorderSelect = document.getElementById('sceneEdPipBorderSelect');
+    DOM.sceneEdPipVoiceToggle = document.getElementById('sceneEdPipVoiceToggle');
+    DOM.sceneEdPipVoiceStyleGroup = document.getElementById('sceneEdPipVoiceStyleGroup');
+    DOM.sceneEdPipVoiceStyleSelect = document.getElementById('sceneEdPipVoiceStyleSelect');
+    DOM.sceneEdMultiCamToggle = document.getElementById('sceneEdMultiCamToggle');
+    DOM.sceneEdMultiCamOptions = document.getElementById('sceneEdMultiCamOptions');
+    DOM.sceneEdAvailableCamsBadge = document.getElementById('sceneEdAvailableCamsBadge');
+    DOM.sceneEdRefreshCamsBtn = document.getElementById('sceneEdRefreshCamsBtn');
+    DOM.sceneEdAddExtraCamBtn = document.getElementById('sceneEdAddExtraCamBtn');
+    DOM.sceneEdExtraCamsHint = document.getElementById('sceneEdExtraCamsHint');
+    DOM.sceneEdCustomIpInput = document.getElementById('sceneEdCustomIpInput');
+    DOM.sceneEdAddIpCamBtn = document.getElementById('sceneEdAddIpCamBtn');
+    DOM.sceneEdExtraCamsList = document.getElementById('sceneEdExtraCamsList');
+    DOM.sceneEdCancelBtn = document.getElementById('sceneEdCancelBtn');
+    DOM.sceneEdSaveBtn = document.getElementById('sceneEdSaveBtn');
+    DOM.sceneEdSaveLabel = document.getElementById('sceneEdSaveLabel');
 
     // Storage Management Controls
     DOM.storagePathInput = document.getElementById('storagePathInput');
@@ -823,18 +921,24 @@ function startVUMeterLoop() {
     if (!state.audioAnalyser && !state.systemAudioAnalyser) return;
     const timeData = new Uint8Array(state.audioAnalyser ? state.audioAnalyser.fftSize : 256);
     const sysTimeData = new Uint8Array(256);
+    let lastDomUpdate = 0;
+    let lastMicText = '';
+    let lastMicWidth = '';
+    let lastSysText = '';
+    let lastSysWidth = '';
 
     function updateVU() {
+        const now = performance.now();
         if (state.audioCtx && state.audioCtx.state === 'suspended') {
             state.audioCtx.resume().catch(() => {});
         }
 
         // 1. Vumeter del micrófono
+        let micText = 'Inactivo';
+        let micWidth = '0%';
         if (!state.micStream || state.isMicMuted || !state.audioAnalyser) {
             state.lipSyncLevel = 0;
-            if (DOM.vuBarFill) DOM.vuBarFill.style.width = '0%';
-            if (DOM.tabVuBarFill) DOM.tabVuBarFill.style.width = '0%';
-            if (DOM.tabVuLevelText) DOM.tabVuLevelText.textContent = state.isMicMuted ? 'Mute' : 'Inactivo';
+            micText = state.isMicMuted ? 'Mute' : 'Inactivo';
         } else {
             state.audioAnalyser.getByteTimeDomainData(timeData);
             let sumSquares = 0;
@@ -857,33 +961,52 @@ function startVUMeterLoop() {
             }
             const smoothFactor = rawLip > state.lipSyncLevel ? 0.65 : 0.35;
             state.lipSyncLevel = state.lipSyncLevel * (1 - smoothFactor) + rawLip * smoothFactor;
-            if (DOM.vuBarFill) DOM.vuBarFill.style.width = `${percent}%`;
-            if (DOM.tabVuBarFill) DOM.tabVuBarFill.style.width = `${percent}%`;
-            if (DOM.tabVuLevelText) DOM.tabVuLevelText.textContent = percent > 0 ? `${percent}%` : '0%';
+            micWidth = `${percent}%`;
+            micText = percent > 0 ? `${percent}%` : '0%';
         }
 
-        // 2. Vumeter del audio del sistema / videos
-        if (state.isSystemAudioActive && state.systemAudioAnalyser) {
-            state.systemAudioAnalyser.getByteTimeDomainData(sysTimeData);
-            let sysSum = 0;
-            let sysPeak = 0;
-            for (let i = 0; i < sysTimeData.length; i++) {
-                const sample = (sysTimeData[i] - 128) / 128;
-                const abs = Math.abs(sample);
-                if (abs > sysPeak) sysPeak = abs;
-                sysSum += sample * sample;
+        if (now - lastDomUpdate >= 40) {
+            lastDomUpdate = now;
+            if (micWidth !== lastMicWidth) {
+                lastMicWidth = micWidth;
+                if (DOM.vuBarFill) DOM.vuBarFill.style.width = micWidth;
+                if (DOM.tabVuBarFill) DOM.tabVuBarFill.style.width = micWidth;
             }
-            const sysRms = Math.sqrt(sysSum / sysTimeData.length);
-            let sysPercent = 0;
-            if (sysPeak > 0.005) {
-                const energy = (sysRms * 0.7) + (sysPeak * 0.3);
-                sysPercent = Math.min(100, Math.round(Math.pow(energy * 3.0, 0.72) * 100));
+            if (micText !== lastMicText) {
+                lastMicText = micText;
+                if (DOM.tabVuLevelText) DOM.tabVuLevelText.textContent = micText;
             }
-            if (DOM.systemVuBarFill) DOM.systemVuBarFill.style.width = `${sysPercent}%`;
-            if (DOM.systemVuLevelText) DOM.systemVuLevelText.textContent = sysPercent > 0 ? `${sysPercent}%` : '0%';
-        } else {
-            if (DOM.systemVuBarFill) DOM.systemVuBarFill.style.width = '0%';
-            if (DOM.systemVuLevelText) DOM.systemVuLevelText.textContent = '0%';
+
+            // 2. Vumeter del audio del sistema / videos
+            let sysWidth = '0%';
+            let sysText = '0%';
+            if (state.isSystemAudioActive && state.systemAudioAnalyser) {
+                state.systemAudioAnalyser.getByteTimeDomainData(sysTimeData);
+                let sysSum = 0;
+                let sysPeak = 0;
+                for (let i = 0; i < sysTimeData.length; i++) {
+                    const sample = (sysTimeData[i] - 128) / 128;
+                    const abs = Math.abs(sample);
+                    if (abs > sysPeak) sysPeak = abs;
+                    sysSum += sample * sample;
+                }
+                const sysRms = Math.sqrt(sysSum / sysTimeData.length);
+                let sysPercent = 0;
+                if (sysPeak > 0.005) {
+                    const energy = (sysRms * 0.7) + (sysPeak * 0.3);
+                    sysPercent = Math.min(100, Math.round(Math.pow(energy * 3.0, 0.72) * 100));
+                }
+                sysWidth = `${sysPercent}%`;
+                sysText = sysPercent > 0 ? `${sysPercent}%` : '0%';
+            }
+            if (sysWidth !== lastSysWidth) {
+                lastSysWidth = sysWidth;
+                if (DOM.systemVuBarFill) DOM.systemVuBarFill.style.width = sysWidth;
+            }
+            if (sysText !== lastSysText) {
+                lastSysText = sysText;
+                if (DOM.systemVuLevelText) DOM.systemVuLevelText.textContent = sysText;
+            }
         }
 
         state.vuMeterAnimFrame = requestAnimationFrame(updateVU);
@@ -1173,6 +1296,7 @@ function onFaceDetectionResults(results) {
 
 // ==================== DECOUPLED ADAPTIVE BACKGROUND AI (ZERO CAMERA LAG) ====================
 let aiLoopTimer = null;
+let lastAiCameraSeq = -1;
 
 async function runAdaptiveAILoop() {
     if (!state.isCameraRunning) {
@@ -1185,8 +1309,15 @@ async function runAdaptiveAILoop() {
 
     // If no AI feature is active, sleep and do ZERO computation! Keeps camera 100% fluent at 60 FPS
     if (!needsSegmentation && !needsFaceTracking) {
-        aiLoopTimer = setTimeout(runAdaptiveAILoop, 150);
+        aiLoopTimer = setTimeout(runAdaptiveAILoop, 200);
         return;
+    }
+
+    if (needsSegmentation && !state.isMediaPipeReady) {
+        initMediaPipeSegmentation();
+    }
+    if (needsFaceTracking && !state.isFaceDetectorReady && !isFaceDetectorInitializing) {
+        initFaceDetector();
     }
 
     const videoSource = getActiveVideoSource();
@@ -1194,9 +1325,11 @@ async function runAdaptiveAILoop() {
         (videoSource instanceof HTMLCanvasElement && videoSource.width > 0) ||
         (videoSource.readyState !== undefined && videoSource.readyState >= 2)
     );
+    const hasNewFrame = state.cameraFrameSeq === 0 || state.cameraFrameSeq !== lastAiCameraSeq;
 
-    if (isReady && !state.isAIWorking) {
+    if (isReady && hasNewFrame && !state.isAIWorking) {
         state.isAIWorking = true;
+        lastAiCameraSeq = state.cameraFrameSeq;
         try {
             drawVideoCover(aiInputCtx, videoSource, 0, 0, aiInputCanvas.width, aiInputCanvas.height);
 
@@ -1206,12 +1339,8 @@ async function runAdaptiveAILoop() {
             }
 
             // 2. Face Tracking (run if emoji mask active)
-            if (needsFaceTracking) {
-                if (!state.isFaceDetectorReady && !isFaceDetectorInitializing) {
-                    initFaceDetector();
-                } else if (state.isFaceDetectorReady && state.faceDetector) {
-                    await state.faceDetector.send({ image: aiInputCanvas });
-                }
+            if (needsFaceTracking && state.isFaceDetectorReady && state.faceDetector) {
+                await state.faceDetector.send({ image: aiInputCanvas });
             }
         } catch (e) {
             console.warn('[Adaptive AI Loop Warning]:', e);
@@ -1220,8 +1349,7 @@ async function runAdaptiveAILoop() {
         }
     }
 
-    // High-speed tracking: run at 35-40 FPS (25ms interval) for ultra-fluid face following
-    const delay = needsFaceTracking ? 25 : (needsSegmentation ? 33 : 150);
+    const delay = needsFaceTracking ? 33 : (needsSegmentation ? 45 : 200);
     aiLoopTimer = setTimeout(runAdaptiveAILoop, delay);
 }
 
@@ -1229,19 +1357,101 @@ async function runAdaptiveAILoop() {
 runAdaptiveAILoop();
 
 // ==================== CAMERA & STREAM LIFECYCLE ====================
+function normalizeIpCameraUrl(rawInput) {
+    let raw = String(rawInput || '').trim();
+    if (!raw) return '';
+    if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
+        raw = 'http://' + raw;
+    }
+    try {
+        const u = new URL(raw);
+        if (!u.port) u.port = '8080';
+        if (u.pathname === '/' || !u.pathname) u.pathname = '/video';
+        return u.toString();
+    } catch (_) {
+        if (!raw.endsWith('/video') && !raw.endsWith('/mjpeg') && !raw.endsWith('/frame')) {
+            raw = raw.replace(/\/+$/, '') + '/video';
+        }
+        return raw;
+    }
+}
+
+function registerDiscoveredIpCamera(rawUrl, customLabel = '') {
+    const url = normalizeIpCameraUrl(rawUrl);
+    if (!url) return null;
+    const isUsbTunnel = url.includes('localhost') || url.includes('127.0.0.1');
+    const label = customLabel || (isUsbTunnel ? `📱 Móvil Cable USB (${url})` : `📱 Móvil Wi-Fi (${url})`);
+    const existing = state.discoveredIpCameras.find(c => c.deviceId === url);
+    if (existing) {
+        if (customLabel) existing.label = customLabel;
+        return existing;
+    }
+    const entry = { deviceId: url, url, label, isIp: true };
+    state.discoveredIpCameras.push(entry);
+
+    if (DOM.cameraDeviceSelect) {
+        const alreadyInSelect = Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === url);
+        if (!alreadyInSelect) {
+            const opt = document.createElement('option');
+            opt.value = url;
+            opt.textContent = label;
+            DOM.cameraDeviceSelect.prepend(opt);
+        }
+    }
+    return entry;
+}
+
+function getAllAvailableCameras() {
+    const seen = new Set();
+    const list = [];
+    const add = (cam) => {
+        if (!cam || !cam.deviceId || seen.has(cam.deviceId)) return;
+        seen.add(cam.deviceId);
+        list.push(cam);
+    };
+    (state.availableVideoInputs || []).forEach(add);
+    (state.discoveredIpCameras || []).forEach(add);
+    const inputUrl = DOM.ipCamUrlInput?.value?.trim();
+    if (inputUrl && (inputUrl.startsWith('http://') || inputUrl.startsWith('https://'))) {
+        const reg = registerDiscoveredIpCamera(inputUrl);
+        if (reg) add(reg);
+    }
+    return list;
+}
+
+function getActivePrimaryCameraId() {
+    if (state.isIpCamera) {
+        return normalizeIpCameraUrl(DOM.ipCamUrlInput?.value || '');
+    }
+    return DOM.cameraDeviceSelect?.value || '';
+}
+
 async function populateDevices(triggerMicSetup = false) {
     try {
         const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter(d => d.kind === 'videoinput' && !/edmacam\s*pro|unity\s*video/i.test(d.label || ''));
+        state.availableVideoInputs = videoInputs.map((device, index) => {
+            const lbl = device.label || `Cámara ${index + 1}`;
+            const isPhone = /edmacam|phone|móvil|movil|android|iphone/i.test(lbl);
+            return {
+                deviceId: device.deviceId,
+                label: isPhone ? `📱 ${lbl} (Teléfono Móvil)` : lbl
+            };
+        });
+
         if (DOM.cameraDeviceSelect) {
             const currentVal = DOM.cameraDeviceSelect.value;
             DOM.cameraDeviceSelect.innerHTML = '';
-            const videoInputs = devices.filter(d => d.kind === 'videoinput');
-            videoInputs.forEach((device, index) => {
+            (state.discoveredIpCameras || []).forEach((ipCam) => {
                 const opt = document.createElement('option');
-                opt.value = device.deviceId;
-                const lbl = device.label || `Cámara ${index + 1}`;
-                const isPhone = /iriun|droidcam|camo|epoccam|edmacam|phone|móvil|movil|android|iphone/i.test(lbl);
-                opt.textContent = isPhone ? `📱 ${lbl} (Teléfono Móvil)` : lbl;
+                opt.value = ipCam.deviceId;
+                opt.textContent = ipCam.label;
+                DOM.cameraDeviceSelect.appendChild(opt);
+            });
+            state.availableVideoInputs.forEach((cam) => {
+                const opt = document.createElement('option');
+                opt.value = cam.deviceId;
+                opt.textContent = cam.label;
                 DOM.cameraDeviceSelect.appendChild(opt);
             });
 
@@ -1258,11 +1468,17 @@ async function populateDevices(triggerMicSetup = false) {
                 DOM.cameraDeviceSelect.prepend(noCamOpt);
             }
 
-            if (currentVal) DOM.cameraDeviceSelect.value = currentVal;
+            if (currentVal && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === currentVal)) {
+                DOM.cameraDeviceSelect.value = currentVal;
+            } else if (state.preferredPrimaryCameraId && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === state.preferredPrimaryCameraId)) {
+                DOM.cameraDeviceSelect.value = state.preferredPrimaryCameraId;
+            }
         }
 
         if (DOM.audioDeviceSelect) {
             const currentAudio = DOM.audioDeviceSelect.value;
+            const preferredAudio = state.hasSavedAudioPref ? state.preferredAudioDeviceId : '';
+            const targetAudio = currentAudio || preferredAudio;
             DOM.audioDeviceSelect.innerHTML = '';
             const audioInputs = devices.filter(d => d.kind === 'audioinput');
 
@@ -1293,7 +1509,7 @@ async function populateDevices(triggerMicSetup = false) {
                     opt.textContent = `🎤 ${lbl}`;
                 }
 
-                if (currentAudio && device.deviceId === currentAudio) {
+                if (targetAudio && device.deviceId === targetAudio) {
                     opt.selected = true;
                     selectedOptFound = true;
                 }
@@ -1301,11 +1517,13 @@ async function populateDevices(triggerMicSetup = false) {
                 DOM.audioDeviceSelect.appendChild(opt);
             });
 
-            // Auto-select M13 if found and no specific choice was made
-            if (!selectedOptFound && m13DeviceId && !currentAudio) {
+            // Auto-select M13 if found and no specific choice was saved/made
+            if (selectedOptFound) {
+                DOM.audioDeviceSelect.value = targetAudio;
+            } else if (state.hasSavedAudioPref && state.preferredAudioDeviceId === '' && !currentAudio) {
+                DOM.audioDeviceSelect.value = '';
+            } else if (m13DeviceId && !targetAudio) {
                 DOM.audioDeviceSelect.value = m13DeviceId;
-            } else if (selectedOptFound) {
-                DOM.audioDeviceSelect.value = currentAudio;
             }
 
             if (triggerMicSetup && !state.micStream) {
@@ -1399,6 +1617,7 @@ async function connectIpCamera() {
     }
 
     if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = url;
+    registerDiscoveredIpCamera(url);
 
     const isUsb = url.includes('localhost') || url.includes('127.0.0.1');
 
@@ -1478,12 +1697,12 @@ async function connectIpCamera() {
             if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
         });
         [DOM.outputCtx, DOM.bgCtx, DOM.maskCtx].forEach(ctx => {
-            if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; }
+            if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'medium'; }
         });
 
         // Adapt AI & feathering offscreen buffers to exact camera aspect ratio
-        const subW = 480;
-        const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 270;
+        const subW = 320;
+        const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 180;
         aiInputCanvas.width = subW;
         aiInputCanvas.height = subH;
         smoothMaskCanvas.width = subW;
@@ -1512,8 +1731,8 @@ async function connectIpCamera() {
                     [DOM.outputCanvas, DOM.maskCanvas, DOM.bgCanvas].forEach(c => {
                         if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
                     });
-                    const subW = 480;
-                    const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 270;
+                    const subW = 320;
+                    const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 180;
                     aiInputCanvas.width = subW;
                     aiInputCanvas.height = subH;
                     smoothMaskCanvas.width = subW;
@@ -1523,6 +1742,7 @@ async function connectIpCamera() {
                 }
                 mjpegCtx.clearRect(0, 0, mjpegCanvas.width, mjpegCanvas.height);
                 mjpegCtx.drawImage(mjpegImg, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
+                state.cameraFrameSeq++;
             } else if (!isFetchingFrame) {
                 // Snapshot polling ONLY as fallback if MJPEG stream hasn't decoded yet
                 isFetchingFrame = true;
@@ -1578,6 +1798,11 @@ async function connectIpCamera() {
         await DOM.webcamVideo.play();
         state.isIpCamera = true;
         state.isCameraRunning = true;
+        state.cameraFrameSeq++;
+        state.lastRenderedCamSeq = -1;
+        if (state.multiCamEnabled && state.activeExtraCameras.length > 0) {
+            syncExtraCameraStreams(state.activeExtraCameras);
+        }
 
         // Ensure PC microphone (e.g. M13) is active when phone is used as camera
         if (!state.micStream) {
@@ -1597,8 +1822,8 @@ async function connectIpCamera() {
         startRealFpsTracker();
         syncFloatingPipState();
 
-        if (!state.isVirtualCamRunning) {
-            startVirtualCamera();
+        if (!state.isOutputStreamRunning) {
+            startOutputStreamBridge();
         }
     } catch (err) {
         console.error('IP Cam connect error:', err);
@@ -1791,12 +2016,12 @@ async function startCamera() {
             if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
         });
         [DOM.outputCtx, DOM.bgCtx, DOM.maskCtx].forEach(ctx => {
-            if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; }
+            if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'medium'; }
         });
 
         // Adapt AI & feathering offscreen buffers to exact camera aspect ratio
-        const subW = 480;
-        const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 270;
+        const subW = 320;
+        const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 180;
         aiInputCanvas.width = subW;
         aiInputCanvas.height = subH;
         smoothMaskCanvas.width = subW;
@@ -1813,6 +2038,11 @@ async function startCamera() {
         }
 
         state.isCameraRunning = true;
+        state.cameraFrameSeq++;
+        state.lastRenderedCamSeq = -1;
+        if (state.multiCamEnabled && state.activeExtraCameras.length > 0) {
+            syncExtraCameraStreams(state.activeExtraCameras);
+        }
         updateDisplayMode();
         updateCameraUI(true);
 
@@ -1835,8 +2065,8 @@ async function startCamera() {
         startRealFpsTracker();
         syncFloatingPipState();
 
-        if (!state.isVirtualCamRunning) {
-            startVirtualCamera();
+        if (!state.isOutputStreamRunning) {
+            startOutputStreamBridge();
         }
 
         populateDevices();
@@ -1850,6 +2080,7 @@ async function startCamera() {
 
 function stopCamera() {
     stopRealFpsTracker();
+    stopAllExtraCameraStreams();
     if (state.isRecording) stopRecording();
 
     if (state.webcamStream) {
@@ -1893,13 +2124,41 @@ function updateCameraUI(isRunning) {
 }
 
 // ==================== SCREEN SHARING & DESKTOP PIP ====================
-async function toggleScreenShare() {
+function findMatchingSceneForScreen(wantScreen) {
+    if (!Array.isArray(state.scenes) || state.scenes.length === 0) return null;
+    const preferredId = wantScreen ? state.lastScreenSceneId : state.lastCameraSceneId;
+    if (preferredId) {
+        const pref = state.scenes.find(s => s.id === preferredId && Boolean(s.config?.isScreenSharing) === Boolean(wantScreen));
+        if (pref) return pref;
+    }
+    return state.scenes.find(s => Boolean(s.config?.isScreenSharing) === Boolean(wantScreen)) || null;
+}
+
+function syncActiveSceneHighlightToMode(wantScreen) {
+    if (!Array.isArray(state.scenes) || state.scenes.length === 0) return;
+    const current = state.scenes.find(s => s.id === state.activeSceneId);
+    if (current) {
+        if (current.config?.isScreenSharing) state.lastScreenSceneId = current.id;
+        else state.lastCameraSceneId = current.id;
+    }
+    if (current && Boolean(current.config?.isScreenSharing) === Boolean(wantScreen)) {
+        return;
+    }
+    const match = findMatchingSceneForScreen(wantScreen);
+    state.activeSceneId = match ? match.id : null;
+    saveScenesToStorage();
+    renderSceneControllerUI();
+}
+
+async function toggleScreenShare(options = {}) {
+    const skipRecModeSync = Boolean(options.skipRecModeSync);
     if (state.isScreenSharing) {
         if (state.screenStream) {
             state.screenStream.getTracks().forEach(t => t.stop());
             state.screenStream = null;
         }
         state.isScreenSharing = false;
+        state.sceneShowScreen = false;
         state.cameraPipActive = false;
         if (DOM.pipToggle) DOM.pipToggle.checked = false;
         if (DOM.pipControls) DOM.pipControls.style.display = 'none';
@@ -1908,6 +2167,15 @@ async function toggleScreenShare() {
         DOM.nativePipBtn?.classList.remove('btn-active-primary');
         syncFloatingPipState();
 
+        if (!skipRecModeSync && !state.isRecording) {
+            state.pipRecMode = 'camera';
+            state.outputSource = 'camera';
+            try { localStorage.setItem('edmacam-pip-rec-mode', state.pipRecMode); } catch (_) {}
+            syncActiveSceneHighlightToMode(false);
+            syncDockControlsFromState();
+            scheduleSaveStudioPrefs();
+        }
+
         if (DOM.systemAudioToggle?.checked) {
             // Reanudar loopback de audio si el interruptor general sigue activo
             startSystemAudioCapture().catch(() => {});
@@ -1915,7 +2183,8 @@ async function toggleScreenShare() {
             stopSystemAudioCapture(true);
         }
 
-        showToast('Captura de escritorio finalizada');
+        if (!options.silent) showToast('Captura de escritorio finalizada');
+        return true;
     } else {
         if (!state.isCameraRunning) {
             await startCamera();
@@ -1931,6 +2200,7 @@ async function toggleScreenShare() {
             DOM.screenShareVideo.srcObject = state.screenStream;
             await DOM.screenShareVideo.play();
             state.isScreenSharing = true;
+            state.sceneShowScreen = true;
 
             // Conectar directamente el audio del escritorio y video compartido al motor de grabación
             const screenAudioTracks = state.screenStream.getAudioTracks();
@@ -1949,11 +2219,23 @@ async function toggleScreenShare() {
             DOM.quickPipBtn?.classList.add('btn-active-primary');
             DOM.nativePipBtn?.classList.add('btn-active-primary');
 
+            if (!skipRecModeSync && !state.isRecording) {
+                if (state.pipRecMode === 'camera') {
+                    state.pipRecMode = 'full';
+                    try { localStorage.setItem('edmacam-pip-rec-mode', state.pipRecMode); } catch (_) {}
+                }
+                state.outputSource = 'screen';
+                syncActiveSceneHighlightToMode(true);
+                syncDockControlsFromState();
+                scheduleSaveStudioPrefs();
+            }
+
             state.screenStream.getVideoTracks()[0].onended = () => {
                 if (state.isScreenSharing) toggleScreenShare();
             };
             syncFloatingPipState();
-            showToast('🖥️ Escritorio activo con miniatura flotante (arrastrable)', 'fa-desktop');
+            if (!options.silent) showToast('🖥️ Escritorio activo con miniatura flotante (arrastrable)', 'fa-desktop');
+            return true;
         } catch (err) {
             console.warn('Screen share error or cancelled:', err);
             if (err.name !== 'AbortError' && err.name !== 'NotAllowedError') {
@@ -1961,6 +2243,7 @@ async function toggleScreenShare() {
             } else {
                 showToast('Captura de pantalla cancelada');
             }
+            return false;
         }
     }
 }
@@ -2175,6 +2458,11 @@ function applyTransformToElements() {
         DOM.webcamVideo.style.transform = transformStr;
         DOM.webcamVideo.style.transformOrigin = 'center center';
     }
+    state.visualStateRev++;
+}
+
+function isMultiCamActive() {
+    return Boolean(state.multiCamEnabled && Array.isArray(state.activeExtraCameras) && state.activeExtraCameras.length > 0);
 }
 
 // Returns true if any visual effect is active that requires canvas rendering.
@@ -2182,6 +2470,7 @@ function needsCanvasRendering() {
     if (state.isScreenSharing) return true;
     if (state.bgMode !== 'none') return true;
     if (state.cameraPipActive) return true;
+    if (isMultiCamActive()) return true;
     if (state.emojiMaskActive) return true;
     return false;
 }
@@ -2240,50 +2529,55 @@ function checkHasActiveEffects() {
         state.zoom !== 1 ||
         state.flipH ||
         state.flipV ||
-        state.rotation !== 0
+        state.rotation !== 0 ||
+        state.pipZoom !== 1 ||
+        state.pipFlipH ||
+        state.pipFlipV ||
+        state.pipRotation !== 0
     );
     return (
         state.bgMode !== 'none' ||
         state.emojiMaskActive ||
         state.cameraPipActive ||
+        isMultiCamActive() ||
         state.isScreenSharing ||
         state.lowerThirdsActive ||
         state.watermarkActive ||
         state.vignette > 0 ||
         filterActive ||
         transformActive ||
-        state.isVirtualCamRunning ||
+        (state.isOutputStreamRunning && state.outputStreamEnabled) ||
         state.isRecording
     );
 }
 
-// Controls whether Virtual Camera sends Clean Full-Frame Camera or Screen Capture
-function setVcamSource(source) {
-    state.vcamSource = source;
-    if (DOM.vcamSourceCameraBtn && DOM.vcamSourceScreenBtn) {
+// Controls whether external 'edmacam PRO' output sends clean Full-Frame Camera or Screen Capture
+function setOutputSource(source) {
+    state.outputSource = source;
+    if (DOM.streamSourceCameraBtn && DOM.streamSourceScreenBtn) {
         if (source === 'camera') {
-            DOM.vcamSourceCameraBtn.style.background = '#6366f1';
-            DOM.vcamSourceCameraBtn.style.color = '#ffffff';
-            DOM.vcamSourceCameraBtn.style.fontWeight = '600';
-            DOM.vcamSourceScreenBtn.style.background = 'transparent';
-            DOM.vcamSourceScreenBtn.style.color = '#94a3b8';
-            DOM.vcamSourceScreenBtn.style.fontWeight = '500';
+            DOM.streamSourceCameraBtn.style.background = '#6366f1';
+            DOM.streamSourceCameraBtn.style.color = '#ffffff';
+            DOM.streamSourceCameraBtn.style.fontWeight = '600';
+            DOM.streamSourceScreenBtn.style.background = 'transparent';
+            DOM.streamSourceScreenBtn.style.color = '#94a3b8';
+            DOM.streamSourceScreenBtn.style.fontWeight = '500';
 
-            // If screen sharing was active, stop it so the main stage returns to full-frame camera
             if (state.isScreenSharing) {
                 toggleScreenShare();
             }
-            showToast('📷 Filmora: Recibiendo SOLO tu imagen a pantalla completa con efectos', 'fa-video');
+            showToast('📷 edmacam PRO: Transmitiendo SOLO tu cámara con efectos', 'fa-video');
         } else {
-            DOM.vcamSourceScreenBtn.style.background = '#6366f1';
-            DOM.vcamSourceScreenBtn.style.color = '#ffffff';
-            DOM.vcamSourceScreenBtn.style.fontWeight = '600';
-            DOM.vcamSourceCameraBtn.style.background = 'transparent';
-            DOM.vcamSourceCameraBtn.style.color = '#94a3b8';
-            DOM.vcamSourceCameraBtn.style.fontWeight = '500';
-            showToast('🖥️ Filmora: Recibiendo pantalla compartida con cámara en miniatura', 'fa-desktop');
+            DOM.streamSourceScreenBtn.style.background = '#6366f1';
+            DOM.streamSourceScreenBtn.style.color = '#ffffff';
+            DOM.streamSourceScreenBtn.style.fontWeight = '600';
+            DOM.streamSourceCameraBtn.style.background = 'transparent';
+            DOM.streamSourceCameraBtn.style.color = '#94a3b8';
+            DOM.streamSourceCameraBtn.style.fontWeight = '500';
+            showToast('🖥️ edmacam PRO: Transmitiendo pantalla compartida con miniatura', 'fa-desktop');
         }
     }
+    scheduleSaveStudioPrefs();
 }
 
 // Applies CSS filter to target element
@@ -2317,6 +2611,7 @@ function getActiveVideoSource() {
 let currentDisplayMode = '';
 function updateDisplayMode() {
     if (!DOM.webcamVideo || !DOM.outputCanvas) return;
+    state.visualStateRev++;
 
     if (!state.isCameraRunning) {
         if (currentDisplayMode !== 'stopped') {
@@ -2327,17 +2622,33 @@ function updateDisplayMode() {
         return;
     }
 
-    // Output canvas is ALWAYS the primary, unified master stage (GPU accelerated)
-    currentDisplayMode = 'running';
-    DOM.outputCanvas.style.display = 'block';
-    DOM.outputCanvas.style.zIndex = '2';
-    DOM.outputCanvas.style.opacity = '1';
-    DOM.outputCanvas.style.filter = '';
+    const canHardwareBypass = Boolean(
+        !state.isIpCamera &&
+        !checkHasActiveEffects() &&
+        !(state.isOutputStreamRunning && state.outputStreamEnabled) &&
+        !state.isRecording
+    );
 
-    // Webcam video remains active in background at 60 FPS for GPU frame decoding
-    DOM.webcamVideo.style.display = state.isIpCamera ? 'none' : 'block';
-    DOM.webcamVideo.style.zIndex = '1';
-    DOM.webcamVideo.style.opacity = '0';
+    if (canHardwareBypass) {
+        currentDisplayMode = 'bypass';
+        DOM.webcamVideo.style.display = 'block';
+        DOM.webcamVideo.style.zIndex = '2';
+        DOM.webcamVideo.style.opacity = '1';
+        DOM.outputCanvas.style.zIndex = '1';
+        DOM.outputCanvas.style.opacity = '0';
+        applyLiveFilter(DOM.webcamVideo);
+    } else {
+        currentDisplayMode = 'running';
+        DOM.outputCanvas.style.display = 'block';
+        DOM.outputCanvas.style.zIndex = '2';
+        DOM.outputCanvas.style.opacity = '1';
+        DOM.outputCanvas.style.filter = '';
+
+        DOM.webcamVideo.style.display = state.isIpCamera ? 'none' : 'block';
+        DOM.webcamVideo.style.zIndex = '1';
+        DOM.webcamVideo.style.opacity = '0';
+        DOM.webcamVideo.style.filter = '';
+    }
 
     applyTransformToElements();
 }
@@ -2382,6 +2693,7 @@ function startRealFpsTracker() {
     if ('requestVideoFrameCallback' in videoEl) {
         const onFrame = (now, metadata) => {
             if (!state.isCameraRunning) return;
+            state.cameraFrameSeq++;
             state.cameraFrameCount++;
             const elapsed = now - state.lastCameraFrameTime;
             if (elapsed >= 900) {
@@ -2462,13 +2774,33 @@ function updatePersonCutout(w, h, liveFilter, activeVideoSource) {
 }
 
 // ==================== MASTER RENDER LOOP (60 FPS, ZERO LAG) ====================
+let isRenderingMasterFrame = false;
 function renderMasterLoop() {
-    if (!state.isCameraRunning) return;
-    state.lastMasterRenderTime = performance.now();
+    if (!state.isCameraRunning || isRenderingMasterFrame) return;
+    const perfNow = performance.now();
+    if (perfNow - (state.lastMasterRenderTime || 0) < 10.5) {
+        if (state.isMainWindowHidden || document.hidden) {
+            state.animFrameId = setTimeout(renderMasterLoop, 16);
+        } else {
+            state.animFrameId = requestAnimationFrame(renderMasterLoop);
+        }
+        return;
+    }
+    isRenderingMasterFrame = true;
+    try {
+    state.lastMasterRenderTime = perfNow;
+
+    function scheduleNextMasterRender() {
+        if (!state.isCameraRunning) return;
+        if (state.isMainWindowHidden || document.hidden) {
+            state.animFrameId = setTimeout(renderMasterLoop, 16);
+        } else {
+            state.animFrameId = requestAnimationFrame(renderMasterLoop);
+        }
+    }
 
     // Render loop FPS meter
     state.frameCount++;
-    const perfNow = performance.now();
     const elapsed = perfNow - state.lastFrameTime;
     if (elapsed >= 1000) {
         state.fps = Math.round((state.frameCount * 1000) / elapsed);
@@ -2488,12 +2820,55 @@ function renderMasterLoop() {
     const liveFilter = getLiveFilterString();
     const hasEffects = checkHasActiveEffects();
 
-    // updateDisplayMode is called only on state changes, not every frame
+    const outputActive = Boolean(state.isOutputStreamRunning && state.outputStreamEnabled);
+    if (!hasEffects && !state.lowerThirdsActive && !state.watermarkActive && state.vignette === 0 && !outputActive && !state.isRecording) {
+        scheduleNextMasterRender();
+        return;
+    }
 
-    ctx.save();
+    const isScreenActive = Boolean(
+        state.isScreenSharing && state.sceneShowScreen && DOM.screenShareVideo && DOM.screenShareVideo.readyState >= 2
+    );
+    const hasAnimatedBorder = Boolean(
+        state.cameraPipActive && (
+            state.pipBorderMode === 'argb' ||
+            state.pipBorderMode === 'cyber' ||
+            state.pipBorderMode === 'pulse' ||
+            state.pipVoiceReactive
+        )
+    );
+    const hasContinuousRedraw = Boolean(
+        isScreenActive ||
+        state.bgMode === 'animated' ||
+        hasAnimatedBorder ||
+        isMultiCamActive() ||
+        state.isRecording
+    );
+
+    if (
+        !hasContinuousRedraw &&
+        state.cameraFrameSeq > 0 &&
+        state.lastRenderedCamSeq === state.cameraFrameSeq &&
+        state.lastRenderedVisualRev === state.visualStateRev
+    ) {
+        scheduleNextMasterRender();
+        return;
+    }
+
+    state.lastRenderedCamSeq = state.cameraFrameSeq;
+    state.lastRenderedVisualRev = state.visualStateRev;
+
     ctx.clearRect(0, 0, w, h);
 
-    // Apply digital transformations (Center-anchored)
+    const activeVideoSource = getActiveVideoSource();
+
+    // 1. RENDER BASE / BACKGROUND LAYER (Screen share stays untransformed by camera framing)
+    if (isScreenActive) {
+        drawScreenShareCropped(ctx, DOM.screenShareVideo, 0, 0, w, h);
+    }
+
+    ctx.save();
+    // Apply digital transformations (Center-anchored) to main camera / virtual studio scene
     ctx.translate(w / 2, h / 2);
     ctx.scale(state.zoom, state.zoom);
     if (state.flipH) ctx.scale(-1, 1);
@@ -2501,12 +2876,7 @@ function renderMasterLoop() {
     if (state.rotation !== 0) ctx.rotate((state.rotation * Math.PI) / 180);
     ctx.translate(-w / 2, -h / 2);
 
-    const activeVideoSource = getActiveVideoSource();
-
-    // 1. RENDER BASE / BACKGROUND LAYER
-    if (state.isScreenSharing && DOM.screenShareVideo && DOM.screenShareVideo.readyState >= 2) {
-        drawVideoCover(ctx, DOM.screenShareVideo, 0, 0, w, h);
-    } else {
+    if (!isScreenActive) {
         switch (state.bgMode) {
             case 'none':
                 if (!state.cameraPipActive) {
@@ -2585,7 +2955,7 @@ function renderMasterLoop() {
                 if (state.glowEnabled) {
                     ctx.save();
                     ctx.shadowColor = state.glowColor;
-                    ctx.shadowBlur = state.glowWidth * 3.5;
+                    ctx.shadowBlur = Math.min(12, state.glowWidth * 2.2);
                     ctx.drawImage(DOM.bgCanvas, 0, 0, w, h);
                     ctx.restore();
                 }
@@ -2602,40 +2972,75 @@ function renderMasterLoop() {
 
     ctx.restore();
 
-    // Render clean full-frame camera canvas if required by PiP miniature, "Solo Cámara", "Pistas Aparte" recording or Virtual Camera
+    // Render clean full-frame camera canvas if required by PiP miniature, "Solo Cámara", "Pistas Aparte" or external output
     const isCameraRecordingOnly = Boolean(
         state.isRecording && state.pipRecMode === 'camera' && (state.isScreenSharing || state.cameraPipActive)
     );
     const isSeparateRecording = Boolean(
         state.isRecording && state.pipRecMode === 'separate' && state.isScreenSharing
     );
-    const isCameraVcamOnly = Boolean(
-        state.isVirtualCamRunning && state.vcamSource === 'camera' && state.isScreenSharing
+    const isCameraOutputOnly = Boolean(
+        state.isOutputStreamRunning && state.outputSource === 'camera' && state.isScreenSharing
     );
     const hasPipActive = Boolean(state.cameraPipActive || state.isFloatingPipVisible);
-    const needsCleanCamera = Boolean(
+    const needsFullFrameCleanCamera = Boolean(
         isCameraRecordingOnly ||
         isSeparateRecording ||
-        isCameraVcamOnly ||
-        (hasPipActive && (state.bgMode !== 'none' || state.glowEnabled || state.zoom !== 1 || state.flipH || state.flipV || state.rotation !== 0))
+        isCameraOutputOnly
+    );
+    const needsPipCleanBuffer = Boolean(
+        hasPipActive && (state.bgMode !== 'none' || state.glowEnabled)
     );
 
     let cleanCameraBuffer = null;
-    if (needsCleanCamera) {
-        cleanCameraBuffer = renderCleanCameraForVcam(w, h, liveFilter, isCameraRecordingOnly || isSeparateRecording || isCameraVcamOnly);
+    if (needsFullFrameCleanCamera) {
+        cleanCameraBuffer = renderCleanCameraFrame(w, h, liveFilter, true);
     }
 
-    const pipCameraSource = cleanCameraBuffer || activeVideoSource;
+    let pipCleanBuffer = null;
+    if (needsPipCleanBuffer) {
+        pipCleanBuffer = renderPipCameraBuffer(w, h, liveFilter);
+    }
+
+    const pipCameraSource = pipCleanBuffer || activeVideoSource;
 
     // 4. CAMERA MINIATURE (PIP) OVERLAY — Siempre dibuja la miniatura limpia en el video grabado
     // (sin el badge REC ni los botones App/Pausar/Detener de la ventana flotante, que quedan ocultos de la captura)
+    const hasExtraCams = isMultiCamActive();
+    if ((hasPipActive || hasExtraCams) && state.pipVoiceReactive) {
+        updatePipVoicePhase(perfNow);
+    }
     const shouldDrawCanvasPip = Boolean(state.cameraPipActive);
     if (shouldDrawCanvasPip) {
         renderCameraMiniature(ctx, pipCameraSource, w, h, liveFilter);
     }
 
+    if (hasExtraCams) {
+        for (const extraCam of state.activeExtraCameras) {
+            const extraSrc = getExtraCameraVideoSource(extraCam.deviceId);
+            if (extraSrc) {
+                renderMiniatureBox(ctx, extraSrc, w, h, liveFilter, {
+                    pipSize: extraCam.size || 22,
+                    pipShape: extraCam.shape || 'rounded',
+                    pipPosition: extraCam.position || 'bottom-left',
+                    pipCustomPos: extraCam.customPos || null,
+                    pipBorderMode: extraCam.borderMode || 'solid',
+                    pipBorderColor: extraCam.borderColor || '#06b6d4',
+                    pipBorderWidth: extraCam.borderWidth || 4,
+                    pipVoiceReactive: Boolean(state.pipVoiceReactive),
+                    transformOpts: { zoom: 1.0, flipH: false, flipV: false, rotation: 0, allowEmojiMask: false }
+                });
+            }
+        }
+    }
+
     if (state.isFloatingPipVisible) {
-        sendFloatingPipFrame(pipCameraSource, liveFilter);
+        if (state.cameraPipActive) {
+            sendFloatingPipFrame(pipCameraSource, liveFilter);
+        }
+        if (hasExtraCams) {
+            sendExtraFloatingPipFrames(liveFilter);
+        }
     }
 
     // 4. COLOR GRADING SYNC
@@ -2673,34 +3078,36 @@ function renderMasterLoop() {
         }
     }
 
-    // 8. DISPATCH FRAME TO VIRTUAL CAMERA (FOR FILMORA / ZOOM / MEET)
-    if (state.isVirtualCamRunning && state.vcamWs && state.vcamWs.readyState === WebSocket.OPEN && !state.vcamSending) {
-        // Drop frame if socket buffer has backpressure to prevent latency buildup
-        if (state.vcamWs.bufferedAmount === 0) {
+    // 8. DISPATCH FRAME TO EDMACAM PRO OUTPUT DEVICE (30 FPS max, lightweight background JPEG -> Python RGB)
+    if (state.isOutputStreamRunning && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && !state.outputSending) {
+        if (state.outputWs.bufferedAmount === 0) {
             const nowMs = performance.now();
-            if (nowMs - state.vcamLastSent >= 16) {
-                state.vcamLastSent = nowMs;
-                state.vcamSending = true;
+            const minBridgeIntervalMs = state.isRecording ? 50 : 33;
+            const bridgeNeedsSend = hasContinuousRedraw || state.outputLastSentSeq !== state.cameraFrameSeq || (nowMs - state.outputLastSent >= 250);
+            if (bridgeNeedsSend && (nowMs - state.outputLastSent >= minBridgeIntervalMs)) {
+                state.outputLastSent = nowMs;
+                state.outputLastSentSeq = state.cameraFrameSeq;
+                state.outputSending = true;
 
-                let canvasToSend = (state.vcamSource === 'camera' && state.isScreenSharing && cleanCameraBuffer)
+                let canvasToSend = (state.outputSource === 'camera' && state.isScreenSharing && cleanCameraBuffer)
                     ? cleanCameraBuffer
                     : DOM.outputCanvas;
 
-                // Downscale to 1280x720 if larger so Python never has to perform CPU software resizing
                 if (canvasToSend.width !== 1280 || canvasToSend.height !== 720) {
-                    if (!vcam720Canvas) {
-                        vcam720Canvas = document.createElement('canvas');
-                        vcam720Canvas.width = 1280;
-                        vcam720Canvas.height = 720;
-                        vcam720Ctx = vcam720Canvas.getContext('2d', { alpha: false });
-                        vcam720Ctx.imageSmoothingEnabled = true;
-                        vcam720Ctx.imageSmoothingQuality = 'medium';
+                    if (!output720Canvas) {
+                        output720Canvas = document.createElement('canvas');
+                        output720Canvas.width = 1280;
+                        output720Canvas.height = 720;
+                        output720Ctx = output720Canvas.getContext('2d', { alpha: false });
+                        output720Ctx.imageSmoothingEnabled = true;
+                        output720Ctx.imageSmoothingQuality = 'low';
                     }
+
                     const srcW = canvasToSend.width;
                     const srcH = canvasToSend.height;
                     const targetW = 1280;
                     const targetH = 720;
-                    const srcAspect = srcW / srcH;
+                    const srcAspect = srcW / Math.max(1, srcH);
                     const targetAspect = targetW / targetH;
                     let drawW = targetW;
                     let drawH = targetH;
@@ -2716,49 +3123,34 @@ function renderMasterLoop() {
                             drawH = Math.round(targetW / srcAspect);
                             drawY = Math.round((targetH - drawH) / 2);
                         }
+                        output720Ctx.clearRect(0, 0, targetW, targetH);
                     }
-                    vcam720Ctx.clearRect(0, 0, targetW, targetH);
-                    vcam720Ctx.drawImage(canvasToSend, drawX, drawY, drawW, drawH);
-                    canvasToSend = vcam720Canvas;
+                    output720Ctx.drawImage(canvasToSend, drawX, drawY, drawW, drawH);
+                    canvasToSend = output720Canvas;
                 }
 
-                // High-speed GPU JPEG encoding: 0.72 quality produces lightweight frames (<50KB)
-                // that encode in ~3ms and transmit with near-zero latency into DirectShow
                 canvasToSend.toBlob((blob) => {
-                    state.vcamSending = false;
-                    if (blob && state.vcamWs && state.vcamWs.readyState === WebSocket.OPEN && state.vcamWs.bufferedAmount === 0) {
-                        state.vcamWs.send(blob);
+                    state.outputSending = false;
+                    if (blob && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && state.outputWs.bufferedAmount === 0) {
+                        state.outputWs.send(blob);
                     }
-                }, 'image/jpeg', 0.72);
+                }, 'image/jpeg', 0.65);
             }
         }
     }
 
-    function scheduleNextMasterRender() {
-        if (!state.isCameraRunning) return;
-        if (state.isMainWindowHidden || document.hidden) {
-            state.animFrameId = setTimeout(renderMasterLoop, 16);
-        } else {
-            state.animFrameId = requestAnimationFrame(renderMasterLoop);
-        }
-    }
-
-    // When no effects are active and V-Cam is idle, skip canvas draw entirely next frame
-    if (!hasEffects && !state.lowerThirdsActive && !state.watermarkActive && state.vignette === 0 && !state.isVirtualCamRunning && !state.isRecording) {
-        // Only re-schedule render loop — canvas is idle, video element shows camera directly
-        scheduleNextMasterRender();
-        return;
-    }
-
     scheduleNextMasterRender();
+    } finally {
+        isRenderingMasterFrame = false;
+    }
 }
 
 // ==================== BACKGROUND OCCLUSION & MINIMIZE WATCHDOG ====================
 // When EdmaCam Pro is minimized/hidden in Windows, DWM may pause monitor V-Sync ticks.
 // This watchdog keeps both the master render loop and phone MJPEG stream ticking smoothly
-// so MP4 screen recordings, Virtual Camera, and the floating PiP window never stall.
+// so MP4 screen recordings and the floating PiP window never stall.
 setInterval(() => {
-    if (!state.isCameraRunning) return;
+    if (!state.isCameraRunning || isRenderingMasterFrame) return;
     const now = performance.now();
 
     // Prevent camera or screen stream freeze when minimized / occluded
@@ -2769,17 +3161,18 @@ setInterval(() => {
         DOM.screenShareVideo.play().catch(() => {});
     }
 
-    if (state.isIpCamera && activeStreamLoopFn && (now - (lastMjpegLoopTime || 0) >= 48)) {
+    if (state.isIpCamera && activeStreamLoopFn && (now - (lastMjpegLoopTime || 0) >= 64)) {
         cancelAnimationFrame(mjpegAnimId);
         clearTimeout(mjpegAnimId);
         activeStreamLoopFn();
     }
-    if (now - (state.lastMasterRenderTime || 0) >= 48) {
+    const masterStallMs = (state.isMainWindowHidden || document.hidden) ? 48 : 120;
+    if (now - (state.lastMasterRenderTime || 0) >= masterStallMs) {
         cancelAnimationFrame(state.animFrameId);
         clearTimeout(state.animFrameId);
         renderMasterLoop();
     }
-}, 32);
+}, 50);
 
 // Autonomous Visibility Transition Listener:
 // When minimized to system tray or restored, immediately swap between display V-Sync and 60 FPS timers
@@ -2801,85 +3194,88 @@ function refreshRenderTimersForVisibility() {
 
 document.addEventListener('visibilitychange', refreshRenderTimersForVisibility);
 
-// Dedicated offscreen buffer to broadcast pure clean camera feed to Filmora / DirectShow
-let cleanVcamCanvas = null;
-let cleanVcamCtx = null;
+// Dedicated offscreen buffer for clean camera feed (Solo Cámara / Pistas Aparte)
+let cleanCameraCanvas = null;
+let cleanCameraCtx = null;
+let pipCleanCanvas = null;
+let pipCleanCtx = null;
 
-function renderCleanCameraForVcam(w, h, liveFilter, includeStageOverlays = true) {
-    if (!cleanVcamCanvas) {
-        cleanVcamCanvas = document.createElement('canvas');
-        cleanVcamCtx = cleanVcamCanvas.getContext('2d', { alpha: false });
-    }
-    if (cleanVcamCanvas.width !== w || cleanVcamCanvas.height !== h) {
-        cleanVcamCanvas.width = w;
-        cleanVcamCanvas.height = h;
+function renderCameraSceneBuffer(targetCanvas, targetCtx, w, h, liveFilter, includeStageOverlays = true, transform = null) {
+    if (targetCanvas.width !== w || targetCanvas.height !== h) {
+        targetCanvas.width = w;
+        targetCanvas.height = h;
     }
 
-    cleanVcamCtx.save();
-    cleanVcamCtx.clearRect(0, 0, w, h);
+    const zoom = Number(transform?.zoom ?? state.zoom) || 1.0;
+    const flipH = Boolean(transform ? transform.flipH : state.flipH);
+    const flipV = Boolean(transform ? transform.flipV : state.flipV);
+    const rotation = Number(transform?.rotation ?? state.rotation) || 0;
+
+    targetCtx.save();
+    targetCtx.clearRect(0, 0, w, h);
 
     // Apply digital transformations (Center-anchored)
-    cleanVcamCtx.translate(w / 2, h / 2);
-    cleanVcamCtx.scale(state.zoom, state.zoom);
-    if (state.flipH) cleanVcamCtx.scale(-1, 1);
-    if (state.flipV) cleanVcamCtx.scale(1, -1);
-    if (state.rotation !== 0) cleanVcamCtx.rotate((state.rotation * Math.PI) / 180);
-    cleanVcamCtx.translate(-w / 2, -h / 2);
+    targetCtx.translate(w / 2, h / 2);
+    targetCtx.scale(zoom, zoom);
+    if (flipH) targetCtx.scale(-1, 1);
+    if (flipV) targetCtx.scale(1, -1);
+    if (rotation !== 0) targetCtx.rotate((rotation * Math.PI) / 180);
+    targetCtx.translate(-w / 2, -h / 2);
 
     // Background Layer
     const activeVideoSource = getActiveVideoSource();
     switch (state.bgMode) {
         case 'none':
-            cleanVcamCtx.save();
-            if (liveFilter !== 'none') cleanVcamCtx.filter = liveFilter;
-            if (activeVideoSource) drawVideoCover(cleanVcamCtx, activeVideoSource, 0, 0, w, h);
-            cleanVcamCtx.restore();
+            targetCtx.save();
+            if (liveFilter !== 'none') targetCtx.filter = liveFilter;
+            if (activeVideoSource) drawVideoCover(targetCtx, activeVideoSource, 0, 0, w, h);
+            targetCtx.restore();
             break;
 
         case 'blur': {
             updateFastBlurCanvas(liveFilter);
             const blurBleed = Math.max(24, Math.round((state.blurAmount || 12) * 2.5));
-            cleanVcamCtx.drawImage(fastBlurCanvas, -blurBleed, -blurBleed, w + blurBleed * 2, h + blurBleed * 2);
+            targetCtx.drawImage(fastBlurCanvas, -blurBleed, -blurBleed, w + blurBleed * 2, h + blurBleed * 2);
             break;
         }
 
         case 'animated':
-            drawProceduralBackground(cleanVcamCtx, w, h, state.animatedBgType);
+            drawProceduralBackground(targetCtx, w, h, state.animatedBgType);
             break;
 
         case 'presets':
-            drawPresetBackground(cleanVcamCtx, w, h, state.activeBgPreset);
+            drawPresetBackground(targetCtx, w, h, state.activeBgPreset);
             break;
 
         case 'gradient': {
-            const grad = cleanVcamCtx.createLinearGradient(0, 0, w, h);
+            const grad = targetCtx.createLinearGradient(0, 0, w, h);
             grad.addColorStop(0, state.gradientColors[0]);
             grad.addColorStop(1, state.gradientColors[1]);
-            cleanVcamCtx.fillStyle = grad;
-            cleanVcamCtx.fillRect(0, 0, w, h);
+            targetCtx.fillStyle = grad;
+            targetCtx.fillRect(0, 0, w, h);
             break;
         }
 
         case 'color':
-            cleanVcamCtx.fillStyle = state.solidBgColor;
-            cleanVcamCtx.fillRect(0, 0, w, h);
+            targetCtx.fillStyle = state.solidBgColor;
+            targetCtx.fillRect(0, 0, w, h);
             break;
 
         case 'custom':
             if (state.customBgImage) {
-                drawVideoCover(cleanVcamCtx, state.customBgImage, 0, 0, w, h);
+                drawVideoCover(targetCtx, state.customBgImage, 0, 0, w, h);
             } else {
-                cleanVcamCtx.fillStyle = '#0f172a';
-                cleanVcamCtx.fillRect(0, 0, w, h);
+                targetCtx.fillStyle = '#0f172a';
+                targetCtx.fillRect(0, 0, w, h);
             }
             break;
 
         case 'chroma': {
-            const bgGrad = cleanVcamCtx.createLinearGradient(0, 0, w, h);
+            const bgGrad = targetCtx.createLinearGradient(0, 0, w, h);
             bgGrad.addColorStop(0, '#1e293b');
             bgGrad.addColorStop(1, '#0f172a');
-            cleanVcamCtx.fillStyle = bgGrad;
-            cleanVcamCtx.fillRect(0, 0, w, h);
+            targetCtx.fillStyle = bgGrad;
+            targetCtx.fillRect(0, 0, w, h);
             break;
         }
     }
@@ -2887,59 +3283,85 @@ function renderCleanCameraForVcam(w, h, liveFilter, includeStageOverlays = true)
     // Foreground Person Cutout with Filters
     if (state.bgMode !== 'none') {
         if (state.bgMode === 'chroma') {
-            cleanVcamCtx.save();
-            if (liveFilter !== 'none') cleanVcamCtx.filter = liveFilter;
-            if (activeVideoSource) applyChromaKeyPassFast(activeVideoSource, cleanVcamCtx, w, h);
-            cleanVcamCtx.restore();
+            targetCtx.save();
+            if (liveFilter !== 'none') targetCtx.filter = liveFilter;
+            if (activeVideoSource) applyChromaKeyPassFast(activeVideoSource, targetCtx, w, h);
+            targetCtx.restore();
         } else if (state.segmentationMask) {
             updatePersonCutout(w, h, liveFilter, activeVideoSource);
             if (state.glowEnabled) {
-                cleanVcamCtx.save();
-                cleanVcamCtx.shadowColor = state.glowColor;
-                cleanVcamCtx.shadowBlur = state.glowWidth * 3.5;
-                cleanVcamCtx.drawImage(DOM.bgCanvas, 0, 0, w, h);
-                cleanVcamCtx.restore();
+                targetCtx.save();
+                targetCtx.shadowColor = state.glowColor;
+                targetCtx.shadowBlur = state.glowWidth * 3.5;
+                targetCtx.drawImage(DOM.bgCanvas, 0, 0, w, h);
+                targetCtx.restore();
             }
-            cleanVcamCtx.drawImage(DOM.bgCanvas, 0, 0, w, h);
+            targetCtx.drawImage(DOM.bgCanvas, 0, 0, w, h);
         } else {
-            cleanVcamCtx.save();
-            if (liveFilter !== 'none') cleanVcamCtx.filter = liveFilter;
-            if (activeVideoSource) drawVideoCover(cleanVcamCtx, activeVideoSource, 0, 0, w, h);
-            cleanVcamCtx.restore();
+            targetCtx.save();
+            if (liveFilter !== 'none') targetCtx.filter = liveFilter;
+            if (activeVideoSource) drawVideoCover(targetCtx, activeVideoSource, 0, 0, w, h);
+            targetCtx.restore();
         }
     }
 
     // Emoji face mask
     if (state.emojiMaskActive) {
-        renderFaceEmojiMask(cleanVcamCtx, w, h);
+        renderFaceEmojiMask(targetCtx, w, h, 0, 0, { flipH, flipV });
     }
 
     // Stage overlays (only when broadcasting or recording full camera, not for miniature)
     if (includeStageOverlays) {
         if (state.vignette > 0) {
-            const vGrad = cleanVcamCtx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.7);
+            const vGrad = targetCtx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.7);
             vGrad.addColorStop(0, 'transparent');
             vGrad.addColorStop(1, `rgba(0, 0, 0, ${(state.vignette / 100) * 0.85})`);
-            cleanVcamCtx.fillStyle = vGrad;
-            cleanVcamCtx.fillRect(0, 0, w, h);
+            targetCtx.fillStyle = vGrad;
+            targetCtx.fillRect(0, 0, w, h);
         }
 
         if (state.lowerThirdsActive) {
-            renderLowerThirdsCanvas(cleanVcamCtx, w, h);
+            renderLowerThirdsCanvas(targetCtx, w, h);
         }
 
         if (state.watermarkActive && state.watermarkImage) {
-            cleanVcamCtx.save();
-            cleanVcamCtx.globalAlpha = state.watermarkOpacity;
+            targetCtx.save();
+            targetCtx.globalAlpha = state.watermarkOpacity;
             const wmWidth = Math.min(180, w * 0.15);
             const wmHeight = (wmWidth * state.watermarkImage.naturalHeight) / state.watermarkImage.naturalWidth;
-            cleanVcamCtx.drawImage(state.watermarkImage, w - wmWidth - 30, 30, wmWidth, wmHeight);
-            cleanVcamCtx.restore();
+            targetCtx.drawImage(state.watermarkImage, w - wmWidth - 30, 30, wmWidth, wmHeight);
+            targetCtx.restore();
         }
     }
 
-    cleanVcamCtx.restore();
-    return cleanVcamCanvas;
+    targetCtx.restore();
+    return targetCanvas;
+}
+
+function renderCleanCameraFrame(w, h, liveFilter, includeStageOverlays = true) {
+    if (!cleanCameraCanvas) {
+        cleanCameraCanvas = document.createElement('canvas');
+        cleanCameraCtx = cleanCameraCanvas.getContext('2d', { alpha: false });
+    }
+    return renderCameraSceneBuffer(cleanCameraCanvas, cleanCameraCtx, w, h, liveFilter, includeStageOverlays, {
+        zoom: state.zoom,
+        flipH: state.flipH,
+        flipV: state.flipV,
+        rotation: state.rotation
+    });
+}
+
+function renderPipCameraBuffer(w, h, liveFilter) {
+    if (!pipCleanCanvas) {
+        pipCleanCanvas = document.createElement('canvas');
+        pipCleanCtx = pipCleanCanvas.getContext('2d', { alpha: false });
+    }
+    return renderCameraSceneBuffer(pipCleanCanvas, pipCleanCtx, w, h, liveFilter, false, {
+        zoom: state.pipZoom,
+        flipH: state.pipFlipH,
+        flipV: state.pipFlipV,
+        rotation: state.pipRotation
+    });
 }
 
 // ==================== CAMERA MINIATURE (PIP) ====================
@@ -2948,29 +3370,32 @@ let pipFeedCtx = null;
 let lastPipFrameSent = 0;
 let isEncodingPipFrame = false;
 
-function getCameraMiniatureRect(w, h) {
-    const pipScale = state.pipSize / 100;
+function getCameraMiniatureRect(w, h, opts = null) {
+    const pipScale = ((opts?.pipSize ?? state.pipSize) || 28) / 100;
     const pipWidth = Math.round(w * pipScale);
+    const shape = opts?.pipShape ?? state.pipShape;
+    const position = opts?.pipPosition ?? state.pipPosition;
+    const customPos = opts ? opts.pipCustomPos : state.pipCustomPos;
     let pipHeight = Math.round((pipWidth * 9) / 16);
     const margin = 35;
 
-    if (state.pipShape === 'square' || state.pipShape === 'circle') {
+    if (shape === 'square' || shape === 'circle') {
         pipHeight = pipWidth;
-    } else if (state.pipShape === 'vertical') {
+    } else if (shape === 'vertical') {
         pipHeight = Math.round((pipWidth * 16) / 9);
     }
 
     let posX = Math.round(w - pipWidth - margin);
     let posY = Math.round(h - pipHeight - margin);
 
-    if (state.pipPosition === 'custom' && state.pipCustomPos) {
+    if (position === 'custom' && customPos) {
         const pad = 16;
         const usableW = Math.max(0, w - pipWidth - pad * 2);
         const usableH = Math.max(0, h - pipHeight - pad * 2);
-        posX = Math.round(pad + Math.max(0, Math.min(1, state.pipCustomPos.normX)) * usableW);
-        posY = Math.round(pad + Math.max(0, Math.min(1, state.pipCustomPos.normY)) * usableH);
+        posX = Math.round(pad + Math.max(0, Math.min(1, customPos.normX)) * usableW);
+        posY = Math.round(pad + Math.max(0, Math.min(1, customPos.normY)) * usableH);
     } else {
-        switch (state.pipPosition) {
+        switch (position) {
             case 'top-left':
                 posX = margin; posY = margin;
                 break;
@@ -2992,12 +3417,12 @@ function getCameraMiniatureRect(w, h) {
     return { posX, posY, pipWidth, pipHeight };
 }
 
-function drawMiniatureVideo(targetCtx, sourceVideo, x, y, dw, dh, liveFilter) {
+function drawMiniatureVideo(targetCtx, sourceVideo, x, y, dw, dh, liveFilter, transformOpts = null) {
     if (!targetCtx || !sourceVideo) return;
     targetCtx.save();
 
     // Si sourceVideo ya es el buffer con efectos de fondo, recorte y transformaciones aplicadas
-    if (sourceVideo === cleanVcamCanvas) {
+    if (sourceVideo === cleanCameraCanvas || sourceVideo === pipCleanCanvas) {
         drawVideoCover(targetCtx, sourceVideo, x, y, dw, dh);
         targetCtx.restore();
         return;
@@ -3006,17 +3431,28 @@ function drawMiniatureVideo(targetCtx, sourceVideo, x, y, dw, dh, liveFilter) {
     if (liveFilter && liveFilter !== 'none') {
         targetCtx.filter = liveFilter;
     }
-    if (state.flipH || state.flipV) {
+
+    const zoom = Number(transformOpts ? transformOpts.zoom : state.pipZoom) || 1.0;
+    const flipH = Boolean(transformOpts ? transformOpts.flipH : state.pipFlipH);
+    const flipV = Boolean(transformOpts ? transformOpts.flipV : state.pipFlipV);
+    const rotation = Number(transformOpts ? transformOpts.rotation : state.pipRotation) || 0;
+    const allowEmoji = transformOpts ? Boolean(transformOpts.allowEmojiMask) : true;
+    const hasTransform = (zoom !== 1.0 || flipH || flipV || rotation !== 0);
+
+    if (hasTransform) {
         targetCtx.translate(x + dw / 2, y + dh / 2);
-        targetCtx.scale(state.flipH ? -1 : 1, state.flipV ? -1 : 1);
+        targetCtx.scale(zoom * (flipH ? -1 : 1), zoom * (flipV ? -1 : 1));
+        if (rotation !== 0) {
+            targetCtx.rotate((rotation * Math.PI) / 180);
+        }
         drawVideoCover(targetCtx, sourceVideo, -dw / 2, -dh / 2, dw, dh);
-        if (state.emojiMaskActive) {
-            renderFaceEmojiMask(targetCtx, dw, dh, -dw / 2, -dh / 2);
+        if (allowEmoji && state.emojiMaskActive) {
+            renderFaceEmojiMask(targetCtx, dw, dh, -dw / 2, -dh / 2, { flipH, flipV });
         }
     } else {
         drawVideoCover(targetCtx, sourceVideo, x, y, dw, dh);
-        if (state.emojiMaskActive) {
-            renderFaceEmojiMask(targetCtx, dw, dh, x, y);
+        if (allowEmoji && state.emojiMaskActive) {
+            renderFaceEmojiMask(targetCtx, dw, dh, x, y, { flipH: false, flipV: false });
         }
     }
     targetCtx.restore();
@@ -3036,15 +3472,33 @@ function syncFloatingPipState() {
         pipBorderMode: state.pipBorderMode,
         pipBorderWidth: state.pipBorderWidth,
         pipRainbowBorder: state.pipBorderMode === 'argb',
+        pipVoiceReactive: Boolean(state.pipVoiceReactive),
+        pipVoiceStyle: state.pipVoiceStyle || 'border',
         normX: state.pipCustomPos ? state.pipCustomPos.normX : null,
-        normY: state.pipCustomPos ? state.pipCustomPos.normY : null
+        normY: state.pipCustomPos ? state.pipCustomPos.normY : null,
+        extraPips: (state.isCameraRunning && (state.isScreenSharing || state.isRecording) && isMultiCamActive())
+            ? state.activeExtraCameras.map((ec, idx) => ({
+                id: `extra_${idx}`,
+                pipSize: ec.size || 22,
+                pipShape: ec.shape || 'rounded',
+                pipPosition: ec.position || 'bottom-left',
+                pipBorderColor: ec.borderColor || '#06b6d4',
+                pipBorderMode: ec.borderMode || 'solid',
+                pipBorderWidth: ec.borderWidth || 4,
+                pipRainbowBorder: ec.borderMode === 'argb',
+                pipVoiceReactive: Boolean(state.pipVoiceReactive),
+                pipVoiceStyle: state.pipVoiceStyle || 'border',
+                normX: ec.customPos ? ec.customPos.normX : null,
+                normY: ec.customPos ? ec.customPos.normY : null
+            }))
+            : []
     });
 }
 
 function sendFloatingPipFrame(activeVideoSource, liveFilter) {
     if (!state.isFloatingPipVisible || !window.electronAPI?.sendPipFrame || !activeVideoSource) return;
     const now = performance.now();
-    if (isEncodingPipFrame || (now - lastPipFrameSent < 32)) return;
+    if (isEncodingPipFrame || (now - lastPipFrameSent < 40)) return;
 
     const baseSize = Math.min(820, Math.max(360, Math.round(1280 * (state.pipSize / 100))));
     let pw = baseSize;
@@ -3071,6 +3525,13 @@ function sendFloatingPipFrame(activeVideoSource, liveFilter) {
 
     isEncodingPipFrame = true;
     lastPipFrameSent = now;
+    if (state.pipVoiceReactive && window.electronAPI?.sendPipVoiceData) {
+        window.electronAPI.sendPipVoiceData({
+            phaseDeg: Math.round(((pipVoicePhase * 180) / Math.PI) % 360),
+            level: Number(getPipVoiceLevel().toFixed(3)),
+            bins: getPipVoiceSpectrumInts()
+        });
+    }
     pipFeedCanvas.toBlob(async (blob) => {
         try {
             if (blob && state.isFloatingPipVisible && window.electronAPI?.sendPipFrame) {
@@ -3081,7 +3542,128 @@ function sendFloatingPipFrame(activeVideoSource, liveFilter) {
         } finally {
             isEncodingPipFrame = false;
         }
-    }, 'image/webp', 0.78);
+    }, 'image/webp', 0.70);
+}
+
+const extraPipFeedState = new Map();
+function sendExtraFloatingPipFrames(liveFilter) {
+    if (!state.isFloatingPipVisible || !window.electronAPI?.sendExtraPipFrame) return;
+    if (!isMultiCamActive()) return;
+
+    const now = performance.now();
+    state.activeExtraCameras.forEach((ec, idx) => {
+        const id = `extra_${idx}`;
+        const src = getExtraCameraVideoSource(ec.deviceId);
+        if (!src) return;
+
+        let feed = extraPipFeedState.get(id);
+        if (!feed) {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d', { alpha: false });
+            feed = { canvas, ctx, lastSent: 0, encoding: false };
+            extraPipFeedState.set(id, feed);
+        }
+        if (feed.encoding || (now - feed.lastSent < 45)) return;
+
+        const sizePct = ec.size || 22;
+        const shape = ec.shape || 'rounded';
+        const baseSize = Math.min(720, Math.max(320, Math.round(1280 * (sizePct / 100))));
+        let pw = baseSize;
+        let ph = Math.round((baseSize * 9) / 16);
+        if (shape === 'square' || shape === 'circle') {
+            pw = baseSize;
+            ph = baseSize;
+        } else if (shape === 'vertical') {
+            pw = Math.round((baseSize * 9) / 16);
+            ph = baseSize;
+        }
+
+        if (feed.canvas.width !== pw || feed.canvas.height !== ph) {
+            feed.canvas.width = pw;
+            feed.canvas.height = ph;
+        }
+
+        feed.ctx.clearRect(0, 0, pw, ph);
+        drawMiniatureVideo(feed.ctx, src, 0, 0, pw, ph, liveFilter, {
+            zoom: 1.0,
+            flipH: false,
+            flipV: false,
+            rotation: 0,
+            allowEmojiMask: false
+        });
+
+        feed.encoding = true;
+        feed.lastSent = now;
+        feed.canvas.toBlob(async (blob) => {
+            try {
+                if (blob && state.isFloatingPipVisible && window.electronAPI?.sendExtraPipFrame) {
+                    const buf = await blob.arrayBuffer();
+                    window.electronAPI.sendExtraPipFrame({ id, buffer: new Uint8Array(buf) });
+                }
+            } catch (_) {
+            } finally {
+                feed.encoding = false;
+            }
+        }, 'image/webp', 0.68);
+    });
+}
+
+let pipVoicePhase = 0;
+let lastPipVoiceTime = 0;
+const PIP_VOICE_BINS = 32;
+const pipVoiceSpectrum = new Array(PIP_VOICE_BINS).fill(0);
+let pipFreqBuffer = null;
+
+function getPipVoiceLevel() {
+    if (!state.pipVoiceReactive || state.isMicMuted || !state.micStream) return 0;
+    return Math.max(0, Math.min(1, Number(state.lipSyncLevel) || 0));
+}
+
+function getPipVoiceSpectrumInts() {
+    if ((state.pipVoiceStyle || 'border') === 'border') return null;
+    const out = new Array(PIP_VOICE_BINS);
+    for (let i = 0; i < PIP_VOICE_BINS; i++) {
+        out[i] = Math.round(pipVoiceSpectrum[i] * 100);
+    }
+    return out;
+}
+
+function updatePipVoicePhase(nowMs) {
+    if (!lastPipVoiceTime) lastPipVoiceTime = nowMs;
+    const dtSec = Math.min(0.1, Math.max(0, (nowMs - lastPipVoiceTime) / 1000));
+    lastPipVoiceTime = nowMs;
+    const level = getPipVoiceLevel();
+    // Giro suave en silencio (0.18 rad/s) que acelera dinámicamente al hablar
+    const angularSpeed = 0.18 + level * 10.5;
+    pipVoicePhase = (pipVoicePhase + dtSec * angularSpeed) % (Math.PI * 2);
+
+    // Calcular espectro de frecuencias de voz en 32 bandas cuando hay un visualizador activo
+    if (state.pipVoiceReactive && (state.pipVoiceStyle || 'border') !== 'border') {
+        if (state.audioAnalyser && !state.isMicMuted && state.micStream) {
+            const binCount = state.audioAnalyser.frequencyBinCount;
+            if (!pipFreqBuffer || pipFreqBuffer.length !== binCount) {
+                pipFreqBuffer = new Uint8Array(binCount);
+            }
+            state.audioAnalyser.getByteFrequencyData(pipFreqBuffer);
+            const usefulSpan = Math.max(PIP_VOICE_BINS, Math.min(binCount - 1, 56));
+            for (let i = 0; i < PIP_VOICE_BINS; i++) {
+                const startIdx = 1 + Math.floor((i * usefulSpan) / PIP_VOICE_BINS);
+                const endIdx = Math.max(startIdx + 1, 1 + Math.floor(((i + 1) * usefulSpan) / PIP_VOICE_BINS));
+                let peak = 0;
+                for (let b = startIdx; b < endIdx && b < binCount; b++) {
+                    if (pipFreqBuffer[b] > peak) peak = pipFreqBuffer[b];
+                }
+                const rawNorm = peak > 14 ? Math.min(1, Math.pow((peak - 14) / 185, 0.82)) : 0;
+                const combined = Math.max(rawNorm, level * (0.45 + 0.35 * Math.sin(i * 0.7 + pipVoicePhase)));
+                const smooth = combined > pipVoiceSpectrum[i] ? 0.58 : 0.24;
+                pipVoiceSpectrum[i] = pipVoiceSpectrum[i] * (1 - smooth) + combined * smooth;
+            }
+        } else {
+            for (let i = 0; i < PIP_VOICE_BINS; i++) {
+                pipVoiceSpectrum[i] *= 0.8;
+            }
+        }
+    }
 }
 
 function applyCanvasConicBorder(ctx, cx, cy, phase, stops, fallbackColor) {
@@ -3096,9 +3678,17 @@ function applyCanvasConicBorder(ctx, cx, cy, phase, stops, fallbackColor) {
     }
 }
 
-function renderCameraMiniature(ctx, sourceVideo, w, h, liveFilter) {
+function renderMiniatureBox(ctx, sourceVideo, w, h, liveFilter, opts = null) {
     if (!sourceVideo) return;
-    const { posX, posY, pipWidth, pipHeight } = getCameraMiniatureRect(w, h);
+    const shape = opts?.pipShape ?? state.pipShape;
+    const mode = opts?.pipBorderMode ?? (state.pipBorderMode || 'solid');
+    const bw = Math.max(2, Math.min(10, Number(opts?.pipBorderWidth ?? state.pipBorderWidth) || 4));
+    const color = opts?.pipBorderColor ?? (state.pipBorderColor || '#6366f1');
+    const voiceReactive = Boolean(opts?.pipVoiceReactive ?? state.pipVoiceReactive);
+    const voiceStyle = opts?.pipVoiceStyle ?? (state.pipVoiceStyle || 'border');
+    const transformOpts = opts?.transformOpts || null;
+
+    const { posX, posY, pipWidth, pipHeight } = getCameraMiniatureRect(w, h, opts);
     const rx = Math.round(posX);
     const ry = Math.round(posY);
     const rw = Math.round(pipWidth);
@@ -3106,37 +3696,36 @@ function renderCameraMiniature(ctx, sourceVideo, w, h, liveFilter) {
 
     ctx.save();
 
-    const mode = state.pipBorderMode || 'solid';
-    const bw = Math.max(2, Math.min(10, Number(state.pipBorderWidth) || 4));
-    const color = state.pipBorderColor || '#6366f1';
     const cx = rx + rw / 2;
     const cy = ry + rh / 2;
 
     // 1. Recortar y dibujar el video primero para que llene completamente hasta los bordes
     ctx.save();
     ctx.beginPath();
-    if (state.pipShape === 'circle') {
+    if (shape === 'circle') {
         const radius = rw / 2;
         ctx.arc(rx + radius, ry + radius, radius, 0, Math.PI * 2);
         ctx.clip();
-        drawMiniatureVideo(ctx, sourceVideo, rx, ry, rw, rw, liveFilter);
+        drawMiniatureVideo(ctx, sourceVideo, rx, ry, rw, rw, liveFilter, transformOpts);
     } else {
-        const radius = state.pipShape === 'rounded' ? 24 : 12;
+        const radius = shape === 'rounded' ? 24 : 12;
         ctx.roundRect(rx, ry, rw, rh, radius);
         ctx.clip();
-        drawMiniatureVideo(ctx, sourceVideo, rx, ry, rw, rh, liveFilter);
+        drawMiniatureVideo(ctx, sourceVideo, rx, ry, rw, rh, liveFilter, transformOpts);
     }
     ctx.restore();
 
     // 2. Trazar el borde por encima del video recortado para máxima nitidez y sin líneas negras
     if (mode !== 'none') {
         ctx.save();
+        const voiceLevel = voiceReactive ? getPipVoiceLevel() : 0;
+
         if (mode === 'argb') {
-            const phase = (performance.now() * 0.0022) % (Math.PI * 2);
+            const phase = voiceReactive ? pipVoicePhase : ((performance.now() * 0.0022) % (Math.PI * 2));
             const hueDeg = Math.round((phase * 180) / Math.PI) % 360;
             ctx.shadowColor = `hsl(${hueDeg}, 100%, 60%)`;
-            ctx.shadowBlur = 18 + bw;
-            ctx.lineWidth = bw * 1.5;
+            ctx.shadowBlur = Math.min(10, voiceReactive ? (6 + bw + voiceLevel * 6) : (8 + bw));
+            ctx.lineWidth = voiceReactive ? (bw * (1.25 + voiceLevel * 0.85)) : (bw * 1.5);
             applyCanvasConicBorder(ctx, cx, cy, phase, [
                 [0.00, '#ff0055'],
                 [0.17, '#ff7a00'],
@@ -3147,11 +3736,11 @@ function renderCameraMiniature(ctx, sourceVideo, w, h, liveFilter) {
                 [1.00, '#ff0055']
             ], `hsl(${hueDeg}, 100%, 60%)`);
         } else if (mode === 'cyber') {
-            const phase = (performance.now() * 0.0028) % (Math.PI * 2);
+            const phase = voiceReactive ? pipVoicePhase : ((performance.now() * 0.0028) % (Math.PI * 2));
             const mix = 0.5 + 0.5 * Math.sin(phase);
             ctx.shadowColor = mix > 0.5 ? '#00f5ff' : '#ff00aa';
-            ctx.shadowBlur = 18 + bw;
-            ctx.lineWidth = bw * 1.5;
+            ctx.shadowBlur = Math.min(10, voiceReactive ? (6 + bw + voiceLevel * 6) : (8 + bw));
+            ctx.lineWidth = voiceReactive ? (bw * (1.25 + voiceLevel * 0.85)) : (bw * 1.5);
             applyCanvasConicBorder(ctx, cx, cy, phase, [
                 [0.00, '#00f5ff'],
                 [0.33, '#6366f1'],
@@ -3159,31 +3748,55 @@ function renderCameraMiniature(ctx, sourceVideo, w, h, liveFilter) {
                 [1.00, '#00f5ff']
             ], '#00f5ff');
         } else if (mode === 'pulse') {
-            const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.005);
+            const pulse = voiceReactive ? voiceLevel : (0.5 + 0.5 * Math.sin(performance.now() * 0.005));
             ctx.shadowColor = color;
-            ctx.shadowBlur = 10 + pulse * 22;
+            ctx.shadowBlur = Math.min(10, 5 + pulse * 6);
             ctx.strokeStyle = color;
-            ctx.lineWidth = bw + pulse * 3;
+            ctx.lineWidth = bw + pulse * (voiceReactive ? 4 : 3);
         } else {
             ctx.shadowColor = color;
-            ctx.shadowBlur = 16 + bw;
+            ctx.shadowBlur = Math.min(10, voiceReactive ? (5 + bw + voiceLevel * 5) : (6 + bw));
             ctx.strokeStyle = color;
-            ctx.lineWidth = bw;
+            ctx.lineWidth = voiceReactive ? (bw + voiceLevel * 3) : bw;
         }
 
         ctx.beginPath();
-        if (state.pipShape === 'circle') {
+        if (shape === 'circle') {
             const radius = rw / 2;
             ctx.arc(rx + radius, ry + radius, radius, 0, Math.PI * 2);
         } else {
-            const radius = state.pipShape === 'rounded' ? 24 : 12;
+            const radius = shape === 'rounded' ? 24 : 12;
             ctx.roundRect(rx, ry, rw, rh, radius);
         }
         ctx.stroke();
         ctx.restore();
     }
 
+    // 3. Visualizador radial de voz independiente de la forma de la miniatura
+    if (voiceReactive && voiceStyle !== 'border' && window.EdmaPipVisualizer) {
+        const boxH = shape === 'circle' ? rw : rh;
+        window.EdmaPipVisualizer.render(ctx, {
+            style: voiceStyle,
+            rx,
+            ry,
+            rw,
+            rh: boxH,
+            shape,
+            borderMode: mode,
+            borderColor: color,
+            borderWidth: bw,
+            phaseRad: pipVoicePhase,
+            level: getPipVoiceLevel(),
+            bins: pipVoiceSpectrum,
+            maxReach: Math.round(Math.max(18, Math.min(46, Math.min(rw, boxH) * 0.16)))
+        });
+    }
+
     ctx.restore();
+}
+
+function renderCameraMiniature(ctx, sourceVideo, w, h, liveFilter) {
+    renderMiniatureBox(ctx, sourceVideo, w, h, liveFilter, null);
 }
 
 // ==================== EMOJI & IMAGE FACE MASK RENDERING ====================
@@ -3201,7 +3814,7 @@ function getMaskImage(src) {
     return entry.loaded ? entry.img : null;
 }
 
-function renderFaceEmojiMask(ctx, w, h, originX = 0, originY = 0) {
+function renderFaceEmojiMask(ctx, w, h, originX = 0, originY = 0, transformOpts = null) {
     let targetNormX = 0.5;
     let targetNormY = 0.38;
     let targetNormSize = 0.38 * state.emojiScale;
@@ -3255,9 +3868,11 @@ function renderFaceEmojiMask(ctx, w, h, originX = 0, originY = 0) {
     ctx.translate(drawX, drawY);
 
     // Compensate head tilt angle for flipped canvas contexts
+    const isFlippedH = transformOpts ? Boolean(transformOpts.flipH) : Boolean(state.flipH);
+    const isFlippedV = transformOpts ? Boolean(transformOpts.flipV) : Boolean(state.flipV);
     let finalAngle = state.faceCurrent.angle || 0;
-    if (state.flipH) finalAngle = -finalAngle;
-    if (state.flipV) finalAngle = -finalAngle;
+    if (isFlippedH) finalAngle = -finalAngle;
+    if (isFlippedV) finalAngle = -finalAngle;
     if (lipAmt > 0.05) {
         finalAngle += Math.sin(performance.now() * 0.025) * lipAmt * 0.05;
     }
@@ -3419,7 +4034,7 @@ function cycleAspectRatio() {
     setAspectRatio(nextRatio);
 }
 
-function setAspectRatio(ratio) {
+function setAspectRatio(ratio, silent = false) {
     state.currentRatio = ratio;
     DOM.canvasContainer.className = `canvas-container ratio-${ratio.replace(':', '-')}`;
     let label = '16:9 HORIZONTAL (YouTube)';
@@ -3430,7 +4045,73 @@ function setAspectRatio(ratio) {
 
     if (DOM.aspectRatioDisplay) DOM.aspectRatioDisplay.textContent = label;
     if (DOM.ratioBtnLabel) DOM.ratioBtnLabel.textContent = ratio;
-    showToast(`Formato de video: ${ratio}`);
+    if (!silent) {
+        showToast(`Formato de video: ${ratio}`);
+        scheduleSaveStudioPrefs();
+    }
+}
+
+function sanitizeScreenCrop(raw) {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const x = Math.max(0, Math.min(0.95, Number(r.x) || 0));
+    const y = Math.max(0, Math.min(0.95, Number(r.y) || 0));
+    const w = Math.max(0.05, Math.min(1 - x, Number(r.w) > 0 ? Number(r.w) : 1));
+    const h = Math.max(0.05, Math.min(1 - y, Number(r.h) > 0 ? Number(r.h) : 1));
+    return {
+        enabled: Boolean(r.enabled),
+        x: Number(x.toFixed(4)),
+        y: Number(y.toFixed(4)),
+        w: Number(w.toFixed(4)),
+        h: Number(h.toFixed(4))
+    };
+}
+
+function drawScreenShareCropped(targetCtx, videoEl, dx, dy, dw, dh) {
+    if (!targetCtx || !videoEl) return;
+    const vw = videoEl.videoWidth || 0;
+    const vh = videoEl.videoHeight || 0;
+    if (!vw || !vh) {
+        drawVideoCover(targetCtx, videoEl, dx, dy, dw, dh);
+        return;
+    }
+
+    const crop = state.screenCrop;
+    const isCropped = Boolean(
+        crop && crop.enabled && (crop.x > 0.001 || crop.y > 0.001 || crop.w < 0.999 || crop.h < 0.999)
+    );
+    if (!isCropped) {
+        drawVideoCover(targetCtx, videoEl, dx, dy, dw, dh);
+        return;
+    }
+
+    const sx = Math.max(0, Math.min(vw - 32, Math.round(crop.x * vw)));
+    const sy = Math.max(0, Math.min(vh - 32, Math.round(crop.y * vh)));
+    const sw = Math.max(32, Math.min(vw - sx, Math.round(crop.w * vw)));
+    const sh = Math.max(32, Math.min(vh - sy, Math.round(crop.h * vh)));
+
+    const srcRatio = sw / sh;
+    const dstRatio = dw / dh;
+    let fitW = dw;
+    let fitH = dh;
+    let fitX = dx;
+    let fitY = dy;
+    if (Math.abs(srcRatio - dstRatio) > 0.005) {
+        if (srcRatio > dstRatio) {
+            fitW = dw;
+            fitH = dw / srcRatio;
+            fitY = dy + (dh - fitH) / 2;
+        } else {
+            fitH = dh;
+            fitW = dh * srcRatio;
+            fitX = dx + (dw - fitW) / 2;
+        }
+    }
+
+    targetCtx.save();
+    targetCtx.fillStyle = '#07090e';
+    targetCtx.fillRect(dx, dy, dw, dh);
+    targetCtx.drawImage(videoEl, sx, sy, sw, sh, fitX, fitY, fitW, fitH);
+    targetCtx.restore();
 }
 
 function updateRecordingCanvasFrame(isCameraOnly) {
@@ -3441,12 +4122,14 @@ function updateRecordingCanvasFrame(isCameraOnly) {
     const isSeparateScreen = Boolean(
         state.pipRecMode === 'separate' && state.isScreenSharing && DOM.screenShareVideo && DOM.screenShareVideo.readyState >= 2
     );
+    if (isSeparateScreen) {
+        drawScreenShareCropped(recordingCtx, DOM.screenShareVideo, 0, 0, recordingCanvas.width, recordingCanvas.height);
+        return;
+    }
     const liveFilter = getLiveFilterString();
     let srcCanvas;
-    if (isSeparateScreen) {
-        srcCanvas = DOM.screenShareVideo;
-    } else if (isCamOnly) {
-        srcCanvas = renderCleanCameraForVcam(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, liveFilter);
+    if (isCamOnly) {
+        srcCanvas = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, liveFilter);
     } else {
         srcCanvas = DOM.outputCanvas;
     }
@@ -3463,9 +4146,121 @@ async function toggleMasterRecording() {
     }
 }
 
+function pathToFileUrl(filePath) {
+    if (!filePath) return '';
+    const normalized = String(filePath).replace(/\\/g, '/');
+    return encodeURI(normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`);
+}
+
+async function createDiskBackedRecorder({ stream, mimeType, videoBitsPerSecond, filename }) {
+    const canStreamToDisk = Boolean(
+        window.electronAPI?.startRecordingStream &&
+        window.electronAPI?.writeRecordingChunk &&
+        window.electronAPI?.finishRecordingStream
+    );
+
+    let diskStream = null;
+    if (canStreamToDisk) {
+        const started = await window.electronAPI.startRecordingStream({
+            filename,
+            customFolder: state.customStorageFolder
+        });
+        if (started?.success && started.streamId) {
+            diskStream = started;
+        }
+    }
+
+    const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond });
+    const fallbackChunks = [];
+    let writeChain = Promise.resolve();
+    let streamWriteFailed = false;
+
+    recorder.ondataavailable = (e) => {
+        if (!e.data || e.data.size === 0) return;
+        if (diskStream && !streamWriteFailed) {
+            const chunkBlob = e.data;
+            writeChain = writeChain.then(async () => {
+                const ab = await chunkBlob.arrayBuffer();
+                const res = await window.electronAPI.writeRecordingChunk({
+                    streamId: diskStream.streamId,
+                    chunk: new Uint8Array(ab)
+                });
+                if (!res?.success) {
+                    throw new Error(res?.error || 'Chunk write error');
+                }
+            }).catch((err) => {
+                streamWriteFailed = true;
+                console.error('Error escribiendo chunk al disco:', err);
+            });
+        } else {
+            fallbackChunks.push(e.data);
+        }
+    };
+
+    recorder.onstop = async () => {
+        try {
+            stream.getVideoTracks().forEach((track) => {
+                try { track.stop(); } catch (_) {}
+            });
+        } catch (_) {}
+
+        if (diskStream) {
+            await writeChain;
+            let chosenTargetPath = null;
+            if (state.alwaysPromptSave && window.electronAPI?.showSaveDialog) {
+                chosenTargetPath = await window.electronAPI.showSaveDialog({
+                    defaultFilename: filename,
+                    type: 'video'
+                });
+                if (!chosenTargetPath) {
+                    showToast(`Guardado cancelado; respaldo conservado en ${diskStream.filePath}`);
+                }
+            }
+
+            const finishRes = await window.electronAPI.finishRecordingStream({
+                streamId: diskStream.streamId,
+                targetPath: chosenTargetPath || undefined
+            });
+
+            if (finishRes?.success && finishRes.filePath) {
+                const fileUrl = pathToFileUrl(finishRes.filePath);
+                addMediaItem(fileUrl, 'video', null, finishRes.filePath, {
+                    durationSec: finishRes.durationSec || 0,
+                    needsRepair: false
+                });
+                syncGalleryFromDisk({ silent: true }).catch(() => {});
+                showToast(`✅ Guardado en: ${finishRes.filePath}`);
+                return;
+            }
+            if (finishRes?.error) {
+                showToast('Error al finalizar archivo de video: ' + finishRes.error, 'fa-triangle-exclamation');
+            }
+            return;
+        }
+
+        const blob = new Blob(fallbackChunks, { type: mimeType || 'video/mp4' });
+        fallbackChunks.length = 0;
+        const url = URL.createObjectURL(blob);
+        const item = addMediaItem(url, 'video', blob, null, { size: blob.size });
+        const savedPath = await saveMediaBlob(blob, 'video', filename);
+        if (savedPath && item) {
+            item.savedPath = savedPath;
+            item.name = savedPath.split(/[\\/]/).pop();
+            item.url = pathToFileUrl(savedPath);
+            item.blob = null;
+            try { URL.revokeObjectURL(url); } catch (_) {}
+            renderGallery();
+            syncGalleryFromDisk({ silent: true }).catch(() => {});
+        }
+    };
+
+    return { recorder, diskStream };
+}
+
 async function startRecording() {
     if (!state.isCameraRunning) await startCamera();
 
+    const activeDiskStreams = [];
     try {
         const isCameraOnly = Boolean(
             state.pipRecMode === 'camera' && (state.isScreenSharing || state.cameraPipActive)
@@ -3492,7 +4287,7 @@ async function startRecording() {
         recordingCanvas.width = recW;
         recordingCanvas.height = recH;
         recordingCtx.imageSmoothingEnabled = true;
-        recordingCtx.imageSmoothingQuality = 'high';
+        recordingCtx.imageSmoothingQuality = 'medium';
 
         if (isSeparateTracks) {
             if (!cameraTrackCanvas) {
@@ -3502,20 +4297,25 @@ async function startRecording() {
             cameraTrackCanvas.width = recW;
             cameraTrackCanvas.height = recH;
             cameraTrackCtx.imageSmoothingEnabled = true;
-            cameraTrackCtx.imageSmoothingQuality = 'high';
+            cameraTrackCtx.imageSmoothingQuality = 'medium';
         }
 
         // 2. Activar bandera de grabación antes de capturar stream para que renderMasterLoop actualice el buffer
         state.isRecording = true;
         updateRecordingCanvasFrame(isCameraOnly);
         if (isSeparateTracks) {
-            const camBuf = renderCleanCameraForVcam(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString());
+            const camBuf = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString());
             drawSourceCenterCrop(camBuf, cameraTrackCanvas, cameraTrackCtx);
         }
 
+        // Evitar saturar el codificador en grabaciones largas 4K, doble pista o sensores 30 FPS
+        const captureFps = (isSeparateTracks || recW >= 3840)
+            ? 30
+            : ((state.isScreenSharing || (state.cameraFps || 0) >= 45) ? 60 : 30);
+
         // Pre-calentar cuadros de video en el flujo para sincronización A/V exacta desde t=0
-        const streamToRecord = recordingCanvas.captureStream(60);
-        const cameraStreamToRecord = isSeparateTracks ? cameraTrackCanvas.captureStream(60) : null;
+        const streamToRecord = recordingCanvas.captureStream(captureFps);
+        const cameraStreamToRecord = isSeparateTracks ? cameraTrackCanvas.captureStream(captureFps) : null;
 
         if (state.recAudioDestination) {
             const audioTracks = state.recAudioDestination.stream.getAudioTracks();
@@ -3551,49 +4351,31 @@ async function startRecording() {
         const recStamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 
         const videoBitrate = getRecordingBitrate(recW, recH);
-        state.mediaRecorder = new MediaRecorder(streamToRecord, {
-            mimeType: selectedMime,
-            videoBitsPerSecond: videoBitrate
-        });
+        const mainFilename = isSeparateTracks
+            ? `EdmaCamPro_${recStamp}_Pantalla.mp4`
+            : `EdmaCamPro_${recStamp}.mp4`;
 
         state.recordedChunks = [];
-        state.mediaRecorder.ondataavailable = (e) => {
-            if (e.data && e.data.size > 0) state.recordedChunks.push(e.data);
-        };
-
-        state.mediaRecorder.onstop = async () => {
-            const blob = new Blob(state.recordedChunks, { type: selectedMime || 'video/mp4' });
-            const url = URL.createObjectURL(blob);
-            const item = addMediaItem(url, 'video', blob);
-
-            const customName = isSeparateTracks ? `EdmaCamPro_${recStamp}_Pantalla.mp4` : undefined;
-            const savedPath = await saveMediaBlob(blob, 'video', customName);
-            if (savedPath && item) {
-                item.savedPath = savedPath;
-                renderGallery();
-            }
-        };
+        const mainSession = await createDiskBackedRecorder({
+            stream: streamToRecord,
+            mimeType: selectedMime,
+            videoBitsPerSecond: videoBitrate,
+            filename: mainFilename
+        });
+        state.mediaRecorder = mainSession.recorder;
+        if (mainSession.diskStream?.streamId) activeDiskStreams.push(mainSession.diskStream.streamId);
 
         state.cameraMediaRecorder = null;
         state.cameraRecordedChunks = [];
         if (isSeparateTracks && cameraStreamToRecord) {
-            state.cameraMediaRecorder = new MediaRecorder(cameraStreamToRecord, {
+            const camSession = await createDiskBackedRecorder({
+                stream: cameraStreamToRecord,
                 mimeType: selectedMime,
-                videoBitsPerSecond: videoBitrate
+                videoBitsPerSecond: videoBitrate,
+                filename: `EdmaCamPro_${recStamp}_Camara.mp4`
             });
-            state.cameraMediaRecorder.ondataavailable = (e) => {
-                if (e.data && e.data.size > 0) state.cameraRecordedChunks.push(e.data);
-            };
-            state.cameraMediaRecorder.onstop = async () => {
-                const blob = new Blob(state.cameraRecordedChunks, { type: selectedMime || 'video/mp4' });
-                const url = URL.createObjectURL(blob);
-                const item = addMediaItem(url, 'video', blob);
-                const savedPath = await saveMediaBlob(blob, 'video', `EdmaCamPro_${recStamp}_Camara.mp4`);
-                if (savedPath && item) {
-                    item.savedPath = savedPath;
-                    renderGallery();
-                }
-            };
+            state.cameraMediaRecorder = camSession.recorder;
+            if (camSession.diskStream?.streamId) activeDiskStreams.push(camSession.diskStream.streamId);
         }
 
         // Esperar 2 cuadros de animación para que los timestamps de video y audio arranquen alineados
@@ -3607,15 +4389,16 @@ async function startRecording() {
             });
         });
 
-        state.mediaRecorder.start(1000);
+        state.mediaRecorder.start(1500);
         if (state.cameraMediaRecorder) {
-            state.cameraMediaRecorder.start(1000);
+            state.cameraMediaRecorder.start(1500);
         }
         state.isRecordingPaused = false;
         state.recordingAccumulatedTime = 0;
         state.recordingSegmentStartTime = Date.now();
         state.recordingStartTime = state.recordingSegmentStartTime;
         syncFloatingPipState();
+        syncFloatingSceneMenuState();
         updatePauseUI(false);
 
         DOM.recordingPill.style.display = 'inline-flex';
@@ -3632,12 +4415,12 @@ async function startRecording() {
         setTimeout(() => playStudioAudio('recordStart'), 60);
         showToast(
             isSeparateTracks
-                ? '🔴 Grabando 2 pistas MP4 aparte (Pantalla + Cámara)'
+                ? '🔴 Grabando 2 pistas MP4 aparte directo a disco'
                 : (isCameraOnly
-                    ? '🔴 Grabando MP4: Solo Cámara a pantalla completa'
+                    ? '🔴 Grabando MP4: Solo Cámara directo a disco'
                     : (state.cameraPipActive
-                        ? '🔴 Grabando MP4: Escritorio + Miniatura flotante'
-                        : '🔴 Grabando en MP4 (60 FPS)')),
+                        ? '🔴 Grabando MP4: Escritorio + Miniatura directo a disco'
+                        : `🔴 Grabando en MP4 (${captureFps} FPS) directo a disco`)),
             'fa-record-vinyl'
         );
 
@@ -3647,6 +4430,9 @@ async function startRecording() {
         }, 500);
     } catch (err) {
         state.isRecording = false;
+        for (const streamId of activeDiskStreams) {
+            try { await window.electronAPI?.abortRecordingStream?.({ streamId }); } catch (_) {}
+        }
         console.error('Record error:', err);
         showToast('Error al grabar: ' + err.message, 'fa-triangle-exclamation');
     }
@@ -3717,6 +4503,7 @@ function pauseRecording() {
     state.isRecordingPaused = true;
     updateRecordingTimerDisplay();
     syncFloatingPipState();
+    syncFloatingSceneMenuState();
     updatePauseUI(true);
     showToast('⏸️ Grabación pausada', 'fa-pause');
 }
@@ -3737,6 +4524,7 @@ function resumeRecording() {
     state.isRecordingPaused = false;
     updateRecordingTimerDisplay();
     syncFloatingPipState();
+    syncFloatingSceneMenuState();
     updatePauseUI(false);
     showToast('▶️ Grabación reanudada', 'fa-play');
 }
@@ -3765,7 +4553,11 @@ function stopRecording() {
         state.recordingSegmentStartTime = null;
 
         syncFloatingPipState();
+        syncFloatingSceneMenuState();
         updatePauseUI(false);
+        if (state.isScreenSharing && !state.sceneShowScreen) {
+            toggleScreenShare().catch(() => {});
+        }
         DOM.recordingPill.style.display = 'none';
         const hudRecTag = document.getElementById('hudRecTag');
         if (hudRecTag) hudRecTag.style.display = 'none';
@@ -3795,7 +4587,7 @@ function takeSnapshot() {
     if (isCameraOnly) {
         const w = DOM.outputCanvas.width || 1280;
         const h = DOM.outputCanvas.height || 720;
-        targetCanvas = renderCleanCameraForVcam(w, h, getLiveFilterString());
+        targetCanvas = renderCleanCameraFrame(w, h, getLiveFilterString());
     } else {
         // Ensure outputCanvas has the current frame even when in direct passthrough mode
         const hasEffects = checkHasActiveEffects();
@@ -3823,13 +4615,18 @@ function takeSnapshot() {
     targetCanvas.toBlob(async (blob) => {
         if (!blob) return;
         const url = URL.createObjectURL(blob);
-        const item = addMediaItem(url, 'image', blob);
+        const item = addMediaItem(url, 'image', blob, null, { size: blob.size });
 
         // Save photo to chosen folder
         const savedPath = await saveMediaBlob(blob, 'image');
         if (savedPath && item) {
             item.savedPath = savedPath;
+            item.name = savedPath.split(/[\\/]/).pop();
+            item.url = pathToFileUrl(savedPath);
+            item.blob = null;
+            try { URL.revokeObjectURL(url); } catch (_) {}
             renderGallery();
+            syncGalleryFromDisk({ silent: true }).catch(() => {});
         }
     }, 'image/png');
 }
@@ -3842,6 +4639,7 @@ async function initStorageSystem() {
                 const defaultPath = await window.electronAPI.getDefaultStoragePath();
                 if (defaultPath) {
                     state.customStorageFolder = defaultPath;
+                    localStorage.setItem('edmacam_custom_storage_folder', defaultPath);
                     localStorage.setItem('studio_custom_storage_folder', defaultPath);
                 }
             } catch (err) {
@@ -3851,6 +4649,7 @@ async function initStorageSystem() {
     }
 
     updateStorageUI();
+    syncGalleryFromDisk({ silent: true }).catch(() => {});
 
     DOM.selectStorageDirBtn?.addEventListener('click', chooseStorageFolder);
     DOM.openStorageDirBtn?.addEventListener('click', openStorageFolder);
@@ -3858,7 +4657,10 @@ async function initStorageSystem() {
 
     DOM.alwaysPromptSaveToggle?.addEventListener('change', (e) => {
         state.alwaysPromptSave = e.target.checked;
-        localStorage.setItem('studio_always_prompt_save', state.alwaysPromptSave ? 'true' : 'false');
+        const flagVal = state.alwaysPromptSave ? 'true' : 'false';
+        localStorage.setItem('edmacam_always_prompt_save', flagVal);
+        localStorage.setItem('studio_always_prompt_save', flagVal);
+        scheduleSaveStudioPrefs();
         showToast(state.alwaysPromptSave ? 'Se preguntará la carpeta en cada captura' : 'Se guardará en la carpeta seleccionada');
     });
 }
@@ -3885,8 +4687,11 @@ async function chooseStorageFolder() {
             const selected = await window.electronAPI.selectDirectory();
             if (selected) {
                 state.customStorageFolder = selected;
+                localStorage.setItem('edmacam_custom_storage_folder', selected);
                 localStorage.setItem('studio_custom_storage_folder', selected);
                 updateStorageUI();
+                scheduleSaveStudioPrefs();
+                syncGalleryFromDisk({ silent: true }).catch(() => {});
                 showToast(`📁 Carpeta configurada: ${selected}`);
             }
         } catch (err) {
@@ -3898,8 +4703,10 @@ async function chooseStorageFolder() {
             try {
                 const dirHandle = await window.showDirectoryPicker();
                 state.customStorageFolder = dirHandle.name;
+                localStorage.setItem('edmacam_custom_storage_folder', dirHandle.name);
                 localStorage.setItem('studio_custom_storage_folder', dirHandle.name);
                 updateStorageUI();
+                scheduleSaveStudioPrefs();
                 showToast(`📁 Carpeta configurada: ${dirHandle.name}`);
             } catch (err) {
                 if (err.name !== 'AbortError') console.error(err);
@@ -3992,20 +4799,212 @@ async function saveMediaBlob(blob, type, customName) {
 }
 
 // ==================== MEDIA GALLERY DRAWER ====================
-function addMediaItem(url, type, blob) {
-    const timestamp = new Date().toLocaleTimeString();
-    const item = { url, type, blob, timestamp, id: Date.now(), savedPath: null };
+function formatGalleryFileSize(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '';
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatGalleryDuration(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '';
+    const total = Math.round(seconds);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+function addMediaItem(url, type, blob, savedPath = null, extra = {}) {
+    const now = new Date();
+    const timestamp = extra.timestamp || now.toLocaleTimeString();
+    const name = extra.name || (savedPath ? savedPath.split(/[\\/]/).pop() : (type === 'video' ? 'Grabación' : 'Captura'));
+    const normPath = savedPath ? savedPath.toLowerCase() : null;
+    if (normPath) {
+        const existingIdx = state.mediaItems.findIndex(i => i.savedPath && i.savedPath.toLowerCase() === normPath);
+        if (existingIdx !== -1) {
+            state.mediaItems.splice(existingIdx, 1);
+        }
+    }
+    const item = {
+        url,
+        type,
+        blob,
+        timestamp,
+        id: extra.id || (Date.now() + Math.random()),
+        savedPath,
+        name,
+        size: extra.size || blob?.size || 0,
+        mtimeMs: extra.mtimeMs || Date.now(),
+        durationSec: extra.durationSec || 0,
+        needsRepair: Boolean(extra.needsRepair)
+    };
     state.mediaItems.unshift(item);
     renderGallery();
     return item;
 }
 
+function updateGalleryHeaderState() {
+    if (DOM.galleryCountBadge) {
+        const count = state.mediaItems.length;
+        DOM.galleryCountBadge.textContent = String(count);
+        DOM.galleryCountBadge.style.display = count > 0 ? 'inline-flex' : 'none';
+    }
+    const repairCount = state.mediaItems.filter(i => i.type === 'video' && i.needsRepair && i.savedPath).length;
+    if (DOM.galleryRepairAllBtn) {
+        DOM.galleryRepairAllBtn.style.display = repairCount > 0 ? 'inline-flex' : 'none';
+    }
+    if (DOM.galleryRepairBtnText) {
+        DOM.galleryRepairBtnText.textContent = `Reparar tiempos (${repairCount})`;
+    }
+}
+
+let _gallerySyncPromise = null;
+async function syncGalleryFromDisk(options = {}) {
+    if (!window.electronAPI?.listMediaFiles) {
+        renderGallery();
+        return;
+    }
+    if (_gallerySyncPromise) return _gallerySyncPromise;
+
+    _gallerySyncPromise = (async () => {
+        try {
+            const res = await window.electronAPI.listMediaFiles(state.customStorageFolder || null);
+            if (!res?.success || !Array.isArray(res.items)) return;
+
+            const prevDurationByPath = new Map();
+            state.mediaItems.forEach((item) => {
+                if (item.savedPath && item.durationSec > 0) {
+                    prevDurationByPath.set(item.savedPath.toLowerCase(), item.durationSec);
+                }
+            });
+
+            // Keep unsaved in-memory items (e.g. if user canceled Save As dialog)
+            const unsavedItems = state.mediaItems.filter(item => !item.savedPath);
+            const diskItems = res.items.map((f) => {
+                const dateObj = new Date(f.mtimeMs || Date.now());
+                const lower = f.filePath.toLowerCase();
+                return {
+                    id: `disk_${f.filePath}`,
+                    url: pathToFileUrl(f.filePath),
+                    type: f.type,
+                    blob: null,
+                    savedPath: f.filePath,
+                    name: f.name,
+                    size: f.size || 0,
+                    mtimeMs: f.mtimeMs || 0,
+                    timestamp: dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                    durationSec: prevDurationByPath.get(lower) || 0,
+                    needsRepair: Boolean(f.needsRepair)
+                };
+            });
+
+            state.mediaItems = [...unsavedItems, ...diskItems];
+            renderGallery();
+            if (!options.silent) {
+                showToast(`Galería actualizada (${state.mediaItems.length} archivos)`);
+            }
+        } catch (err) {
+            console.warn('Error syncing gallery from disk:', err);
+        } finally {
+            _gallerySyncPromise = null;
+        }
+    })();
+
+    return _gallerySyncPromise;
+}
+
+function closeGalleryPreviewModal() {
+    if (!DOM.galleryPreviewModal) return;
+    DOM.galleryPreviewModal.classList.remove('active');
+    if (DOM.galleryPreviewBody) {
+        const vid = DOM.galleryPreviewBody.querySelector('video');
+        if (vid) {
+            try { vid.pause(); } catch (_) {}
+        }
+        DOM.galleryPreviewBody.innerHTML = '';
+    }
+}
+
+function openGalleryPreviewModal(item) {
+    if (!DOM.galleryPreviewModal || !DOM.galleryPreviewBody) return;
+    DOM.galleryPreviewBody.innerHTML = '';
+    if (DOM.galleryPreviewTitle) {
+        DOM.galleryPreviewTitle.innerHTML = `<i class="fas ${item.type === 'video' ? 'fa-film' : 'fa-image'}"></i> `;
+        DOM.galleryPreviewTitle.appendChild(document.createTextNode(item.name || 'Vista Previa'));
+    }
+    if (item.type === 'video') {
+        const vid = document.createElement('video');
+        vid.src = item.url;
+        vid.controls = true;
+        vid.autoplay = true;
+        DOM.galleryPreviewBody.appendChild(vid);
+    } else {
+        const img = document.createElement('img');
+        img.src = item.url;
+        img.alt = item.name || 'Captura EdmaCam Pro';
+        DOM.galleryPreviewBody.appendChild(img);
+    }
+    DOM.galleryPreviewModal.classList.add('active');
+}
+
+async function repairSingleGalleryVideo(item, options = {}) {
+    if (!item?.savedPath || !window.electronAPI?.repairVideoTimeline) return false;
+    if (!options.quiet) {
+        showToast('Reparando línea de tiempo para Windows 11...', 'fa-wand-magic-sparkles');
+    }
+    const res = await window.electronAPI.repairVideoTimeline(item.savedPath);
+    if (res?.success) {
+        item.needsRepair = false;
+        if (res.filePath) {
+            item.savedPath = res.filePath;
+            item.name = res.filePath.split(/[\\/]/).pop();
+            item.url = `${pathToFileUrl(res.filePath)}?t=${Date.now()}`;
+        }
+        if (res.durationSec > 0) item.durationSec = res.durationSec;
+        if (!options.skipRender) renderGallery();
+        if (!options.quiet) {
+            showToast(`✅ Línea de tiempo reparada (${formatGalleryDuration(item.durationSec) || 'MP4 listo'})`);
+        }
+        return true;
+    }
+    if (!options.quiet) {
+        showToast('No se pudo reparar el video: ' + (res?.error || 'error desconocido'), 'fa-triangle-exclamation');
+    }
+    return false;
+}
+
+async function repairAllBrokenGalleryVideos() {
+    const broken = state.mediaItems.filter(i => i.type === 'video' && i.needsRepair && i.savedPath);
+    if (broken.length === 0) {
+        showToast('Todos los videos ya tienen línea de tiempo compatible');
+        return;
+    }
+    if (DOM.galleryRepairAllBtn) DOM.galleryRepairAllBtn.disabled = true;
+    let fixed = 0;
+    try {
+        showToast(`Reparando ${broken.length} video(s) para Windows 11...`, 'fa-wand-magic-sparkles');
+        for (const item of broken) {
+            const ok = await repairSingleGalleryVideo(item, { quiet: true, skipRender: true });
+            if (ok) fixed++;
+        }
+        await syncGalleryFromDisk({ silent: true });
+        showToast(`✅ ${fixed} de ${broken.length} video(s) reparados para adelantar/atrasar`);
+    } finally {
+        if (DOM.galleryRepairAllBtn) DOM.galleryRepairAllBtn.disabled = false;
+    }
+}
+
 function renderGallery() {
+    updateGalleryHeaderState();
     if (!DOM.galleryGrid) return;
     DOM.galleryGrid.innerHTML = '';
 
     if (state.mediaItems.length === 0) {
-        DOM.galleryGrid.appendChild(DOM.galleryEmptyState);
+        if (DOM.galleryEmptyState) {
+            DOM.galleryGrid.appendChild(DOM.galleryEmptyState);
+        }
         return;
     }
 
@@ -4013,81 +5012,225 @@ function renderGallery() {
         const card = document.createElement('div');
         card.className = 'gallery-item';
 
+        let durationTag = formatGalleryDuration(item.durationSec);
         if (item.type === 'video') {
             const vid = document.createElement('video');
             vid.className = 'gallery-item-media';
             vid.src = item.url;
             vid.controls = true;
+            vid.preload = 'metadata';
+            vid.addEventListener('play', () => {
+                DOM.galleryGrid.querySelectorAll('video').forEach((other) => {
+                    if (other !== vid && !other.paused) {
+                        try { other.pause(); } catch (_) {}
+                    }
+                });
+            });
+            vid.addEventListener('loadedmetadata', () => {
+                if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                    item.durationSec = vid.duration;
+                    const typeEl = card.querySelector('.gallery-item-type');
+                    if (typeEl) {
+                        const durTxt = formatGalleryDuration(vid.duration);
+                        typeEl.textContent = `🎬 ${durTxt} • ${item.timestamp}`;
+                    }
+                }
+            });
             card.appendChild(vid);
         } else {
             const img = document.createElement('img');
-            img.className = 'gallery-item-media';
+            img.className = 'gallery-item-media is-image';
             img.src = item.url;
+            img.alt = item.name || 'Captura';
+            img.title = 'Clic para ampliar';
+            img.addEventListener('click', () => openGalleryPreviewModal(item));
             card.appendChild(img);
         }
 
+        const metaBar = document.createElement('div');
+        metaBar.className = 'gallery-item-meta-bar';
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'gallery-item-name';
+        nameSpan.textContent = item.name || (item.type === 'video' ? 'Grabación MP4' : 'Captura PNG');
+        nameSpan.title = item.savedPath || nameSpan.textContent;
+        const sizeSpan = document.createElement('span');
+        sizeSpan.className = 'gallery-item-size';
+        sizeSpan.textContent = formatGalleryFileSize(item.size);
+        metaBar.appendChild(nameSpan);
+        metaBar.appendChild(sizeSpan);
+        card.appendChild(metaBar);
+
         const footer = document.createElement('div');
         footer.className = 'gallery-item-footer';
-        footer.innerHTML = `
-            <span class="gallery-item-type">${item.type === 'video' ? '🎬 VIDEO' : '📸 FOTO'} (${item.timestamp})</span>
-            <div class="gallery-item-actions">
-                ${item.savedPath ? '<button class="gallery-btn show-folder" title="Ver en Carpeta de Windows"><i class="fas fa-folder-open"></i></button>' : ''}
-                <button class="gallery-btn download" title="Guardar / Exportar como..."><i class="fas fa-download"></i></button>
-                <button class="gallery-btn delete" title="Eliminar"><i class="fas fa-trash"></i></button>
-            </div>
-        `;
 
-        if (item.savedPath) {
-            footer.querySelector('.show-folder')?.addEventListener('click', () => {
-                if (window.electronAPI) {
-                    window.electronAPI.showItemInFolder(item.savedPath);
-                }
-            });
+        const typeLabel = document.createElement('span');
+        typeLabel.className = 'gallery-item-type';
+        if (item.type === 'video') {
+            typeLabel.textContent = `🎬 ${durationTag ? durationTag + ' • ' : ''}${item.timestamp}`;
+        } else {
+            typeLabel.textContent = `📸 FOTO • ${item.timestamp}`;
+        }
+        footer.appendChild(typeLabel);
+
+        const actionsDiv = document.createElement('div');
+        actionsDiv.className = 'gallery-item-actions';
+
+        if (item.type === 'video' && item.needsRepair && item.savedPath) {
+            const repairBtn = document.createElement('button');
+            repairBtn.className = 'gallery-btn repair';
+            repairBtn.title = 'Reparar línea de tiempo para adelantar/atrasar en Windows 11';
+            repairBtn.innerHTML = '<i class="fas fa-wand-magic-sparkles"></i>';
+            repairBtn.addEventListener('click', () => repairSingleGalleryVideo(item));
+            actionsDiv.appendChild(repairBtn);
         }
 
-        footer.querySelector('.download').onclick = () => downloadMedia(item);
-        footer.querySelector('.delete').onclick = () => {
+        if (item.savedPath && window.electronAPI?.openMediaFile) {
+            const openBtn = document.createElement('button');
+            openBtn.className = 'gallery-btn open-external';
+            openBtn.title = item.type === 'video' ? 'Abrir en Reproductor de Windows' : 'Abrir foto en Visor de Windows';
+            openBtn.innerHTML = '<i class="fas fa-up-right-from-square"></i>';
+            openBtn.addEventListener('click', async () => {
+                const res = await window.electronAPI.openMediaFile(item.savedPath);
+                if (!res?.success) {
+                    showToast('No se encontró el archivo; actualizando galería...', 'fa-triangle-exclamation');
+                    syncGalleryFromDisk({ silent: true });
+                }
+            });
+            actionsDiv.appendChild(openBtn);
+        }
+
+        if (item.savedPath) {
+            const showFolderBtn = document.createElement('button');
+            showFolderBtn.className = 'gallery-btn show-folder';
+            showFolderBtn.title = 'Ver en Carpeta de Windows';
+            showFolderBtn.innerHTML = '<i class="fas fa-folder-open"></i>';
+            showFolderBtn.addEventListener('click', async () => {
+                if (window.electronAPI?.showItemInFolder) {
+                    const ok = await window.electronAPI.showItemInFolder(item.savedPath);
+                    if (!ok) {
+                        showToast('El archivo ya no existe en esa carpeta', 'fa-triangle-exclamation');
+                        syncGalleryFromDisk({ silent: true });
+                    }
+                }
+            });
+            actionsDiv.appendChild(showFolderBtn);
+        }
+
+        const downloadBtn = document.createElement('button');
+        downloadBtn.className = 'gallery-btn download';
+        downloadBtn.title = 'Guardar / Exportar como...';
+        downloadBtn.innerHTML = '<i class="fas fa-download"></i>';
+        downloadBtn.addEventListener('click', () => downloadMedia(item));
+        actionsDiv.appendChild(downloadBtn);
+
+        const deleteBtn = document.createElement('button');
+        deleteBtn.className = 'gallery-btn delete';
+        deleteBtn.title = item.savedPath ? 'Enviar a la Papelera y quitar' : 'Eliminar';
+        deleteBtn.innerHTML = '<i class="fas fa-trash"></i>';
+        deleteBtn.addEventListener('click', async () => {
+            if (item.savedPath && window.electronAPI?.trashMediaFiles) {
+                const ok = confirm(`¿Enviar "${item.name || 'este archivo'}" a la Papelera de reciclaje?`);
+                if (!ok) return;
+                const res = await window.electronAPI.trashMediaFiles([item.savedPath]);
+                if (!res?.success && res?.failedPaths?.length) {
+                    showToast('No se pudo eliminar: ' + (res.failedPaths[0].error || 'en uso'), 'fa-triangle-exclamation');
+                    return;
+                }
+            }
+            if (item.url && item.url.startsWith('blob:')) {
+                try { URL.revokeObjectURL(item.url); } catch (_) {}
+            }
             state.mediaItems = state.mediaItems.filter(i => i.id !== item.id);
             renderGallery();
-            showToast('Elemento eliminado de la galería');
-        };
+            showToast(item.savedPath ? 'Archivo enviado a la Papelera' : 'Elemento eliminado de la galería');
+        });
+        actionsDiv.appendChild(deleteBtn);
 
+        footer.appendChild(actionsDiv);
         card.appendChild(footer);
         DOM.galleryGrid.appendChild(card);
     });
 }
 
 async function downloadMedia(item) {
+    const extMatch = (item.savedPath || item.name || '').match(/\.([a-z0-9]+)$/i);
+    const detectedExt = extMatch ? extMatch[1].toLowerCase() : (item.type === 'video' ? 'mp4' : 'png');
+    const defaultFilename = item.name || `EdmaCamPro_${Date.now()}.${detectedExt}`;
+
     if (window.electronAPI) {
-        const ext = item.type === 'video' ? 'webm' : 'png';
-        const defaultFilename = `EdmaCamPro_${Date.now()}.${ext}`;
         const chosenPath = await window.electronAPI.showSaveDialog({
             defaultFilename,
             type: item.type
         });
-        if (chosenPath) {
-            const arrayBuffer = await item.blob.arrayBuffer();
-            const result = await window.electronAPI.saveMediaFile({
-                targetPath: chosenPath,
-                buffer: new Uint8Array(arrayBuffer)
+        if (!chosenPath) return;
+
+        if (item.savedPath && window.electronAPI.copyMediaFile) {
+            const copyRes = await window.electronAPI.copyMediaFile({
+                sourcePath: item.savedPath,
+                targetPath: chosenPath
             });
-            if (result.success) {
+            if (copyRes?.success) {
                 showToast(`✅ Exportado en: ${chosenPath}`);
+                return;
             }
+            if (!item.blob) {
+                showToast('Error al exportar: ' + (copyRes?.error || 'archivo no encontrado'), 'fa-triangle-exclamation');
+                return;
+            }
+        }
+
+        if (!item.blob) {
+            showToast('No hay datos disponibles para exportar este archivo', 'fa-triangle-exclamation');
+            return;
+        }
+        const arrayBuffer = await item.blob.arrayBuffer();
+        const result = await window.electronAPI.saveMediaFile({
+            targetPath: chosenPath,
+            buffer: new Uint8Array(arrayBuffer)
+        });
+        if (result.success) {
+            showToast(`✅ Exportado en: ${chosenPath}`);
+        } else {
+            showToast('Error al exportar: ' + (result.error || 'error desconocido'), 'fa-triangle-exclamation');
         }
     } else {
         const a = document.createElement('a');
         a.href = item.url;
-        const ext = item.type === 'video' ? 'webm' : 'png';
-        a.download = `EdmaCamPro_${Date.now()}.${ext}`;
+        a.download = defaultFilename;
         a.click();
     }
 }
 
-function clearGallery() {
-    if (confirm('¿Deseas eliminar todas las grabaciones y capturas de la galería?')) {
-        state.mediaItems = [];
-        renderGallery();
+async function clearGallery() {
+    if (state.mediaItems.length === 0) {
+        showToast('La galería ya está vacía');
+        return;
+    }
+    const diskPaths = state.mediaItems.map(i => i.savedPath).filter(Boolean);
+    const msg = diskPaths.length > 0
+        ? `¿Deseas enviar los ${diskPaths.length} archivo(s) guardados a la Papelera de reciclaje y vaciar la galería?`
+        : '¿Deseas eliminar todas las grabaciones y capturas de la galería?';
+    if (!confirm(msg)) return;
+
+    const failedSet = new Set();
+    if (diskPaths.length > 0 && window.electronAPI?.trashMediaFiles) {
+        const res = await window.electronAPI.trashMediaFiles(diskPaths);
+        if (Array.isArray(res?.failedPaths)) {
+            res.failedPaths.forEach(f => failedSet.add(f.path));
+        }
+    }
+
+    state.mediaItems = state.mediaItems.filter((item) => {
+        if (item.savedPath && failedSet.has(item.savedPath)) return true;
+        if (item.url && item.url.startsWith('blob:')) {
+            try { URL.revokeObjectURL(item.url); } catch (_) {}
+        }
+        return false;
+    });
+    renderGallery();
+    if (failedSet.size > 0) {
+        showToast(`Se mantuvieron ${failedSet.size} archivo(s) que están abiertos en otro programa`, 'fa-triangle-exclamation');
+    } else {
         showToast('Galería vaciada');
     }
 }
@@ -4311,122 +5454,1479 @@ function startPrompterScroll() {
 }
 
 // ==================== SCENE PRESETS ====================
+// ==================== SCENE CONTROLLER ====================
+const SCENES_STORAGE_KEY = 'edmacam_scenes_v1';
+const ACTIVE_SCENE_STORAGE_KEY = 'edmacam_active_scene_id';
+const STUDIO_PREFS_STORAGE_KEY = 'edmacam_studio_prefs_v1';
+let refreshTransformUIFn = null;
+let refreshPipBorderUIFn = null;
+let studioPrefsSaveTimer = null;
+
+function createBaseSceneDefaults() {
+    return {
+        bgMode: 'none',
+        blurAmount: 12,
+        animatedBgType: 'cyberpunk',
+        activeBgPreset: 'office',
+        chromaKeyColor: '#00ff00',
+        chromaTolerance: 45,
+        chromaSmoothness: 15,
+        gradientColors: ['#6366f1', '#a855f7'],
+        solidBgColor: '#0f172a',
+        glowEnabled: false,
+        glowColor: '#06b6d4',
+        glowWidth: 4,
+        beautyLevel: 0,
+        activeLUT: 'none',
+        brightness: 100,
+        contrast: 100,
+        saturation: 100,
+        temperature: 0,
+        vignette: 0,
+        currentRatio: '16:9',
+        cameraPipActive: false,
+        isScreenSharing: false,
+        pipSize: 28,
+        pipShape: 'rounded',
+        pipPosition: 'bottom-right',
+        pipCustomPos: null,
+        pipBorderColor: '#6366f1',
+        pipBorderMode: 'solid',
+        pipBorderWidth: 4,
+        pipVoiceReactive: false,
+        pipVoiceStyle: 'border',
+        transformTarget: 'main',
+        zoom: 1.0,
+        flipH: false,
+        flipV: false,
+        rotation: 0,
+        pipZoom: 1.0,
+        pipFlipH: false,
+        pipFlipV: false,
+        pipRotation: 0,
+        lowerThirdsActive: false,
+        emojiMaskActive: false,
+        prompterActive: false,
+        primaryCameraId: '',
+        multiCamEnabled: false,
+        extraCameras: []
+    };
+}
+
+function getDefaultScenes() {
+    const base = createBaseSceneDefaults();
+    return [
+        {
+            id: 'scene_cam_full',
+            name: 'Cámara Full',
+            config: { ...base }
+        },
+        {
+            id: 'scene_desktop_pip',
+            name: 'Escritorio + Miniatura',
+            config: {
+                ...base,
+                isScreenSharing: true,
+                cameraPipActive: true,
+                pipSize: 24,
+                pipShape: 'rounded',
+                pipPosition: 'bottom-right',
+                pipBorderMode: 'argb',
+                pipBorderWidth: 4
+            }
+        },
+        {
+            id: 'scene_streamer',
+            name: 'Streamer Neon',
+            config: {
+                ...base,
+                bgMode: 'animated',
+                animatedBgType: 'cyberpunk',
+                glowEnabled: true,
+                glowColor: '#06b6d4',
+                glowWidth: 5
+            }
+        },
+        {
+            id: 'scene_reels',
+            name: 'Reels / Shorts 9:16',
+            config: {
+                ...base,
+                bgMode: 'blur',
+                blurAmount: 14,
+                currentRatio: '9:16'
+            }
+        },
+        {
+            id: 'scene_podcast',
+            name: 'Podcast Studio',
+            config: {
+                ...base,
+                bgMode: 'animated',
+                animatedBgType: 'bokeh',
+                activeLUT: 'clean'
+            }
+        }
+    ];
+}
+
+function captureCurrentSceneConfig() {
+    return {
+        bgMode: state.bgMode,
+        blurAmount: state.blurAmount,
+        animatedBgType: state.animatedBgType,
+        activeBgPreset: state.activeBgPreset,
+        chromaKeyColor: state.chromaKeyColor,
+        chromaTolerance: state.chromaTolerance,
+        chromaSmoothness: state.chromaSmoothness,
+        gradientColors: Array.isArray(state.gradientColors) ? [...state.gradientColors] : ['#6366f1', '#a855f7'],
+        solidBgColor: state.solidBgColor,
+        glowEnabled: Boolean(state.glowEnabled),
+        glowColor: state.glowColor,
+        glowWidth: state.glowWidth,
+        beautyLevel: state.beautyLevel,
+        activeLUT: state.activeLUT,
+        brightness: state.brightness,
+        contrast: state.contrast,
+        saturation: state.saturation,
+        temperature: state.temperature,
+        vignette: state.vignette,
+        currentRatio: state.currentRatio,
+        cameraPipActive: Boolean(state.cameraPipActive),
+        isScreenSharing: Boolean(state.isScreenSharing && state.sceneShowScreen),
+        pipSize: state.pipSize,
+        pipShape: state.pipShape,
+        pipPosition: state.pipPosition,
+        pipCustomPos: state.pipCustomPos ? { ...state.pipCustomPos } : null,
+        pipBorderColor: state.pipBorderColor,
+        pipBorderMode: state.pipBorderMode,
+        pipBorderWidth: state.pipBorderWidth,
+        pipVoiceReactive: Boolean(state.pipVoiceReactive),
+        pipVoiceStyle: state.pipVoiceStyle || 'border',
+        transformTarget: state.transformTarget || 'main',
+        zoom: state.zoom,
+        flipH: Boolean(state.flipH),
+        flipV: Boolean(state.flipV),
+        rotation: state.rotation,
+        pipZoom: state.pipZoom,
+        pipFlipH: Boolean(state.pipFlipH),
+        pipFlipV: Boolean(state.pipFlipV),
+        pipRotation: state.pipRotation,
+        lowerThirdsActive: Boolean(state.lowerThirdsActive),
+        emojiMaskActive: Boolean(state.emojiMaskActive),
+        prompterActive: Boolean(state.prompterActive),
+        primaryCameraId: getActivePrimaryCameraId() || state.preferredPrimaryCameraId || '',
+        multiCamEnabled: Boolean(state.multiCamEnabled),
+        extraCameras: Array.isArray(state.activeExtraCameras)
+            ? state.activeExtraCameras.map(c => ({ ...c }))
+            : []
+    };
+}
+
+function captureFullStudioPrefs() {
+    const base = captureCurrentSceneConfig();
+    return {
+        ...base,
+        activeSceneId: state.activeSceneId || '',
+        pipRecMode: state.pipRecMode || 'full',
+        outputSource: state.outputSource || 'camera',
+        screenCrop: sanitizeScreenCrop(state.screenCrop),
+        resQuality: DOM.resQualitySelect?.value || '720',
+        audioDeviceId: DOM.audioDeviceSelect?.value ?? state.preferredAudioDeviceId ?? '',
+        noiseCancel: DOM.noiseCancelToggle ? Boolean(DOM.noiseCancelToggle.checked) : true,
+        systemAudioVolume: Number.isFinite(state.systemAudioVolume) ? state.systemAudioVolume : 80,
+        ltName: DOM.ltNameInput?.value ?? 'Creador de Contenido',
+        ltRole: DOM.ltRoleInput?.value ?? 'Streaming con EdmaCam Pro',
+        ltSocial: DOM.ltSocialInput?.value ?? '@edmacampro',
+        watermarkActive: Boolean(state.watermarkActive),
+        watermarkOpacity: Number.isFinite(state.watermarkOpacity) ? state.watermarkOpacity : 0.85,
+        emojiMaskType: state.emojiMaskType || 'emoji',
+        selectedEmoji: state.selectedEmoji || '😎',
+        selectedMaskImageSrc: (state.selectedMaskImageSrc && state.selectedMaskImageSrc.length <= 200000)
+            ? state.selectedMaskImageSrc
+            : '',
+        emojiScale: Number.isFinite(state.emojiScale) ? state.emojiScale : 1.0,
+        emojiWidthScale: Number.isFinite(state.emojiWidthScale) ? state.emojiWidthScale : 1.0,
+        emojiOffsetY: Number.isFinite(state.emojiOffsetY) ? state.emojiOffsetY : 0,
+        emojiAutoTrack: Boolean(state.emojiAutoTrack),
+        emojiLipSync: Boolean(state.emojiLipSync),
+        prompterSpeed: Number.isFinite(state.prompterSpeed) ? state.prompterSpeed : 4,
+        prompterFontSize: Number.isFinite(state.prompterFontSize) ? state.prompterFontSize : 22,
+        prompterMirrored: Boolean(state.prompterMirrored),
+        prompterText: DOM.prompterTextArea ? DOM.prompterTextArea.value : ''
+    };
+}
+
+function saveStudioPrefsToStorage() {
+    try {
+        const prefs = captureFullStudioPrefs();
+        localStorage.setItem(STUDIO_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+        if (DOM.audioDeviceSelect) {
+            state.preferredAudioDeviceId = DOM.audioDeviceSelect.value || '';
+            state.hasSavedAudioPref = true;
+        }
+        const activeCam = getActivePrimaryCameraId();
+        if (activeCam) {
+            state.preferredPrimaryCameraId = activeCam;
+            state.hasSavedCameraPref = true;
+        }
+    } catch (_) { }
+}
+
+function scheduleSaveStudioPrefs() {
+    if (studioPrefsSaveTimer) clearTimeout(studioPrefsSaveTimer);
+    studioPrefsSaveTimer = setTimeout(() => {
+        studioPrefsSaveTimer = null;
+        saveStudioPrefsToStorage();
+    }, 120);
+}
+
+function loadStudioPrefsFromStorage() {
+    try {
+        const raw = localStorage.getItem(STUDIO_PREFS_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === 'object') ? parsed : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function saveScenesToStorage() {
+    try {
+        localStorage.setItem(SCENES_STORAGE_KEY, JSON.stringify(state.scenes));
+        if (state.activeSceneId) {
+            localStorage.setItem(ACTIVE_SCENE_STORAGE_KEY, state.activeSceneId);
+        }
+    } catch (_) { }
+}
+
+function loadScenesFromStorage() {
+    try {
+        const raw = localStorage.getItem(SCENES_STORAGE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                state.scenes = parsed.map((s, idx) => {
+                    const mergedCfg = { ...createBaseSceneDefaults(), ...(s.config || {}) };
+                    if (typeof s.config?.multiCamEnabled !== 'boolean') {
+                        mergedCfg.multiCamEnabled = Array.isArray(mergedCfg.extraCameras) && mergedCfg.extraCameras.length > 0;
+                    }
+                    return {
+                        id: s.id || `scene_${Date.now()}_${idx}`,
+                        name: String(s.name || `Escena ${idx + 1}`).slice(0, 32),
+                        config: mergedCfg
+                    };
+                });
+                const savedActive = localStorage.getItem(ACTIVE_SCENE_STORAGE_KEY);
+                state.activeSceneId = state.scenes.some(s => s.id === savedActive)
+                    ? savedActive
+                    : state.scenes[0].id;
+                state.scenes.forEach((sc) => {
+                    const pId = sc.config?.primaryCameraId || '';
+                    if (pId.startsWith('http://') || pId.startsWith('https://')) {
+                        registerDiscoveredIpCamera(pId);
+                    }
+                    if (Array.isArray(sc.config?.extraCameras)) {
+                        sc.config.extraCameras.forEach((ec) => {
+                            if (ec?.deviceId && (ec.deviceId.startsWith('http://') || ec.deviceId.startsWith('https://'))) {
+                                registerDiscoveredIpCamera(ec.deviceId);
+                            }
+                        });
+                    }
+                });
+                return;
+            }
+        }
+    } catch (_) { }
+    state.scenes = getDefaultScenes();
+    state.activeSceneId = state.scenes[0].id;
+    saveScenesToStorage();
+}
+
+function getSceneTagsSummary(cfg) {
+    const tags = [];
+    if (cfg.isScreenSharing) tags.push('Pantalla');
+    else tags.push('Cámara');
+    if (cfg.cameraPipActive) {
+        const shapeNames = {
+            rounded: 'Cápsula',
+            vertical: 'Vertical',
+            circle: 'Círculo',
+            rectangle: 'Rect',
+            square: 'Cuadrado'
+        };
+        const shapeLbl = shapeNames[cfg.pipShape] || cfg.pipShape;
+        tags.push(`PiP ${shapeLbl}${cfg.pipBorderMode === 'argb' ? ' ARGB' : ''}`);
+    }
+    const extraCount = (cfg.multiCamEnabled !== false && Array.isArray(cfg.extraCameras)) ? cfg.extraCameras.length : 0;
+    if (extraCount > 0) tags.push(`${extraCount + 1} Cám`);
+    if (cfg.currentRatio && cfg.currentRatio !== '16:9') tags.push(cfg.currentRatio);
+    if (cfg.bgMode && cfg.bgMode !== 'none') {
+        const bgNames = {
+            blur: 'Blur',
+            animated: 'Animado',
+            presets: 'Fondo Pro',
+            chroma: 'Chroma',
+            gradient: 'Gradiente',
+            color: 'Color',
+            custom: 'Imagen'
+        };
+        tags.push(bgNames[cfg.bgMode] || cfg.bgMode);
+    }
+    if (cfg.activeLUT && cfg.activeLUT !== 'none') tags.push(cfg.activeLUT);
+    if (cfg.lowerThirdsActive) tags.push('Banner');
+    if (cfg.emojiMaskActive) tags.push('Máscara');
+    return tags.join(' • ');
+}
+
+function syncDockControlsFromState() {
+    if (DOM.bgModeSelect) DOM.bgModeSelect.value = state.bgMode;
+    if (DOM.blurControls) DOM.blurControls.style.display = state.bgMode === 'blur' ? 'block' : 'none';
+    if (DOM.animatedBgControls) DOM.animatedBgControls.style.display = state.bgMode === 'animated' ? 'block' : 'none';
+    if (DOM.presetBgControls) DOM.presetBgControls.style.display = state.bgMode === 'presets' ? 'block' : 'none';
+    if (DOM.chromaControls) DOM.chromaControls.style.display = state.bgMode === 'chroma' ? 'block' : 'none';
+    if (DOM.gradientControls) DOM.gradientControls.style.display = state.bgMode === 'gradient' ? 'flex' : 'none';
+    if (DOM.solidColorControls) DOM.solidColorControls.style.display = state.bgMode === 'color' ? 'flex' : 'none';
+    if (DOM.customBgUpload) DOM.customBgUpload.style.display = state.bgMode === 'custom' ? 'block' : 'none';
+
+    if (DOM.blurSlider) DOM.blurSlider.value = String(state.blurAmount);
+    if (DOM.blurValBadge) DOM.blurValBadge.textContent = `${state.blurAmount}px`;
+
+    document.querySelectorAll('[data-animated]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.animated === state.animatedBgType);
+    });
+    document.querySelectorAll('[data-bgpreset]').forEach(card => {
+        card.classList.toggle('active', card.dataset.bgpreset === state.activeBgPreset);
+    });
+
+    if (DOM.chromaKeyColor) DOM.chromaKeyColor.value = state.chromaKeyColor;
+    if (DOM.chromaTolerance) DOM.chromaTolerance.value = String(state.chromaTolerance);
+    if (DOM.chromaTolBadge) DOM.chromaTolBadge.textContent = String(state.chromaTolerance);
+    if (DOM.chromaSmoothness) DOM.chromaSmoothness.value = String(state.chromaSmoothness);
+    if (DOM.chromaSmoothBadge) DOM.chromaSmoothBadge.textContent = String(state.chromaSmoothness);
+    if (DOM.gradColor1 && state.gradientColors?.[0]) DOM.gradColor1.value = state.gradientColors[0];
+    if (DOM.gradColor2 && state.gradientColors?.[1]) DOM.gradColor2.value = state.gradientColors[1];
+    if (DOM.solidBgColor) DOM.solidBgColor.value = state.solidBgColor;
+
+    if (DOM.glowToggle) DOM.glowToggle.checked = Boolean(state.glowEnabled);
+    if (DOM.glowOptions) DOM.glowOptions.style.display = state.glowEnabled ? 'flex' : 'none';
+    if (DOM.glowColor) DOM.glowColor.value = state.glowColor;
+    if (DOM.glowWidth) DOM.glowWidth.value = String(state.glowWidth);
+    if (DOM.glowWidthBadge) DOM.glowWidthBadge.textContent = `${state.glowWidth}px`;
+
+    if (DOM.beautySlider) DOM.beautySlider.value = String(state.beautyLevel);
+    if (DOM.beautyValBadge) DOM.beautyValBadge.textContent = `${state.beautyLevel}%`;
+    DOM.lutBtns?.forEach(b => b.classList.toggle('active', b.dataset.lut === state.activeLUT));
+    if (DOM.brightSlider) DOM.brightSlider.value = String(state.brightness);
+    if (DOM.brightVal) DOM.brightVal.textContent = `${state.brightness}%`;
+    if (DOM.contrastSlider) DOM.contrastSlider.value = String(state.contrast);
+    if (DOM.contrastVal) DOM.contrastVal.textContent = `${state.contrast}%`;
+    if (DOM.satSlider) DOM.satSlider.value = String(state.saturation);
+    if (DOM.satVal) DOM.satVal.textContent = `${state.saturation}%`;
+    if (DOM.tempSlider) DOM.tempSlider.value = String(state.temperature);
+    if (DOM.tempVal) DOM.tempVal.textContent = String(state.temperature);
+    if (DOM.vignetteSlider) DOM.vignetteSlider.value = String(state.vignette);
+    if (DOM.vignetteVal) DOM.vignetteVal.textContent = `${state.vignette}%`;
+
+    if (DOM.pipToggle) DOM.pipToggle.checked = Boolean(state.cameraPipActive);
+    if (DOM.pipControls) DOM.pipControls.style.display = state.cameraPipActive ? 'flex' : 'none';
+    DOM.quickPipBtn?.classList.toggle('btn-active-primary', Boolean(state.cameraPipActive));
+    DOM.screenShareBtn?.classList.toggle('btn-active-primary', Boolean(state.isScreenSharing));
+    DOM.nativePipBtn?.classList.toggle('btn-active-primary', Boolean(state.isScreenSharing));
+    if (DOM.pipSizeSlider) DOM.pipSizeSlider.value = String(state.pipSize);
+    if (DOM.pipSizeBadge) DOM.pipSizeBadge.textContent = `${state.pipSize}%`;
+    if (DOM.pipShapeSelect) DOM.pipShapeSelect.value = state.pipShape;
+    if (DOM.pipPositionSelect) DOM.pipPositionSelect.value = state.pipPosition;
+    if (DOM.pipBorderColor) DOM.pipBorderColor.value = state.pipBorderColor;
+    if (DOM.pipBorderWidthSlider) DOM.pipBorderWidthSlider.value = String(state.pipBorderWidth);
+    if (DOM.pipBorderWidthBadge) DOM.pipBorderWidthBadge.textContent = `${state.pipBorderWidth}px`;
+    if (DOM.pipVoiceReactiveToggle) DOM.pipVoiceReactiveToggle.checked = Boolean(state.pipVoiceReactive);
+    if (DOM.pipVoiceStyleGroup) {
+        DOM.pipVoiceStyleGroup.style.display = state.pipVoiceReactive ? 'flex' : 'none';
+    }
+    const activeVoiceStyle = state.pipVoiceStyle || 'border';
+    DOM.pipVoiceStyleCards?.forEach((card) => {
+        card.classList.toggle('active', card.dataset.voiceStyle === activeVoiceStyle);
+    });
+    refreshPipBorderUIFn?.();
+
+    const configuredExtraCount = Array.isArray(state.activeExtraCameras) ? state.activeExtraCameras.length : 0;
+    if (DOM.dockMultiCamGroup) {
+        DOM.dockMultiCamGroup.style.display = configuredExtraCount > 0 ? 'flex' : 'none';
+    }
+    if (DOM.multiCamToggle) {
+        DOM.multiCamToggle.checked = Boolean(state.multiCamEnabled);
+    }
+    if (DOM.dockMultiCamSubtitle) {
+        DOM.dockMultiCamSubtitle.textContent = state.multiCamEnabled
+            ? `${configuredExtraCount} cámara(s) adicional(es) en vivo`
+            : `Desactivado (${configuredExtraCount} cámara(s) guardada(s))`;
+    }
+
+    const sc = sanitizeScreenCrop(state.screenCrop);
+    state.screenCrop = sc;
+    if (DOM.screenCropToggle) DOM.screenCropToggle.checked = sc.enabled;
+    if (DOM.screenCropSubtitle) {
+        if (sc.enabled) {
+            const pctW = Math.round(sc.w * 100);
+            const pctH = Math.round(sc.h * 100);
+            DOM.screenCropSubtitle.textContent = `Activa (${pctW}% ancho × ${pctH}% alto del escritorio)`;
+        } else {
+            DOM.screenCropSubtitle.textContent = 'Completa (100%) — Ajusta libremente o oculta la barra de Windows';
+        }
+    }
+
+    if (DOM.lowerThirdsToggle) DOM.lowerThirdsToggle.checked = Boolean(state.lowerThirdsActive);
+    if (DOM.lowerThirdsInputs) DOM.lowerThirdsInputs.style.display = state.lowerThirdsActive ? 'flex' : 'none';
+    DOM.lowerThirdsBanner?.classList.toggle('active', Boolean(state.lowerThirdsActive));
+    if (DOM.ltMainText && DOM.ltNameInput) {
+        DOM.ltMainText.textContent = DOM.ltNameInput.value || 'Creador de Contenido';
+    }
+    if (DOM.ltSubText && DOM.ltRoleInput) {
+        DOM.ltSubText.textContent = DOM.ltRoleInput.value || 'Streaming con EdmaCam Pro';
+    }
+    if (DOM.ltSocialText && DOM.ltSocialInput) {
+        DOM.ltSocialText.textContent = (DOM.ltSocialInput.value || 'edmacampro').replace('@', '');
+    }
+
+    if (DOM.watermarkToggle) DOM.watermarkToggle.checked = Boolean(state.watermarkActive);
+    if (DOM.watermarkInputs) DOM.watermarkInputs.style.display = state.watermarkActive ? 'flex' : 'none';
+    const wmPct = Math.round((Number.isFinite(state.watermarkOpacity) ? state.watermarkOpacity : 0.85) * 100);
+    if (DOM.wmOpacitySlider) DOM.wmOpacitySlider.value = String(wmPct);
+    if (DOM.wmOpacityBadge) DOM.wmOpacityBadge.textContent = `${wmPct}%`;
+    if (DOM.watermarkImg) DOM.watermarkImg.style.opacity = state.watermarkOpacity;
+
+    if (DOM.emojiMaskToggle) DOM.emojiMaskToggle.checked = Boolean(state.emojiMaskActive);
+    if (DOM.emojiControls) DOM.emojiControls.style.display = state.emojiMaskActive ? 'flex' : 'none';
+    DOM.quickEmojiBtn?.classList.toggle('btn-active-primary', Boolean(state.emojiMaskActive));
+    const emSizePct = Math.round((Number.isFinite(state.emojiScale) ? state.emojiScale : 1.0) * 100);
+    if (DOM.emojiSizeSlider) DOM.emojiSizeSlider.value = String(emSizePct);
+    if (DOM.emojiSizeBadge) DOM.emojiSizeBadge.textContent = `${emSizePct}%`;
+    const emWidthPct = Math.round((Number.isFinite(state.emojiWidthScale) ? state.emojiWidthScale : 1.0) * 100);
+    if (DOM.emojiWidthSlider) DOM.emojiWidthSlider.value = String(emWidthPct);
+    if (DOM.emojiWidthBadge) DOM.emojiWidthBadge.textContent = `${emWidthPct}%`;
+    if (DOM.emojiOffsetYSlider) DOM.emojiOffsetYSlider.value = String(state.emojiOffsetY || 0);
+    if (DOM.emojiOffsetYBadge) DOM.emojiOffsetYBadge.textContent = `${state.emojiOffsetY || 0}px`;
+    if (DOM.emojiAutoTrackToggle) DOM.emojiAutoTrackToggle.checked = Boolean(state.emojiAutoTrack);
+    if (DOM.emojiLipSyncToggle) DOM.emojiLipSyncToggle.checked = Boolean(state.emojiLipSync);
+    document.querySelectorAll('#emojiPickerGrid .emoji-btn').forEach(btn => {
+        btn.classList.toggle('active', state.emojiMaskType === 'emoji' && btn.dataset.emoji === state.selectedEmoji);
+    });
+    document.querySelectorAll('#imageMaskGrid .image-mask-btn').forEach(btn => {
+        const imgEl = btn.querySelector('img');
+        const src = btn.dataset.maskSrc || imgEl?.src || '';
+        btn.classList.toggle('active', state.emojiMaskType === 'image' && Boolean(state.selectedMaskImageSrc) && src === state.selectedMaskImageSrc);
+    });
+
+    if (DOM.prompterToggle) DOM.prompterToggle.checked = Boolean(state.prompterActive);
+    DOM.prompterWindow?.classList.toggle('active', Boolean(state.prompterActive));
+    DOM.quickPrompterBtn?.classList.toggle('btn-active-primary', Boolean(state.prompterActive));
+    DOM.prompterWindow?.classList.toggle('mirrored', Boolean(state.prompterMirrored));
+    if (DOM.prompterSpeedSlider) DOM.prompterSpeedSlider.value = String(state.prompterSpeed || 4);
+    if (DOM.prompterSpeedBadge) DOM.prompterSpeedBadge.textContent = `${state.prompterSpeed || 4}x`;
+    if (DOM.prompterFontSlider) DOM.prompterFontSlider.value = String(state.prompterFontSize || 22);
+    if (DOM.prompterFontBadge) DOM.prompterFontBadge.textContent = `${state.prompterFontSize || 22}px`;
+    if (DOM.prompterTextDisplay) DOM.prompterTextDisplay.style.fontSize = `${state.prompterFontSize || 22}px`;
+
+    if (DOM.systemAudioVolSlider) DOM.systemAudioVolSlider.value = String(state.systemAudioVolume ?? 80);
+    if (DOM.systemAudioVolBadge) DOM.systemAudioVolBadge.textContent = `${state.systemAudioVolume ?? 80}%`;
+
+    if (DOM.pipRecModeFullBtn) DOM.pipRecModeFullBtn.classList.toggle('active', state.pipRecMode === 'full');
+    if (DOM.pipRecModeCameraBtn) DOM.pipRecModeCameraBtn.classList.toggle('active', state.pipRecMode === 'camera');
+    if (DOM.pipRecModeSeparateBtn) DOM.pipRecModeSeparateBtn.classList.toggle('active', state.pipRecMode === 'separate');
+
+    if (DOM.streamSourceCameraBtn && DOM.streamSourceScreenBtn) {
+        const isCamSrc = (state.outputSource || 'camera') === 'camera';
+        DOM.streamSourceCameraBtn.style.background = isCamSrc ? '#6366f1' : 'transparent';
+        DOM.streamSourceCameraBtn.style.color = isCamSrc ? '#ffffff' : '#94a3b8';
+        DOM.streamSourceCameraBtn.style.fontWeight = isCamSrc ? '600' : '500';
+        DOM.streamSourceScreenBtn.style.background = !isCamSrc ? '#6366f1' : 'transparent';
+        DOM.streamSourceScreenBtn.style.color = !isCamSrc ? '#ffffff' : '#94a3b8';
+        DOM.streamSourceScreenBtn.style.fontWeight = !isCamSrc ? '600' : '500';
+    }
+
+    refreshTransformUIFn?.();
+    applyTransformToElements();
+}
+
+const extraCameraStreamPool = new Map();
+
+function disposeExtraStreamEntry(entry) {
+    if (!entry) return;
+    if (entry.type === 'ip') {
+        if (entry.pollTimer) {
+            clearInterval(entry.pollTimer);
+            entry.pollTimer = null;
+        }
+        if (entry.img) {
+            try { entry.img.src = ''; } catch (_) { }
+            entry.img = null;
+        }
+    } else {
+        try { entry.stream?.getTracks().forEach(t => t.stop()); } catch (_) { }
+        try { if (entry.videoEl) entry.videoEl.srcObject = null; } catch (_) { }
+    }
+}
+
+function stopAllExtraCameraStreams() {
+    for (const [deviceId, entry] of extraCameraStreamPool.entries()) {
+        disposeExtraStreamEntry(entry);
+        extraCameraStreamPool.delete(deviceId);
+    }
+}
+
+async function syncExtraCameraStreams(extraConfigs) {
+    const primaryId = getActivePrimaryCameraId();
+    const neededIds = new Set();
+    if (Array.isArray(extraConfigs)) {
+        for (const cfg of extraConfigs) {
+            if (cfg?.deviceId && cfg.deviceId !== primaryId) {
+                neededIds.add(cfg.deviceId);
+            }
+        }
+    }
+
+    for (const [deviceId, entry] of extraCameraStreamPool.entries()) {
+        if (!neededIds.has(deviceId)) {
+            disposeExtraStreamEntry(entry);
+            extraCameraStreamPool.delete(deviceId);
+        }
+    }
+
+    for (const deviceId of neededIds) {
+        if (extraCameraStreamPool.has(deviceId)) continue;
+        const isIpUrl = deviceId.startsWith('http://') || deviceId.startsWith('https://');
+        if (isIpUrl) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 1280;
+            canvas.height = 720;
+            const ctx = canvas.getContext('2d', { alpha: false });
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.src = deviceId;
+
+            const frameUrl = deviceId.replace(/\/video|\/mjpeg/i, '/frame');
+            const entry = { type: 'ip', url: deviceId, img, canvas, ctx, hasFrame: false, fetching: false, pollTimer: null };
+            entry.pollTimer = setInterval(async () => {
+                if (entry.img && entry.img.naturalWidth > 0) return;
+                if (entry.fetching) return;
+                entry.fetching = true;
+                try {
+                    const res = await fetch(frameUrl, { cache: 'no-store' });
+                    if (res.ok) {
+                        const blob = await res.blob();
+                        const bitmap = await createImageBitmap(blob);
+                        if (entry.canvas.width !== bitmap.width || entry.canvas.height !== bitmap.height) {
+                            entry.canvas.width = bitmap.width;
+                            entry.canvas.height = bitmap.height;
+                        }
+                        entry.ctx.clearRect(0, 0, entry.canvas.width, entry.canvas.height);
+                        entry.ctx.drawImage(bitmap, 0, 0, entry.canvas.width, entry.canvas.height);
+                        bitmap.close();
+                        entry.hasFrame = true;
+                    }
+                } catch (_) {
+                } finally {
+                    entry.fetching = false;
+                }
+            }, 60);
+
+            extraCameraStreamPool.set(deviceId, entry);
+        } else {
+            try {
+                const stream = await openCameraStream(deviceId, { width: 1280, height: 720, fps: 30 });
+                const videoEl = document.createElement('video');
+                videoEl.muted = true;
+                videoEl.playsInline = true;
+                videoEl.autoplay = true;
+                videoEl.srcObject = stream;
+                await videoEl.play().catch(() => {});
+                extraCameraStreamPool.set(deviceId, { type: 'usb', stream, videoEl });
+            } catch (err) {
+                console.warn('No se pudo abrir cámara extra:', deviceId, err);
+            }
+        }
+    }
+}
+
+function getExtraCameraVideoSource(deviceId) {
+    if (!deviceId) return null;
+    const primaryId = getActivePrimaryCameraId();
+    if (deviceId === primaryId) {
+        return getActiveVideoSource();
+    }
+    const entry = extraCameraStreamPool.get(deviceId);
+    if (!entry) return null;
+    if (entry.type === 'ip') {
+        if (entry.img && entry.img.naturalWidth > 0) {
+            if (entry.canvas.width !== entry.img.naturalWidth || entry.canvas.height !== entry.img.naturalHeight) {
+                entry.canvas.width = entry.img.naturalWidth;
+                entry.canvas.height = entry.img.naturalHeight;
+            }
+            entry.ctx.clearRect(0, 0, entry.canvas.width, entry.canvas.height);
+            entry.ctx.drawImage(entry.img, 0, 0, entry.canvas.width, entry.canvas.height);
+            entry.hasFrame = true;
+            return entry.canvas;
+        }
+        return entry.hasFrame ? entry.canvas : null;
+    }
+    if (entry.videoEl && entry.videoEl.readyState >= 2) {
+        return entry.videoEl;
+    }
+    return null;
+}
+
+async function applySceneConfig(rawCfg, options = {}) {
+    const allowScreenShareStart = options.allowScreenShareStart !== false;
+    const skipCameraStart = Boolean(options.skipCameraStart);
+    const silent = Boolean(options.silent);
+    const cfg = { ...createBaseSceneDefaults(), ...(rawCfg || {}) };
+
+    // Optional per-scene primary camera switch (USB or Wi-Fi/IP)
+    if (cfg.primaryCameraId) {
+        state.preferredPrimaryCameraId = cfg.primaryCameraId;
+        state.hasSavedCameraPref = true;
+    }
+    if (cfg.primaryCameraId && !state.isRecording) {
+        const isTargetIp = cfg.primaryCameraId.startsWith('http://') || cfg.primaryCameraId.startsWith('https://');
+        const currentPrimaryId = getActivePrimaryCameraId();
+        if (isTargetIp) {
+            if (!state.isIpCamera || currentPrimaryId !== cfg.primaryCameraId) {
+                registerDiscoveredIpCamera(cfg.primaryCameraId);
+                if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = cfg.primaryCameraId;
+                if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
+                if (!skipCameraStart && state.isCameraRunning) {
+                    await connectIpCamera();
+                }
+            }
+        } else if (
+            state.availableVideoInputs.some(c => c.deviceId === cfg.primaryCameraId) &&
+            (state.isIpCamera || currentPrimaryId !== cfg.primaryCameraId)
+        ) {
+            if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
+            if (!skipCameraStart && state.isCameraRunning) {
+                await startCamera();
+            }
+        }
+    }
+
+    const wantScreen = Boolean(cfg.isScreenSharing);
+
+    // Handle screen sharing transition cleanly without interrupting an ongoing recording
+    if (!allowScreenShareStart) {
+        state.sceneShowScreen = Boolean(wantScreen && state.isScreenSharing);
+    } else if (state.isRecording) {
+        if (wantScreen && !state.isScreenSharing) {
+            await toggleScreenShare({ skipRecModeSync: true, silent: true });
+        }
+        state.sceneShowScreen = wantScreen && Boolean(state.isScreenSharing);
+    } else {
+        if (wantScreen !== Boolean(state.isScreenSharing)) {
+            await toggleScreenShare({ skipRecModeSync: true, silent: true });
+        }
+        state.sceneShowScreen = wantScreen && Boolean(state.isScreenSharing);
+    }
+
+    // Scene Controller dominance: keep "Al Grabar en Video (MP4)" compatible with active scene
+    if (!state.isRecording && !options.skipRecModeSync) {
+        if (state.activeSceneId) {
+            if (wantScreen) state.lastScreenSceneId = state.activeSceneId;
+            else state.lastCameraSceneId = state.activeSceneId;
+        }
+        if (wantScreen) {
+            if (allowScreenShareStart && !state.isScreenSharing) {
+                // Screen picker was cancelled -> keep recording mode safe on camera
+                state.pipRecMode = 'camera';
+                state.outputSource = 'camera';
+            } else {
+                const sceneRec = cfg.pipRecMode;
+                if (sceneRec === 'separate' || state.pipRecMode === 'separate') {
+                    state.pipRecMode = 'separate';
+                } else {
+                    state.pipRecMode = 'full';
+                }
+                state.outputSource = 'screen';
+            }
+        } else {
+            state.pipRecMode = 'camera';
+            state.outputSource = 'camera';
+        }
+        try { localStorage.setItem('edmacam-pip-rec-mode', state.pipRecMode); } catch (_) {}
+    }
+
+    state.bgMode = cfg.bgMode;
+    state.blurAmount = cfg.blurAmount;
+    state.animatedBgType = cfg.animatedBgType;
+    state.activeBgPreset = cfg.activeBgPreset;
+    state.chromaKeyColor = cfg.chromaKeyColor;
+    state.chromaTolerance = cfg.chromaTolerance;
+    state.chromaSmoothness = cfg.chromaSmoothness;
+    state.gradientColors = Array.isArray(cfg.gradientColors) ? [...cfg.gradientColors] : ['#6366f1', '#a855f7'];
+    state.solidBgColor = cfg.solidBgColor;
+    state.glowEnabled = Boolean(cfg.glowEnabled);
+    state.glowColor = cfg.glowColor;
+    state.glowWidth = cfg.glowWidth;
+
+    state.beautyLevel = cfg.beautyLevel;
+    state.activeLUT = cfg.activeLUT;
+    state.brightness = cfg.brightness;
+    state.contrast = cfg.contrast;
+    state.saturation = cfg.saturation;
+    state.temperature = cfg.temperature;
+    state.vignette = cfg.vignette;
+
+    state.cameraPipActive = Boolean(cfg.cameraPipActive);
+    state.pipSize = cfg.pipSize;
+    state.pipShape = cfg.pipShape;
+    state.pipPosition = cfg.pipPosition;
+    state.pipCustomPos = cfg.pipCustomPos
+        ? { ...cfg.pipCustomPos }
+        : (cfg.pipPosition === 'custom' ? { normX: 0.92, normY: 0.92 } : null);
+    state.pipBorderColor = cfg.pipBorderColor;
+    state.pipBorderMode = cfg.pipBorderMode;
+    state.pipBorderWidth = cfg.pipBorderWidth;
+    state.pipRainbowBorder = state.pipBorderMode === 'argb';
+    state.pipVoiceReactive = Boolean(cfg.pipVoiceReactive);
+    state.pipVoiceStyle = cfg.pipVoiceStyle || 'border';
+
+    if (!skipCameraStart && state.pipVoiceReactive && (!state.micStream || !state.audioAnalyser)) {
+        setupMicrophone().catch(() => {});
+    }
+
+    if (cfg.transformTarget === 'pip' || cfg.transformTarget === 'both' || cfg.transformTarget === 'main') {
+        state.transformTarget = cfg.transformTarget;
+    }
+    state.zoom = cfg.zoom;
+    state.flipH = Boolean(cfg.flipH);
+    state.flipV = Boolean(cfg.flipV);
+    state.rotation = cfg.rotation;
+    state.pipZoom = cfg.pipZoom;
+    state.pipFlipH = Boolean(cfg.pipFlipH);
+    state.pipFlipV = Boolean(cfg.pipFlipV);
+    state.pipRotation = cfg.pipRotation;
+
+    state.lowerThirdsActive = Boolean(cfg.lowerThirdsActive);
+    state.emojiMaskActive = Boolean(cfg.emojiMaskActive);
+    if (!skipCameraStart && state.emojiMaskActive && !state.isFaceDetectorReady) {
+        initFaceDetector();
+    }
+    state.prompterActive = Boolean(cfg.prompterActive);
+
+    // Full studio preferences (only overwritten when explicitly present in rawCfg)
+    if (rawCfg && typeof rawCfg === 'object') {
+        if (allowScreenShareStart === false && 'pipRecMode' in rawCfg && (rawCfg.pipRecMode === 'full' || rawCfg.pipRecMode === 'camera' || rawCfg.pipRecMode === 'separate')) {
+            state.pipRecMode = rawCfg.pipRecMode;
+            try { localStorage.setItem('edmacam-pip-rec-mode', state.pipRecMode); } catch (_) {}
+        }
+        if (allowScreenShareStart === false && 'outputSource' in rawCfg && (rawCfg.outputSource === 'camera' || rawCfg.outputSource === 'screen')) {
+            state.outputSource = rawCfg.outputSource;
+        }
+        if ('screenCrop' in rawCfg && rawCfg.screenCrop) {
+            state.screenCrop = sanitizeScreenCrop(rawCfg.screenCrop);
+        }
+        if ('resQuality' in rawCfg && DOM.resQualitySelect && rawCfg.resQuality) {
+            if (Array.from(DOM.resQualitySelect.options).some(o => o.value === rawCfg.resQuality)) {
+                DOM.resQualitySelect.value = rawCfg.resQuality;
+            }
+        }
+        if ('audioDeviceId' in rawCfg) {
+            state.preferredAudioDeviceId = rawCfg.audioDeviceId || '';
+            state.hasSavedAudioPref = true;
+            if (DOM.audioDeviceSelect && Array.from(DOM.audioDeviceSelect.options).some(o => o.value === state.preferredAudioDeviceId)) {
+                DOM.audioDeviceSelect.value = state.preferredAudioDeviceId;
+            }
+        }
+        if ('noiseCancel' in rawCfg && DOM.noiseCancelToggle) {
+            DOM.noiseCancelToggle.checked = Boolean(rawCfg.noiseCancel);
+        }
+        if ('systemAudioVolume' in rawCfg && Number.isFinite(rawCfg.systemAudioVolume)) {
+            state.systemAudioVolume = rawCfg.systemAudioVolume;
+        }
+        if ('ltName' in rawCfg && DOM.ltNameInput) DOM.ltNameInput.value = rawCfg.ltName;
+        if ('ltRole' in rawCfg && DOM.ltRoleInput) DOM.ltRoleInput.value = rawCfg.ltRole;
+        if ('ltSocial' in rawCfg && DOM.ltSocialInput) DOM.ltSocialInput.value = rawCfg.ltSocial;
+        if ('watermarkActive' in rawCfg) state.watermarkActive = Boolean(rawCfg.watermarkActive);
+        if ('watermarkOpacity' in rawCfg && Number.isFinite(rawCfg.watermarkOpacity)) {
+            state.watermarkOpacity = rawCfg.watermarkOpacity;
+        }
+        if ('emojiMaskType' in rawCfg) state.emojiMaskType = rawCfg.emojiMaskType === 'image' ? 'image' : 'emoji';
+        if ('selectedEmoji' in rawCfg && rawCfg.selectedEmoji) state.selectedEmoji = rawCfg.selectedEmoji;
+        if ('selectedMaskImageSrc' in rawCfg && rawCfg.selectedMaskImageSrc) {
+            state.selectedMaskImageSrc = rawCfg.selectedMaskImageSrc;
+            getMaskImage(rawCfg.selectedMaskImageSrc);
+        }
+        if ('emojiScale' in rawCfg && Number.isFinite(rawCfg.emojiScale)) state.emojiScale = rawCfg.emojiScale;
+        if ('emojiWidthScale' in rawCfg && Number.isFinite(rawCfg.emojiWidthScale)) state.emojiWidthScale = rawCfg.emojiWidthScale;
+        if ('emojiOffsetY' in rawCfg && Number.isFinite(rawCfg.emojiOffsetY)) state.emojiOffsetY = rawCfg.emojiOffsetY;
+        if ('emojiAutoTrack' in rawCfg) state.emojiAutoTrack = Boolean(rawCfg.emojiAutoTrack);
+        if ('emojiLipSync' in rawCfg) state.emojiLipSync = Boolean(rawCfg.emojiLipSync);
+        if ('prompterSpeed' in rawCfg && Number.isFinite(rawCfg.prompterSpeed)) state.prompterSpeed = rawCfg.prompterSpeed;
+        if ('prompterFontSize' in rawCfg && Number.isFinite(rawCfg.prompterFontSize)) state.prompterFontSize = rawCfg.prompterFontSize;
+        if ('prompterMirrored' in rawCfg) state.prompterMirrored = Boolean(rawCfg.prompterMirrored);
+        if ('prompterText' in rawCfg && DOM.prompterTextArea && typeof rawCfg.prompterText === 'string') {
+            DOM.prompterTextArea.value = rawCfg.prompterText;
+        }
+    }
+
+    if (cfg.currentRatio && cfg.currentRatio !== state.currentRatio && !state.isRecording) {
+        setAspectRatio(cfg.currentRatio, silent || !allowScreenShareStart);
+    }
+
+    const nextExtraCameras = Array.isArray(cfg.extraCameras)
+        ? cfg.extraCameras.map(c => ({ ...c }))
+        : [];
+    const hasSavedMultiFlag = typeof rawCfg?.multiCamEnabled === 'boolean';
+    state.activeExtraCameras = nextExtraCameras;
+    state.multiCamEnabled = hasSavedMultiFlag
+        ? rawCfg.multiCamEnabled
+        : (nextExtraCameras.length > 0);
+    if (!skipCameraStart || state.isCameraRunning) {
+        syncExtraCameraStreams(state.multiCamEnabled ? state.activeExtraCameras : []);
+    } else if (!state.multiCamEnabled) {
+        stopAllExtraCameraStreams();
+    }
+
+    syncDockControlsFromState();
+    syncFloatingPipState();
+    updateDisplayMode();
+}
+
+function renderSceneControllerUI() {
+    // 1. Quick Stage Switcher Bar
+    if (DOM.sceneBarChips) {
+        DOM.sceneBarChips.innerHTML = '';
+        state.scenes.forEach((scene, index) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `scene-bar-chip${scene.id === state.activeSceneId ? ' active' : ''}`;
+            btn.title = index < 9
+                ? `${scene.name} (Atajo: tecla ${index + 1})`
+                : scene.name;
+
+            if (index < 9) {
+                const hk = document.createElement('span');
+                hk.className = 'scene-bar-hotkey';
+                hk.textContent = String(index + 1);
+                btn.appendChild(hk);
+            }
+
+            const label = document.createElement('span');
+            label.textContent = scene.name;
+            btn.appendChild(label);
+
+            btn.addEventListener('click', () => switchToScene(scene.id));
+            DOM.sceneBarChips.appendChild(btn);
+        });
+    }
+
+    // 2. Full Scene Controller List in Dock
+    if (DOM.sceneControllerList) {
+        DOM.sceneControllerList.innerHTML = '';
+        state.scenes.forEach((scene, index) => {
+            const row = document.createElement('div');
+            row.className = `scene-item${scene.id === state.activeSceneId ? ' active' : ''}`;
+
+            const main = document.createElement('div');
+            main.className = 'scene-item-main';
+
+            const hk = document.createElement('span');
+            hk.className = 'scene-bar-hotkey';
+            hk.textContent = index < 9 ? String(index + 1) : '•';
+            main.appendChild(hk);
+
+            const info = document.createElement('div');
+            info.className = 'scene-item-info';
+
+            if (state.editingSceneId === scene.id) {
+                const input = document.createElement('input');
+                input.type = 'text';
+                input.className = 'pro-input';
+                input.value = scene.name;
+                input.maxLength = 28;
+                input.style.cssText = 'padding: 3px 7px; font-size: 0.76rem; height: 24px;';
+                const commitRename = () => {
+                    const next = input.value.trim();
+                    state.editingSceneId = null;
+                    if (next && next !== scene.name) {
+                        scene.name = next;
+                        saveScenesToStorage();
+                        showToast(`✏️ Escena renombrada a "${next}"`, 'fa-pen');
+                    }
+                    renderSceneControllerUI();
+                };
+                input.addEventListener('click', (ev) => ev.stopPropagation());
+                input.addEventListener('keydown', (ev) => {
+                    if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        commitRename();
+                    } else if (ev.key === 'Escape') {
+                        ev.preventDefault();
+                        state.editingSceneId = null;
+                        renderSceneControllerUI();
+                    }
+                });
+                input.addEventListener('blur', commitRename);
+                info.appendChild(input);
+                requestAnimationFrame(() => {
+                    input.focus();
+                    input.select();
+                });
+            } else {
+                const nameEl = document.createElement('span');
+                nameEl.className = 'scene-item-name';
+                nameEl.textContent = scene.name;
+                info.appendChild(nameEl);
+
+                const tagsEl = document.createElement('span');
+                tagsEl.className = 'scene-item-tags';
+                tagsEl.textContent = getSceneTagsSummary(scene.config || {});
+                info.appendChild(tagsEl);
+
+                main.addEventListener('click', () => switchToScene(scene.id));
+            }
+
+            main.appendChild(info);
+            row.appendChild(main);
+
+            const actions = document.createElement('div');
+            actions.className = 'scene-item-actions';
+
+            const updateBtn = document.createElement('button');
+            updateBtn.type = 'button';
+            updateBtn.className = 'scene-item-action-btn';
+            updateBtn.title = 'Actualizar esta escena con la vista actual';
+            updateBtn.innerHTML = '<i class="fas fa-floppy-disk"></i>';
+            updateBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                updateSceneFromCurrent(scene.id);
+            });
+            actions.appendChild(updateBtn);
+
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'scene-item-action-btn';
+            editBtn.title = 'Editar escena (forma, formato, pantalla y cámaras)';
+            editBtn.innerHTML = '<i class="fas fa-pen"></i>';
+            editBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                openSceneEditorModal(scene.id);
+            });
+            actions.appendChild(editBtn);
+
+            if (state.scenes.length > 1) {
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'scene-item-action-btn delete';
+                delBtn.title = 'Eliminar escena';
+                delBtn.innerHTML = '<i class="fas fa-trash"></i>';
+                delBtn.addEventListener('click', (ev) => {
+                    ev.stopPropagation();
+                    deleteScene(scene.id);
+                });
+                actions.appendChild(delBtn);
+            }
+
+            row.appendChild(actions);
+            DOM.sceneControllerList.appendChild(row);
+        });
+    }
+
+    syncFloatingSceneMenuState();
+}
+
+function syncFloatingSceneMenuState() {
+    if (DOM.floatingSceneMenuToggle) {
+        DOM.floatingSceneMenuToggle.checked = Boolean(state.floatingSceneMenuEnabled);
+    }
+    DOM.toggleFloatingSceneMenuBtn?.classList.toggle('active', Boolean(state.floatingSceneMenuEnabled));
+
+    if (!window.electronAPI?.updateFloatingSceneMenu) return;
+    let recordingElapsedMs = 0;
+    if (state.isRecording) {
+        recordingElapsedMs = state.recordingAccumulatedTime || 0;
+        if (!state.isRecordingPaused && state.recordingSegmentStartTime) {
+            recordingElapsedMs += Math.max(0, Date.now() - state.recordingSegmentStartTime);
+        }
+    }
+    window.electronAPI.updateFloatingSceneMenu({
+        enabled: Boolean(state.floatingSceneMenuEnabled),
+        scenes: state.scenes.map(s => ({ id: s.id, name: s.name })),
+        activeSceneId: state.activeSceneId || '',
+        isRecording: Boolean(state.isRecording),
+        isRecordingPaused: Boolean(state.isRecordingPaused),
+        recordingElapsedMs
+    });
+}
+
+function setFloatingSceneMenuEnabled(enabled, silent = false) {
+    state.floatingSceneMenuEnabled = Boolean(enabled);
+    try {
+        localStorage.setItem('edmacam_floating_scene_menu', String(state.floatingSceneMenuEnabled));
+    } catch (_) { }
+    syncFloatingSceneMenuState();
+    if (!silent) {
+        showToast(
+            state.floatingSceneMenuEnabled
+                ? '🎬 Menú flotante de escenas activado (invisible en el video)'
+                : 'Menú flotante de escenas oculto',
+            'fa-clapperboard'
+        );
+    }
+}
+
+async function switchToScene(sceneId, options = {}) {
+    const scene = state.scenes.find(s => s.id === sceneId);
+    if (!scene) return;
+    state.activeSceneId = scene.id;
+    saveScenesToStorage();
+    renderSceneControllerUI();
+    await applySceneConfig(scene.config, options);
+    saveStudioPrefsToStorage();
+    if (!options.silent) {
+        showToast(`🎬 Escena activa: ${scene.name}`, 'fa-clapperboard');
+    }
+}
+
+// ==================== VISUAL SCENE EDITOR MODAL (WITH MULTI-CAMERA) ====================
+let sceneEditorTargetId = null;
+let sceneEditorDraftConfig = null;
+
+function populateSceneEditorCameraControls() {
+    const cams = getAllAvailableCameras();
+    const total = cams.length;
+
+    if (DOM.sceneEdAvailableCamsBadge) {
+        DOM.sceneEdAvailableCamsBadge.textContent = total === 1
+            ? '1 cámara detectada'
+            : `${total} cámaras disponibles`;
+    }
+
+    if (DOM.sceneEdPrimaryCamSelect) {
+        const curVal = sceneEditorDraftConfig?.primaryCameraId || '';
+        DOM.sceneEdPrimaryCamSelect.innerHTML = '';
+        const autoOpt = document.createElement('option');
+        autoOpt.value = '';
+        autoOpt.textContent = 'Usar cámara activa actual';
+        DOM.sceneEdPrimaryCamSelect.appendChild(autoOpt);
+
+        cams.forEach((cam) => {
+            const opt = document.createElement('option');
+            opt.value = cam.deviceId;
+            opt.textContent = cam.label;
+            DOM.sceneEdPrimaryCamSelect.appendChild(opt);
+        });
+        DOM.sceneEdPrimaryCamSelect.value = cams.some(c => c.deviceId === curVal) ? curVal : '';
+    }
+
+    renderSceneEditorExtraCams();
+}
+
+function getSelectedPrimaryCamIdForEditor() {
+    const chosen = DOM.sceneEdPrimaryCamSelect?.value || '';
+    if (chosen) return chosen;
+    return getActivePrimaryCameraId();
+}
+
+function renderSceneEditorExtraCams() {
+    if (!DOM.sceneEdExtraCamsList || !sceneEditorDraftConfig) return;
+    const cams = getAllAvailableCameras();
+    const primaryId = getSelectedPrimaryCamIdForEditor();
+    const extraAvailable = cams.filter(c => c.deviceId !== primaryId);
+    const list = Array.isArray(sceneEditorDraftConfig.extraCameras) ? sceneEditorDraftConfig.extraCameras : [];
+
+    DOM.sceneEdExtraCamsList.innerHTML = '';
+
+    if (cams.length < 2) {
+        if (DOM.sceneEdAddExtraCamBtn) DOM.sceneEdAddExtraCamBtn.disabled = true;
+        if (DOM.sceneEdExtraCamsHint) {
+            DOM.sceneEdExtraCamsHint.textContent = 'Solo hay 1 cámara detectada por USB. Si tienes otra cámara Wi-Fi en el teléfono, pega su URL abajo para usar ambas a la vez.';
+        }
+    } else {
+        const usedIds = new Set(list.map(item => item.deviceId));
+        const remaining = extraAvailable.filter(c => !usedIds.has(c.deviceId));
+        if (DOM.sceneEdAddExtraCamBtn) DOM.sceneEdAddExtraCamBtn.disabled = remaining.length === 0;
+        if (DOM.sceneEdExtraCamsHint) {
+            DOM.sceneEdExtraCamsHint.textContent = remaining.length > 0
+                ? `Tienes ${cams.length} cámaras listas (${extraAvailable.length} disponible(s) para agregar aquí al mismo tiempo).`
+                : 'Ya agregaste todas las cámaras adicionales disponibles para esta escena.';
+        }
+    }
+
+    list.forEach((extra, idx) => {
+        const row = document.createElement('div');
+        row.className = 'scene-extra-cam-row';
+
+        const top = document.createElement('div');
+        top.className = 'scene-extra-cam-top';
+
+        const camSelect = document.createElement('select');
+        camSelect.className = 'pro-select';
+        camSelect.style.flex = '1';
+        const candidates = extraAvailable.length > 0 ? extraAvailable : cams;
+        candidates.forEach((c) => {
+            const opt = document.createElement('option');
+            opt.value = c.deviceId;
+            opt.textContent = c.label;
+            camSelect.appendChild(opt);
+        });
+        if (candidates.some(c => c.deviceId === extra.deviceId)) {
+            camSelect.value = extra.deviceId;
+        } else if (candidates[0]) {
+            extra.deviceId = candidates[0].deviceId;
+            camSelect.value = extra.deviceId;
+        }
+        camSelect.addEventListener('change', () => {
+            extra.deviceId = camSelect.value;
+            renderSceneEditorExtraCams();
+        });
+        top.appendChild(camSelect);
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'scene-item-action-btn delete';
+        removeBtn.title = 'Quitar cámara adicional';
+        removeBtn.innerHTML = '<i class="fas fa-xmark"></i>';
+        removeBtn.addEventListener('click', () => {
+            sceneEditorDraftConfig.extraCameras.splice(idx, 1);
+            renderSceneEditorExtraCams();
+        });
+        top.appendChild(removeBtn);
+        row.appendChild(top);
+
+        const opts = document.createElement('div');
+        opts.className = 'scene-extra-cam-opts';
+
+        const shapeSel = document.createElement('select');
+        shapeSel.className = 'pro-select';
+        shapeSel.innerHTML = `
+            <option value="rounded">Cápsula Redondeada (16:9)</option>
+            <option value="vertical">Vertical 9:16</option>
+            <option value="circle">Círculo Flotante</option>
+            <option value="rectangle">Rectángulo 16:9</option>
+            <option value="square">Cuadrado 1:1</option>
+        `;
+        shapeSel.value = extra.shape || 'rounded';
+        shapeSel.addEventListener('change', () => { extra.shape = shapeSel.value; });
+        opts.appendChild(shapeSel);
+
+        const posSel = document.createElement('select');
+        posSel.className = 'pro-select';
+        posSel.innerHTML = `
+            <option value="bottom-left">Inferior Izquierda</option>
+            <option value="bottom-right">Inferior Derecha</option>
+            <option value="top-left">Superior Izquierda</option>
+            <option value="top-right">Superior Derecha</option>
+            <option value="center">Centro</option>
+        `;
+        posSel.value = extra.position || 'bottom-left';
+        posSel.addEventListener('change', () => { extra.position = posSel.value; });
+        opts.appendChild(posSel);
+
+        const borderSel = document.createElement('select');
+        borderSel.className = 'pro-select';
+        borderSel.innerHTML = `
+            <option value="solid">Borde Sólido</option>
+            <option value="argb">Borde ARGB</option>
+            <option value="cyber">Borde Cyber</option>
+            <option value="pulse">Borde Pulso</option>
+            <option value="none">Sin Borde</option>
+        `;
+        borderSel.value = extra.borderMode || 'solid';
+        borderSel.addEventListener('change', () => { extra.borderMode = borderSel.value; });
+        opts.appendChild(borderSel);
+
+        const sizeWrap = document.createElement('div');
+        sizeWrap.style.cssText = 'display: flex; align-items: center; gap: 6px;';
+        const sizeSlider = document.createElement('input');
+        sizeSlider.type = 'range';
+        sizeSlider.className = 'pro-slider';
+        sizeSlider.min = '12';
+        sizeSlider.max = '50';
+        sizeSlider.value = String(extra.size || 22);
+        sizeSlider.style.flex = '1';
+        const sizeBadge = document.createElement('span');
+        sizeBadge.className = 'slider-val-badge';
+        sizeBadge.textContent = `${extra.size || 22}%`;
+        sizeSlider.addEventListener('input', () => {
+            extra.size = parseInt(sizeSlider.value, 10) || 22;
+            sizeBadge.textContent = `${extra.size}%`;
+        });
+        sizeWrap.appendChild(sizeSlider);
+        sizeWrap.appendChild(sizeBadge);
+        opts.appendChild(sizeWrap);
+
+        row.appendChild(opts);
+        DOM.sceneEdExtraCamsList.appendChild(row);
+    });
+}
+
+function closeSceneEditorModal() {
+    DOM.sceneEditorModal?.classList.remove('active');
+    sceneEditorTargetId = null;
+    sceneEditorDraftConfig = null;
+}
+
+async function openSceneEditorModal(sceneId = null, suggestedName = '') {
+    if (!state.availableVideoInputs || state.availableVideoInputs.length === 0) {
+        await populateDevices();
+    }
+
+    const existing = sceneId ? state.scenes.find(s => s.id === sceneId) : null;
+    sceneEditorTargetId = existing ? existing.id : null;
+    sceneEditorDraftConfig = existing
+        ? {
+            ...createBaseSceneDefaults(),
+            ...(existing.config || {}),
+            multiCamEnabled: typeof existing.config?.multiCamEnabled === 'boolean'
+                ? existing.config.multiCamEnabled
+                : Boolean(Array.isArray(existing.config?.extraCameras) && existing.config.extraCameras.length > 0),
+            extraCameras: Array.isArray(existing.config?.extraCameras)
+                ? existing.config.extraCameras.map(c => ({ ...c }))
+                : []
+        }
+        : captureCurrentSceneConfig();
+
+    const defaultName = existing
+        ? existing.name
+        : ((suggestedName || DOM.newSceneNameInput?.value || '').trim() || `Escena ${state.scenes.length + 1}`);
+
+    if (DOM.sceneEdModalTitle) {
+        DOM.sceneEdModalTitle.textContent = existing ? `Editar Escena: ${existing.name}` : 'Crear Nueva Escena';
+    }
+    if (DOM.sceneEdSaveLabel) {
+        DOM.sceneEdSaveLabel.textContent = existing ? 'Guardar y Aplicar' : 'Crear y Activar Escena';
+    }
+    if (DOM.sceneEdNameInput) DOM.sceneEdNameInput.value = defaultName.slice(0, 28);
+    if (DOM.sceneEdRatioSelect) DOM.sceneEdRatioSelect.value = sceneEditorDraftConfig.currentRatio || '16:9';
+    if (DOM.sceneEdBgModeSelect) DOM.sceneEdBgModeSelect.value = sceneEditorDraftConfig.bgMode || 'none';
+    if (DOM.sceneEdScreenToggle) DOM.sceneEdScreenToggle.checked = Boolean(sceneEditorDraftConfig.isScreenSharing);
+    if (DOM.sceneEdPipToggle) DOM.sceneEdPipToggle.checked = Boolean(sceneEditorDraftConfig.cameraPipActive);
+    if (DOM.sceneEdPipOptions) DOM.sceneEdPipOptions.style.display = sceneEditorDraftConfig.cameraPipActive ? 'grid' : 'none';
+    if (DOM.sceneEdPipShapeSelect) DOM.sceneEdPipShapeSelect.value = sceneEditorDraftConfig.pipShape || 'rounded';
+    if (DOM.sceneEdPipPosSelect) DOM.sceneEdPipPosSelect.value = sceneEditorDraftConfig.pipPosition || 'bottom-right';
+    if (DOM.sceneEdPipSizeSlider) DOM.sceneEdPipSizeSlider.value = String(sceneEditorDraftConfig.pipSize || 28);
+    if (DOM.sceneEdPipSizeBadge) DOM.sceneEdPipSizeBadge.textContent = `${sceneEditorDraftConfig.pipSize || 28}%`;
+    if (DOM.sceneEdPipBorderSelect) DOM.sceneEdPipBorderSelect.value = sceneEditorDraftConfig.pipBorderMode || 'solid';
+    if (DOM.sceneEdPipVoiceToggle) DOM.sceneEdPipVoiceToggle.checked = Boolean(sceneEditorDraftConfig.pipVoiceReactive);
+    if (DOM.sceneEdPipVoiceStyleSelect) DOM.sceneEdPipVoiceStyleSelect.value = sceneEditorDraftConfig.pipVoiceStyle || 'border';
+    if (DOM.sceneEdPipVoiceStyleGroup) DOM.sceneEdPipVoiceStyleGroup.style.display = sceneEditorDraftConfig.pipVoiceReactive ? 'flex' : 'none';
+    const multiCamOn = Boolean(sceneEditorDraftConfig.multiCamEnabled);
+    if (DOM.sceneEdMultiCamToggle) DOM.sceneEdMultiCamToggle.checked = multiCamOn;
+    if (DOM.sceneEdMultiCamOptions) DOM.sceneEdMultiCamOptions.style.display = multiCamOn ? 'flex' : 'none';
+
+    populateSceneEditorCameraControls();
+    DOM.sceneEditorModal?.classList.add('active');
+    requestAnimationFrame(() => DOM.sceneEdNameInput?.focus());
+}
+
+async function saveSceneFromEditor() {
+    if (!sceneEditorDraftConfig) return;
+    const finalName = (DOM.sceneEdNameInput?.value || '').trim().slice(0, 28)
+        || `Escena ${state.scenes.length + 1}`;
+    const nextPipPosition = DOM.sceneEdPipPosSelect?.value || 'bottom-right';
+    const nextPipCustomPos = nextPipPosition === 'custom'
+        ? (sceneEditorDraftConfig.pipCustomPos ? { ...sceneEditorDraftConfig.pipCustomPos } : { normX: 0.92, normY: 0.92 })
+        : null;
+
+    const nextScreenSharing = Boolean(DOM.sceneEdScreenToggle?.checked);
+    const nextConfig = {
+        ...sceneEditorDraftConfig,
+        currentRatio: DOM.sceneEdRatioSelect?.value || '16:9',
+        bgMode: DOM.sceneEdBgModeSelect?.value || 'none',
+        isScreenSharing: nextScreenSharing,
+        pipRecMode: nextScreenSharing ? (state.pipRecMode === 'separate' ? 'separate' : 'full') : 'camera',
+        primaryCameraId: DOM.sceneEdPrimaryCamSelect?.value || '',
+        cameraPipActive: Boolean(DOM.sceneEdPipToggle?.checked),
+        pipShape: DOM.sceneEdPipShapeSelect?.value || 'rounded',
+        pipPosition: nextPipPosition,
+        pipCustomPos: nextPipCustomPos,
+        pipSize: parseInt(DOM.sceneEdPipSizeSlider?.value || '28', 10) || 28,
+        pipBorderMode: DOM.sceneEdPipBorderSelect?.value || 'solid',
+        pipVoiceReactive: Boolean(DOM.sceneEdPipVoiceToggle?.checked),
+        pipVoiceStyle: DOM.sceneEdPipVoiceStyleSelect?.value || 'border',
+        multiCamEnabled: Boolean(DOM.sceneEdMultiCamToggle?.checked),
+        extraCameras: Array.isArray(sceneEditorDraftConfig.extraCameras)
+            ? sceneEditorDraftConfig.extraCameras.map(c => ({ ...c }))
+            : []
+    };
+
+    let targetSceneId = sceneEditorTargetId;
+    if (targetSceneId) {
+        const existing = state.scenes.find(s => s.id === targetSceneId);
+        if (existing) {
+            existing.name = finalName;
+            existing.config = nextConfig;
+        }
+    } else {
+        const created = {
+            id: `scene_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: finalName,
+            config: nextConfig
+        };
+        state.scenes.push(created);
+        targetSceneId = created.id;
+        if (DOM.newSceneNameInput) DOM.newSceneNameInput.value = '';
+    }
+
+    closeSceneEditorModal();
+    saveScenesToStorage();
+    renderSceneControllerUI();
+
+    if (targetSceneId) {
+        await switchToScene(targetSceneId, { silent: true });
+    }
+    showToast(`✅ Escena "${finalName}" guardada y aplicada`, 'fa-clapperboard');
+}
+
+function saveNewScene(customName) {
+    openSceneEditorModal(null, customName || '');
+}
+
+function updateSceneFromCurrent(sceneId) {
+    const targetId = sceneId || state.activeSceneId;
+    const scene = state.scenes.find(s => s.id === targetId);
+    if (!scene) return;
+    scene.config = captureCurrentSceneConfig();
+    state.activeSceneId = scene.id;
+    saveScenesToStorage();
+    saveStudioPrefsToStorage();
+    renderSceneControllerUI();
+    showToast(`💾 Escena "${scene.name}" actualizada`, 'fa-floppy-disk');
+}
+
+function deleteScene(sceneId) {
+    if (state.scenes.length <= 1) {
+        showToast('Debe quedar al menos una escena activa', 'fa-circle-info');
+        return;
+    }
+    const idx = state.scenes.findIndex(s => s.id === sceneId);
+    if (idx === -1) return;
+    const removed = state.scenes[idx];
+    state.scenes.splice(idx, 1);
+    if (state.activeSceneId === sceneId) {
+        const nextScene = state.scenes[Math.max(0, idx - 1)] || state.scenes[0];
+        state.activeSceneId = nextScene.id;
+    }
+    saveScenesToStorage();
+    renderSceneControllerUI();
+    showToast(`🗑️ Escena "${removed.name}" eliminada`, 'fa-trash');
+}
+
+function resetDefaultScenes() {
+    if (!confirm('¿Restaurar las escenas base predeterminadas?')) return;
+    state.scenes = getDefaultScenes();
+    state.activeSceneId = state.scenes[0].id;
+    state.editingSceneId = null;
+    saveScenesToStorage();
+    renderSceneControllerUI();
+    showToast('Escenas base restauradas', 'fa-rotate-left');
+}
+
+async function initSceneController() {
+    loadScenesFromStorage();
+    const savedPrefs = loadStudioPrefsFromStorage();
+    if (savedPrefs && savedPrefs.activeSceneId && state.scenes.some(s => s.id === savedPrefs.activeSceneId)) {
+        state.activeSceneId = savedPrefs.activeSceneId;
+    }
+    const activeScene = state.scenes.find(s => s.id === state.activeSceneId) || state.scenes[0];
+    const startupConfig = savedPrefs || activeScene?.config;
+    if (startupConfig) {
+        await applySceneConfig(startupConfig, {
+            allowScreenShareStart: false,
+            skipCameraStart: true,
+            silent: true
+        });
+    }
+    renderSceneControllerUI();
+}
+
 function applyScenePreset(sceneName) {
-    switch (sceneName) {
-        case 'streamer':
-            state.bgMode = 'animated';
-            state.animatedBgType = 'cyberpunk';
-            DOM.bgModeSelect.value = 'animated';
-            DOM.blurControls.style.display = 'none';
-            DOM.animatedBgControls.style.display = 'block';
-            state.glowEnabled = true;
-            DOM.glowToggle.checked = true;
-            DOM.glowOptions.style.display = 'flex';
-            state.glowColor = '#06b6d4';
-            setAspectRatio('16:9');
-            showToast('Escena: Streamer Pro');
-            break;
-
-        case 'meeting':
-            state.bgMode = 'blur';
-            state.blurAmount = 14;
-            DOM.bgModeSelect.value = 'blur';
-            DOM.blurControls.style.display = 'block';
-            DOM.animatedBgControls.style.display = 'none';
-            state.glowEnabled = false;
-            DOM.glowToggle.checked = false;
-            DOM.glowOptions.style.display = 'none';
-            setAspectRatio('16:9');
-            showToast('Escena: Reunión Formal');
-            break;
-
-        case 'tiktok':
-            state.bgMode = 'none';
-            DOM.bgModeSelect.value = 'none';
-            setAspectRatio('9:16');
-            showToast('Escena: Reels / TikTok 9:16');
-            break;
-
-        case 'podcast':
-            state.bgMode = 'animated';
-            state.animatedBgType = 'bokeh';
-            DOM.bgModeSelect.value = 'animated';
-            setAspectRatio('16:9');
-            showToast('Escena: Podcast Studio');
-            break;
+    const presetMap = {
+        streamer: 'scene_streamer',
+        meeting: 'scene_cam_full',
+        tiktok: 'scene_reels',
+        podcast: 'scene_podcast'
+    };
+    const mappedId = presetMap[sceneName];
+    if (mappedId && state.scenes.some(s => s.id === mappedId)) {
+        switchToScene(mappedId);
+        return;
     }
     updateDisplayMode();
 }
 
-// ==================== VIRTUAL CAMERA OUTPUT (FOR FILMORA / ZOOM / MEET) ====================
-async function installVirtualCameraDriver() {
-    if (!window.electronAPI || !window.electronAPI.installVirtualCamDriver) {
+// ==================== EDMACAM PRO OUTPUT DEVICE STREAMING ====================
+async function installOutputDriver() {
+    if (!window.electronAPI || !window.electronAPI.installOutputDriver) {
         showToast('Disponible en la aplicación de escritorio instalable', 'fa-shield-halved');
         return;
     }
-    showToast('Iniciando instalación del Driver de Cámara Virtual... Confirma el permiso de Administrador de Windows', 'fa-shield-halved');
+    showToast('Registrando dispositivo como "edmacam PRO"... Confirma el permiso de Administrador', 'fa-shield-halved');
     try {
-        const res = await window.electronAPI.installVirtualCamDriver();
+        const res = await window.electronAPI.installOutputDriver();
         if (res.success) {
-            showToast('✅ Driver de Cámara Virtual instalado con éxito. Ya puedes transmitir a Filmora', 'fa-circle-check');
+            showToast('✅ Dispositivo registrado como "edmacam PRO". Reinicia la app externa para verlo.', 'fa-circle-check');
+            startOutputStreamBridge();
         } else {
-            showToast('Instalación cancelada o error: ' + (res.error || 'UAC'), 'fa-triangle-exclamation');
+            showToast('Registro cancelado o error: ' + (res.error || 'UAC'), 'fa-triangle-exclamation');
         }
-    } catch (e) {
-        showToast('Error al ejecutar instalador de cámara virtual', 'fa-triangle-exclamation');
+    } catch (_) {
+        showToast('Error al registrar el dispositivo de salida', 'fa-triangle-exclamation');
     }
 }
 
-let vcamReconnectTimeout = null;
+let outputReconnectTimeout = null;
 
-async function startVirtualCamera() {
-    // 1. Ensure Electron bridge process is running in main process
-    if (window.electronAPI && window.electronAPI.startVirtualCamBridge) {
+async function startOutputStreamBridge() {
+    if (window.electronAPI && window.electronAPI.startOutputStreamBridge) {
         try {
-            await window.electronAPI.startVirtualCamBridge();
+            await window.electronAPI.startOutputStreamBridge();
         } catch (_) { }
     }
 
-    if (state.vcamWs && (state.vcamWs.readyState === WebSocket.OPEN || state.vcamWs.readyState === WebSocket.CONNECTING)) {
+    if (state.outputWs && (state.outputWs.readyState === WebSocket.OPEN || state.outputWs.readyState === WebSocket.CONNECTING)) {
         return;
     }
 
     function attemptConnect() {
-        if (state.vcamWs && state.vcamWs.readyState === WebSocket.OPEN) return;
+        if (state.outputWs && state.outputWs.readyState === WebSocket.OPEN) return;
 
         try {
             const ws = new WebSocket('ws://127.0.0.1:9876');
             ws.binaryType = 'blob';
 
             ws.onopen = () => {
-                state.vcamWs = ws;
-                state.isVirtualCamRunning = true;
-                updateVirtualCamUI(true);
-                console.log('🎥 [VirtualCam] Transmisión DirectShow conectada en segundo plano para Filmora');
+                state.outputWs = ws;
+                state.isOutputStreamRunning = true;
+                updateOutputStreamUI(true);
+                updateDisplayMode();
             };
 
             ws.onerror = () => {
-                state.isVirtualCamRunning = false;
-                updateVirtualCamUI(false);
+                state.isOutputStreamRunning = false;
+                updateOutputStreamUI(false);
+                updateDisplayMode();
             };
 
             ws.onclose = () => {
-                state.isVirtualCamRunning = false;
-                state.vcamWs = null;
-                updateVirtualCamUI(false);
-                if (!vcamReconnectTimeout) {
-                    vcamReconnectTimeout = setTimeout(() => {
-                        vcamReconnectTimeout = null;
+                state.isOutputStreamRunning = false;
+                state.outputWs = null;
+                updateOutputStreamUI(false);
+                updateDisplayMode();
+                if (!outputReconnectTimeout) {
+                    outputReconnectTimeout = setTimeout(() => {
+                        outputReconnectTimeout = null;
                         attemptConnect();
                     }, 2500);
                 }
             };
         } catch (_) {
-            state.isVirtualCamRunning = false;
-            updateVirtualCamUI(false);
-            if (!vcamReconnectTimeout) {
-                vcamReconnectTimeout = setTimeout(() => {
-                    vcamReconnectTimeout = null;
+            state.isOutputStreamRunning = false;
+            updateOutputStreamUI(false);
+            if (!outputReconnectTimeout) {
+                outputReconnectTimeout = setTimeout(() => {
+                    outputReconnectTimeout = null;
                     attemptConnect();
                 }, 2500);
             }
@@ -4436,43 +6936,176 @@ async function startVirtualCamera() {
     attemptConnect();
 }
 
-function updateVirtualCamUI(isRunning) {
-    if (DOM.vcamTopBadge) {
-        DOM.vcamTopBadge.style.background = isRunning ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)';
-        DOM.vcamTopBadge.style.borderColor = isRunning ? 'rgba(34, 197, 94, 0.4)' : 'rgba(234, 179, 8, 0.4)';
-        DOM.vcamTopBadge.style.color = isRunning ? '#22c55e' : '#eab308';
+function updateOutputStreamUI(isRunning) {
+    const enabled = state.outputStreamEnabled !== false;
+    if (DOM.streamOutTopBadge) {
+        if (!enabled) {
+            DOM.streamOutTopBadge.style.background = 'rgba(148, 163, 184, 0.14)';
+            DOM.streamOutTopBadge.style.borderColor = 'rgba(148, 163, 184, 0.38)';
+            DOM.streamOutTopBadge.style.color = '#94a3b8';
+        } else {
+            DOM.streamOutTopBadge.style.background = isRunning ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)';
+            DOM.streamOutTopBadge.style.borderColor = isRunning ? 'rgba(34, 197, 94, 0.4)' : 'rgba(234, 179, 8, 0.4)';
+            DOM.streamOutTopBadge.style.color = isRunning ? '#22c55e' : '#eab308';
+        }
     }
-    if (DOM.vcamTopDot) {
-        DOM.vcamTopDot.className = isRunning ? 'fas fa-circle-check' : 'fas fa-circle-notch fa-spin';
-        DOM.vcamTopDot.style.color = isRunning ? '#22c55e' : '#eab308';
+    if (DOM.streamOutTopDot) {
+        if (!enabled) {
+            DOM.streamOutTopDot.className = 'fas fa-circle-pause';
+            DOM.streamOutTopDot.style.color = '#94a3b8';
+        } else {
+            DOM.streamOutTopDot.className = isRunning ? 'fas fa-circle-check' : 'fas fa-circle-notch fa-spin';
+            DOM.streamOutTopDot.style.color = isRunning ? '#22c55e' : '#eab308';
+        }
     }
-    if (DOM.vcamTopText) {
-        DOM.vcamTopText.textContent = isRunning ? 'Filmora: Listo' : 'Filmora: Conectando...';
+    if (DOM.streamOutTopText) {
+        DOM.streamOutTopText.textContent = !enabled ? 'Salida Pausada' : (isRunning ? 'Transmitiendo' : 'Conectando...');
     }
 }
 
 // ==================== EVENT LISTENERS SETUP ====================
 function setupEventListeners() {
     // Navigation Tabs
+    function activateDockTab(targetTab) {
+        DOM.dockTabBtns.forEach(b => b.classList.toggle('active', b.dataset.tab === targetTab));
+        DOM.panelSections.forEach(p => p.classList.toggle('active', p.id === `tab-${targetTab}`));
+    }
+
     DOM.dockTabBtns.forEach(btn => {
         btn.addEventListener('click', () => {
-            const targetTab = btn.dataset.tab;
-            DOM.dockTabBtns.forEach(b => b.classList.remove('active'));
-            DOM.panelSections.forEach(p => p.classList.remove('active'));
-
-            btn.classList.add('active');
-            const targetSection = document.getElementById(`tab-${targetTab}`);
-            if (targetSection) targetSection.classList.add('active');
+            activateDockTab(btn.dataset.tab);
         });
     });
 
-    // Scene Presets
-    document.querySelectorAll('[data-scene]').forEach(chip => {
-        chip.addEventListener('click', () => {
-            document.querySelectorAll('[data-scene]').forEach(c => c.classList.remove('active'));
-            chip.classList.add('active');
-            applyScenePreset(chip.dataset.scene);
+    // Scene Controller Events
+    DOM.saveNewSceneBtn?.addEventListener('click', () => saveNewScene());
+    DOM.newSceneNameInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            saveNewScene();
+        }
+    });
+    DOM.resetScenesBtn?.addEventListener('click', resetDefaultScenes);
+    DOM.quickSaveSceneBtn?.addEventListener('click', () => saveNewScene());
+    DOM.quickUpdateSceneBtn?.addEventListener('click', () => updateSceneFromCurrent());
+    DOM.manageScenesBtn?.addEventListener('click', () => {
+        activateDockTab('backgrounds');
+        DOM.newSceneNameInput?.focus();
+    });
+    DOM.toggleFloatingSceneMenuBtn?.addEventListener('click', () => {
+        setFloatingSceneMenuEnabled(!state.floatingSceneMenuEnabled);
+    });
+    DOM.floatingSceneMenuToggle?.addEventListener('change', (e) => {
+        setFloatingSceneMenuEnabled(e.target.checked);
+    });
+
+    // Scene Editor Modal Listeners
+    DOM.closeSceneEdBtn?.addEventListener('click', closeSceneEditorModal);
+    DOM.sceneEdCancelBtn?.addEventListener('click', closeSceneEditorModal);
+    DOM.sceneEditorModal?.addEventListener('click', (e) => {
+        if (e.target === DOM.sceneEditorModal) closeSceneEditorModal();
+    });
+    DOM.sceneEdPipToggle?.addEventListener('change', (e) => {
+        if (DOM.sceneEdPipOptions) {
+            DOM.sceneEdPipOptions.style.display = e.target.checked ? 'grid' : 'none';
+        }
+    });
+    DOM.sceneEdScreenToggle?.addEventListener('change', (e) => {
+        // When turning on desktop screen inside editor, enable PiP automatically if it was off
+        if (e.target.checked && DOM.sceneEdPipToggle && !DOM.sceneEdPipToggle.checked) {
+            DOM.sceneEdPipToggle.checked = true;
+            if (DOM.sceneEdPipOptions) DOM.sceneEdPipOptions.style.display = 'grid';
+        }
+    });
+    DOM.sceneEdPipSizeSlider?.addEventListener('input', (e) => {
+        if (DOM.sceneEdPipSizeBadge) DOM.sceneEdPipSizeBadge.textContent = `${e.target.value}%`;
+    });
+    DOM.sceneEdPipVoiceToggle?.addEventListener('change', (e) => {
+        if (DOM.sceneEdPipVoiceStyleGroup) {
+            DOM.sceneEdPipVoiceStyleGroup.style.display = e.target.checked ? 'flex' : 'none';
+        }
+    });
+    DOM.sceneEdMultiCamToggle?.addEventListener('change', (e) => {
+        if (!sceneEditorDraftConfig) return;
+        const enabled = Boolean(e.target.checked);
+        sceneEditorDraftConfig.multiCamEnabled = enabled;
+        if (DOM.sceneEdMultiCamOptions) DOM.sceneEdMultiCamOptions.style.display = enabled ? 'flex' : 'none';
+    });
+    DOM.sceneEdPrimaryCamSelect?.addEventListener('change', () => {
+        renderSceneEditorExtraCams();
+    });
+    DOM.sceneEdRefreshCamsBtn?.addEventListener('click', async () => {
+        await populateDevices();
+        populateSceneEditorCameraControls();
+        showToast(`📷 ${getAllAvailableCameras().length} cámara(s) disponible(s)`, 'fa-video');
+    });
+    DOM.sceneEdAddExtraCamBtn?.addEventListener('click', () => {
+        if (!sceneEditorDraftConfig) return;
+        const primaryId = getSelectedPrimaryCamIdForEditor();
+        const usedIds = new Set((sceneEditorDraftConfig.extraCameras || []).map(c => c.deviceId));
+        const nextCam = getAllAvailableCameras().find(c => c.deviceId !== primaryId && !usedIds.has(c.deviceId));
+        if (!nextCam) return;
+        const defaultPositions = ['bottom-left', 'top-left', 'top-right', 'center'];
+        const nextPos = defaultPositions[(sceneEditorDraftConfig.extraCameras || []).length % defaultPositions.length];
+        if (!Array.isArray(sceneEditorDraftConfig.extraCameras)) sceneEditorDraftConfig.extraCameras = [];
+        sceneEditorDraftConfig.multiCamEnabled = true;
+        if (DOM.sceneEdMultiCamToggle) DOM.sceneEdMultiCamToggle.checked = true;
+        if (DOM.sceneEdMultiCamOptions) DOM.sceneEdMultiCamOptions.style.display = 'flex';
+        sceneEditorDraftConfig.extraCameras.push({
+            deviceId: nextCam.deviceId,
+            shape: 'rounded',
+            position: nextPos,
+            size: 22,
+            borderMode: 'argb',
+            borderColor: '#06b6d4',
+            borderWidth: 4
         });
+        renderSceneEditorExtraCams();
+    });
+    DOM.sceneEdAddIpCamBtn?.addEventListener('click', () => {
+        if (!sceneEditorDraftConfig) return;
+        const rawUrl = DOM.sceneEdCustomIpInput?.value?.trim();
+        if (!rawUrl) {
+            showToast('Escribe la URL de la cámara Wi-Fi (ej: http://192.168.1.50:8080/video)', 'fa-wifi');
+            return;
+        }
+        const entry = registerDiscoveredIpCamera(rawUrl);
+        if (!entry) return;
+        if (DOM.sceneEdCustomIpInput) DOM.sceneEdCustomIpInput.value = '';
+        if (!Array.isArray(sceneEditorDraftConfig.extraCameras)) sceneEditorDraftConfig.extraCameras = [];
+        sceneEditorDraftConfig.multiCamEnabled = true;
+        if (DOM.sceneEdMultiCamToggle) DOM.sceneEdMultiCamToggle.checked = true;
+        if (DOM.sceneEdMultiCamOptions) DOM.sceneEdMultiCamOptions.style.display = 'flex';
+        if (entry.deviceId !== getSelectedPrimaryCamIdForEditor() && !sceneEditorDraftConfig.extraCameras.some(c => c.deviceId === entry.deviceId)) {
+            const defaultPositions = ['bottom-left', 'top-left', 'top-right', 'center'];
+            sceneEditorDraftConfig.extraCameras.push({
+                deviceId: entry.deviceId,
+                shape: 'rounded',
+                position: defaultPositions[sceneEditorDraftConfig.extraCameras.length % defaultPositions.length],
+                size: 24,
+                borderMode: 'argb',
+                borderColor: '#06b6d4',
+                borderWidth: 4
+            });
+        }
+        populateSceneEditorCameraControls();
+        showToast(`📱 Cámara Wi-Fi agregada a la escena: ${entry.url}`, 'fa-wifi');
+    });
+    DOM.sceneEdCustomIpInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            DOM.sceneEdAddIpCamBtn?.click();
+        }
+    });
+    DOM.sceneEdSaveBtn?.addEventListener('click', saveSceneFromEditor);
+    DOM.sceneEdNameInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            saveSceneFromEditor();
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            closeSceneEditorModal();
+        }
     });
 
     // Background Mode Selector
@@ -4614,7 +7247,7 @@ function setupEventListeners() {
         showToast('Ajustes restablecidos');
     });
 
-    // Lower Thirds (Rendered directly on Canvas for recording, stream & Filmora)
+    // Lower Thirds (Rendered directly on Canvas for recording and stream)
     DOM.lowerThirdsToggle?.addEventListener('change', (e) => {
         state.lowerThirdsActive = e.target.checked;
         DOM.lowerThirdsInputs.style.display = state.lowerThirdsActive ? 'flex' : 'none';
@@ -4630,7 +7263,7 @@ function setupEventListeners() {
         DOM.ltSocialText.textContent = (e.target.value || 'edmacampro').replace('@', '');
     });
 
-    // Watermark Logo (Rendered directly on Canvas for recording, stream & Filmora)
+    // Watermark Logo (Rendered directly on Canvas for recording and stream)
     DOM.watermarkToggle?.addEventListener('change', (e) => {
         state.watermarkActive = e.target.checked;
         DOM.watermarkInputs.style.display = state.watermarkActive ? 'flex' : 'none';
@@ -4703,7 +7336,12 @@ function setupEventListeners() {
             DOM.pipBorderWidthGroup.style.opacity = mode === 'none' ? '0.45' : '1';
             DOM.pipBorderWidthGroup.style.pointerEvents = mode === 'none' ? 'none' : 'auto';
         }
+        if (DOM.pipVoiceReactiveGroup) {
+            DOM.pipVoiceReactiveGroup.style.opacity = '1';
+            DOM.pipVoiceReactiveGroup.style.pointerEvents = 'auto';
+        }
     }
+    refreshPipBorderUIFn = updatePipBorderUI;
     updatePipBorderUI();
 
     DOM.pipBorderColor?.addEventListener('input', (e) => {
@@ -4742,38 +7380,182 @@ function setupEventListeners() {
         syncFloatingPipState();
     });
 
+    DOM.pipVoiceReactiveToggle?.addEventListener('change', (e) => {
+        state.pipVoiceReactive = Boolean(e.target.checked);
+        if (DOM.pipVoiceStyleGroup) {
+            DOM.pipVoiceStyleGroup.style.display = state.pipVoiceReactive ? 'flex' : 'none';
+        }
+        if (state.pipVoiceReactive) {
+            if (state.pipBorderMode === 'none' && (state.pipVoiceStyle || 'border') === 'border') {
+                state.pipBorderMode = 'argb';
+                state.pipRainbowBorder = true;
+                updatePipBorderUI();
+            }
+            if (!state.micStream || !state.audioAnalyser) {
+                setupMicrophone().catch(() => {});
+            }
+            showToast('🎙️ Reacción al micrófono activada', 'fa-microphone-lines');
+        } else {
+            showToast('Reacción al micrófono desactivada', 'fa-palette');
+        }
+        syncFloatingPipState();
+    });
+
+    DOM.pipVoiceStyleCards?.forEach((card) => {
+        card.addEventListener('click', () => {
+            const nextStyle = card.dataset.voiceStyle || 'border';
+            state.pipVoiceStyle = nextStyle;
+            state.pipVoiceReactive = true;
+            if (DOM.pipVoiceReactiveToggle) DOM.pipVoiceReactiveToggle.checked = true;
+            if (DOM.pipVoiceStyleGroup) DOM.pipVoiceStyleGroup.style.display = 'flex';
+            DOM.pipVoiceStyleCards?.forEach(c => c.classList.toggle('active', c.dataset.voiceStyle === nextStyle));
+            if (nextStyle === 'border' && state.pipBorderMode === 'none') {
+                state.pipBorderMode = 'argb';
+                state.pipRainbowBorder = true;
+                updatePipBorderUI();
+            }
+            if (!state.micStream || !state.audioAnalyser) {
+                setupMicrophone().catch(() => {});
+            }
+            syncFloatingPipState();
+            scheduleSaveStudioPrefs();
+            const styleNames = {
+                'border': 'Solo Borde reactivo',
+                'wave-rays': 'Ondas Radiales al hablar',
+                'eq-blocks': 'Bloques Ecualizador al hablar',
+                'dot-rays': 'Rayos de Puntos al hablar',
+                'dash-bars': 'Barras LED al hablar',
+                'dot-ring': 'Anillo Punteado al hablar',
+                'pixel-matrix': 'Matriz Pixel al hablar'
+            };
+            showToast(`🎙️ Efecto de voz: ${styleNames[nextStyle] || nextStyle}`, 'fa-microphone-lines');
+        });
+    });
+
+    DOM.multiCamToggle?.addEventListener('change', async (e) => {
+        state.multiCamEnabled = Boolean(e.target.checked);
+        await syncExtraCameraStreams(state.multiCamEnabled ? state.activeExtraCameras : []);
+        syncDockControlsFromState();
+        syncFloatingPipState();
+        updateDisplayMode();
+        scheduleSaveStudioPrefs();
+        showToast(
+            state.multiCamEnabled
+                ? '📹 Multi-Cámara activado'
+                : 'Multi-Cámara desactivado (solo cámara principal)',
+            'fa-video'
+        );
+    });
+
     // Windows Desktop Capture with Floating Camera PiP
     DOM.nativePipBtn?.addEventListener('click', async () => {
         await toggleScreenShare();
     });
 
-    // Miniature Recording Mode Selector (Completo vs Solo Cámara vs Pistas Aparte)
-    function setPipRecMode(mode, silent = false) {
+    // Safe Zone Desktop Crop (Personalizar área grabada del escritorio)
+    function applyScreenCropState(nextCrop, toastMsg = '') {
+        state.screenCrop = sanitizeScreenCrop(nextCrop);
+        syncDockControlsFromState();
+        updateDisplayMode();
+        scheduleSaveStudioPrefs();
+        if (toastMsg) showToast(toastMsg, 'fa-crop-simple');
+    }
+
+    function openDesktopSafeZoneSelector() {
+        if (window.electronAPI?.openScreenCropOverlay) {
+            window.electronAPI.openScreenCropOverlay(sanitizeScreenCrop(state.screenCrop));
+        } else {
+            showToast('Selector visual disponible en la aplicación de escritorio', 'fa-crop-simple');
+        }
+    }
+
+    DOM.screenCropToggle?.addEventListener('change', (e) => {
+        const enabled = Boolean(e.target.checked);
+        const cur = sanitizeScreenCrop(state.screenCrop);
+        const isFull = cur.x <= 0.002 && cur.y <= 0.002 && cur.w >= 0.996 && cur.h >= 0.996;
+        if (enabled && isFull) {
+            applyScreenCropState({ enabled: true, x: 0, y: 0, w: 1, h: 0.955 }, '✂️ Zona segura activa (puedes ajustarla con el cursor)');
+        } else {
+            applyScreenCropState({ ...cur, enabled }, enabled ? '✂️ Zona segura de escritorio activada' : 'Zona segura desactivada (pantalla completa)');
+        }
+    });
+
+    DOM.openScreenCropBtn?.addEventListener('click', openDesktopSafeZoneSelector);
+
+    DOM.hideTaskbarCropBtn?.addEventListener('click', async () => {
+        let wa = { x: 0, y: 0, w: 1, h: 0.955 };
+        if (window.electronAPI?.getScreenWorkAreaNorm) {
+            try {
+                const res = await window.electronAPI.getScreenWorkAreaNorm();
+                if (res && res.w > 0 && res.h > 0) wa = res;
+            } catch (_) {}
+        }
+        applyScreenCropState({ enabled: true, ...wa }, '🖥️ Barra de tareas de Windows oculta de la grabación');
+    });
+
+    DOM.resetScreenCropBtn?.addEventListener('click', () => {
+        applyScreenCropState({ enabled: false, x: 0, y: 0, w: 1, h: 1 }, '🖥️ Escritorio restaurado al 100%');
+    });
+
+    // Miniature Recording Mode Selector (Dominancia cuando el usuario elige aquí)
+    async function setPipRecMode(mode, silent = false) {
         if (state.isRecording && !silent) {
             showToast('⚠️ No puedes cambiar el modo durante una grabación activa', 'fa-triangle-exclamation');
             return;
         }
-        if (mode === 'camera' || mode === 'separate') {
-            state.pipRecMode = mode;
-        } else {
-            state.pipRecMode = 'full';
-        }
+        const normalizedMode = (mode === 'camera' || mode === 'separate') ? mode : 'full';
+        state.pipRecMode = normalizedMode;
         try { localStorage.setItem('edmacam-pip-rec-mode', state.pipRecMode); } catch (_) {}
-        if (DOM.pipRecModeFullBtn) DOM.pipRecModeFullBtn.classList.toggle('active', state.pipRecMode === 'full');
-        if (DOM.pipRecModeCameraBtn) DOM.pipRecModeCameraBtn.classList.toggle('active', state.pipRecMode === 'camera');
-        if (DOM.pipRecModeSeparateBtn) DOM.pipRecModeSeparateBtn.classList.toggle('active', state.pipRecMode === 'separate');
 
         if (!silent) {
-            let msg = '🖥️📹 Grabación en MP4: Completo (Escritorio + Miniatura)';
+            const wantScreen = (normalizedMode === 'full' || normalizedMode === 'separate');
+            if (wantScreen) {
+                if (!state.isScreenSharing) {
+                    const started = await toggleScreenShare({ skipRecModeSync: true, silent: true });
+                    if (!started || !state.isScreenSharing) {
+                        // User cancelled Windows screen picker -> revert safely to Solo Cámara
+                        state.pipRecMode = 'camera';
+                        state.outputSource = 'camera';
+                        try { localStorage.setItem('edmacam-pip-rec-mode', 'camera'); } catch (_) {}
+                        syncActiveSceneHighlightToMode(false);
+                        syncDockControlsFromState();
+                        scheduleSaveStudioPrefs();
+                        return;
+                    }
+                }
+                state.sceneShowScreen = true;
+                state.cameraPipActive = true;
+                state.outputSource = 'screen';
+                syncActiveSceneHighlightToMode(true);
+            } else {
+                if (state.isScreenSharing) {
+                    await toggleScreenShare({ skipRecModeSync: true, silent: true });
+                }
+                state.sceneShowScreen = false;
+                state.cameraPipActive = false;
+                state.outputSource = 'camera';
+                syncActiveSceneHighlightToMode(false);
+            }
+
+            syncDockControlsFromState();
+            syncFloatingPipState();
+            updateDisplayMode();
+            scheduleSaveStudioPrefs();
+
+            let msg = '🖥️📹 Modo sincronizado: Completo (Escritorio + Miniatura)';
             let icon = 'fa-desktop';
             if (state.pipRecMode === 'camera') {
-                msg = '📷 Grabación en MP4: Solo Cámara (sin escritorio en el video)';
+                msg = '📷 Modo sincronizado: Solo Cámara (sin escritorio)';
                 icon = 'fa-camera';
             } else if (state.pipRecMode === 'separate') {
-                msg = '🎞️ Grabación en MP4: Pistas Aparte (Pantalla + Cámara por separado)';
+                msg = '🎞️ Modo sincronizado: Pistas Aparte (Pantalla + Cámara)';
                 icon = 'fa-layer-group';
             }
             showToast(msg, icon);
+        } else {
+            if (DOM.pipRecModeFullBtn) DOM.pipRecModeFullBtn.classList.toggle('active', state.pipRecMode === 'full');
+            if (DOM.pipRecModeCameraBtn) DOM.pipRecModeCameraBtn.classList.toggle('active', state.pipRecMode === 'camera');
+            if (DOM.pipRecModeSeparateBtn) DOM.pipRecModeSeparateBtn.classList.toggle('active', state.pipRecMode === 'separate');
         }
     }
 
@@ -4943,6 +7725,7 @@ function setupEventListeners() {
             if (e && e.pointerId !== undefined) DOM.outputCanvas.releasePointerCapture(e.pointerId);
         } catch (_) {}
         syncFloatingPipState();
+        scheduleSaveStudioPrefs();
     }
 
     DOM.outputCanvas?.addEventListener('pointerup', endCanvasPipDrag);
@@ -5145,41 +7928,116 @@ function setupEventListeners() {
         pad.addEventListener('click', () => playSoundboardFX(pad.dataset.sound));
     });
 
-    // Digital Zoom & Transform (Instant Hardware CSS Acceleration)
+    // Digital Zoom & Transform (Principal, Miniatura PiP, or Both)
+    function getActiveTransformValues() {
+        if (state.transformTarget === 'pip') {
+            return {
+                zoom: state.pipZoom,
+                flipH: state.pipFlipH,
+                flipV: state.pipFlipV,
+                rotation: state.pipRotation
+            };
+        }
+        return {
+            zoom: state.zoom,
+            flipH: state.flipH,
+            flipV: state.flipV,
+            rotation: state.rotation
+        };
+    }
+
+    function syncTransformControlsUI() {
+        const vals = getActiveTransformValues();
+        DOM.transformTargetMainBtn?.classList.toggle('active', state.transformTarget === 'main');
+        DOM.transformTargetPipBtn?.classList.toggle('active', state.transformTarget === 'pip');
+        DOM.transformTargetBothBtn?.classList.toggle('active', state.transformTarget === 'both');
+
+        if (DOM.zoomSlider) DOM.zoomSlider.value = String(Math.round(vals.zoom * 10));
+        if (DOM.zoomValBadge) {
+            DOM.zoomValBadge.textContent = vals.zoom === 1.0 ? '1.0x Nativo' : `${vals.zoom.toFixed(1)}x`;
+        }
+        DOM.flipHBtn?.classList.toggle('btn-active-primary', Boolean(vals.flipH));
+        DOM.flipVBtn?.classList.toggle('btn-active-primary', Boolean(vals.flipV));
+        if (DOM.rotationSlider) DOM.rotationSlider.value = String(vals.rotation);
+        if (DOM.rotValBadge) DOM.rotValBadge.textContent = `${vals.rotation}°`;
+    }
+    refreshTransformUIFn = syncTransformControlsUI;
+
+    function applyTransformSetting(patch) {
+        const target = state.transformTarget || 'main';
+        if (target === 'main' || target === 'both') {
+            if (patch.zoom !== undefined) state.zoom = patch.zoom;
+            if (patch.flipH !== undefined) state.flipH = patch.flipH;
+            if (patch.flipV !== undefined) state.flipV = patch.flipV;
+            if (patch.rotation !== undefined) state.rotation = patch.rotation;
+        }
+        if (target === 'pip' || target === 'both') {
+            if (patch.zoom !== undefined) state.pipZoom = patch.zoom;
+            if (patch.flipH !== undefined) state.pipFlipH = patch.flipH;
+            if (patch.flipV !== undefined) state.pipFlipV = patch.flipV;
+            if (patch.rotation !== undefined) state.pipRotation = patch.rotation;
+        }
+        syncTransformControlsUI();
+        applyTransformToElements();
+    }
+
+    function setTransformTarget(target) {
+        state.transformTarget = (target === 'pip' || target === 'both') ? target : 'main';
+        if (state.transformTarget === 'both') {
+            state.pipZoom = state.zoom;
+            state.pipFlipH = state.flipH;
+            state.pipFlipV = state.flipV;
+            state.pipRotation = state.rotation;
+        }
+        syncTransformControlsUI();
+        applyTransformToElements();
+        const targetMsgs = {
+            main: 'Encuadre aplicado solo a Cámara Principal',
+            pip: 'Encuadre aplicado solo a Cámara Miniatura (PiP)',
+            both: 'Encuadre sincronizado en Principal y Miniatura'
+        };
+        showToast(targetMsgs[state.transformTarget], 'fa-magnifying-glass');
+    }
+
+    DOM.transformTargetMainBtn?.addEventListener('click', () => setTransformTarget('main'));
+    DOM.transformTargetPipBtn?.addEventListener('click', () => setTransformTarget('pip'));
+    DOM.transformTargetBothBtn?.addEventListener('click', () => setTransformTarget('both'));
+    syncTransformControlsUI();
+
     if (DOM.zoomValBadge) {
         DOM.zoomValBadge.style.cursor = 'pointer';
         DOM.zoomValBadge.title = 'Click para restablecer a 1.0x (Calidad Nativa 100%)';
         DOM.zoomValBadge.addEventListener('click', () => {
-            state.zoom = 1.0;
-            if (DOM.zoomSlider) DOM.zoomSlider.value = '10';
-            DOM.zoomValBadge.textContent = '1.0x Nativo';
-            applyTransformToElements();
+            applyTransformSetting({ zoom: 1.0 });
             showToast('Zoom restablecido a 1.0x (100% Calidad Nativa)', 'fa-magnifying-glass');
         });
     }
 
+    if (DOM.rotValBadge) {
+        DOM.rotValBadge.style.cursor = 'pointer';
+        DOM.rotValBadge.title = 'Click para restablecer rotación a 0°';
+        DOM.rotValBadge.addEventListener('click', () => {
+            applyTransformSetting({ rotation: 0 });
+            showToast('Rotación restablecida a 0°', 'fa-rotate');
+        });
+    }
+
     DOM.zoomSlider?.addEventListener('input', (e) => {
-        state.zoom = parseInt(e.target.value) / 10;
-        DOM.zoomValBadge.textContent = state.zoom === 1.0 ? '1.0x Nativo' : `${state.zoom.toFixed(1)}x`;
-        applyTransformToElements();
+        applyTransformSetting({ zoom: parseInt(e.target.value, 10) / 10 });
     });
 
     DOM.flipHBtn?.addEventListener('click', () => {
-        state.flipH = !state.flipH;
-        DOM.flipHBtn.classList.toggle('btn-active-primary', state.flipH);
-        applyTransformToElements();
+        const cur = getActiveTransformValues();
+        applyTransformSetting({ flipH: !cur.flipH });
     });
 
     DOM.flipVBtn?.addEventListener('click', () => {
-        state.flipV = !state.flipV;
-        DOM.flipVBtn.classList.toggle('btn-active-primary', state.flipV);
-        applyTransformToElements();
+        const cur = getActiveTransformValues();
+        applyTransformSetting({ flipV: !cur.flipV });
     });
 
     DOM.rotationSlider?.addEventListener('input', (e) => {
-        state.rotation = parseInt(e.target.value);
-        DOM.rotValBadge.textContent = `${state.rotation}°`;
-        applyTransformToElements();
+        applyTransformSetting({ rotation: parseInt(e.target.value, 10) });
     });
 
     // Hardware Sensor Resolution & Device Live Switching
@@ -5227,15 +8085,9 @@ function setupEventListeners() {
         window.electronAPI.onPhoneDiscovered(async (phone) => {
             if (!phone || !phone.url) return;
 
-            // Add or update option in camera selector dropdown
-            if (DOM.cameraDeviceSelect) {
-                let existingOpt = Array.from(DOM.cameraDeviceSelect.options).find(o => o.value === phone.url);
-                if (!existingOpt) {
-                    const opt = document.createElement('option');
-                    opt.value = phone.url;
-                    opt.textContent = `📱 ${phone.name} (Auto-Conectado Wi-Fi: ${phone.ip})`;
-                    DOM.cameraDeviceSelect.prepend(opt);
-                }
+            registerDiscoveredIpCamera(phone.url, `📱 ${phone.name} (Wi-Fi: ${phone.ip})`);
+            if (DOM.sceneEditorModal?.classList.contains('active')) {
+                populateSceneEditorCameraControls();
             }
 
             if (DOM.ipCamUrlInput) {
@@ -5524,15 +8376,29 @@ function setupEventListeners() {
         DOM.prompterWindow.classList.toggle('active', state.prompterActive);
     });
 
-    // Gallery Drawer Open/Close
+    // Gallery Drawer Open/Close & Refresh
     const toggleGallery = () => {
+        const willOpen = !DOM.galleryDrawer?.classList.contains('active');
         DOM.galleryDrawer?.classList.toggle('active');
-        if (DOM.galleryDrawer?.classList.contains('active')) renderGallery();
+        if (willOpen) {
+            syncGalleryFromDisk({ silent: true });
+        }
     };
     DOM.toggleGalleryBtn?.addEventListener('click', toggleGallery);
     DOM.quickGalleryBtn?.addEventListener('click', toggleGallery);
     DOM.closeGalleryBtn?.addEventListener('click', toggleGallery);
+    DOM.galleryRefreshBtn?.addEventListener('click', () => syncGalleryFromDisk({ silent: false }));
+    DOM.galleryRepairAllBtn?.addEventListener('click', repairAllBrokenGalleryVideos);
     DOM.clearGalleryBtn?.addEventListener('click', clearGallery);
+    DOM.closeGalleryPreviewBtn?.addEventListener('click', closeGalleryPreviewModal);
+    DOM.galleryPreviewModal?.addEventListener('click', (e) => {
+        if (e.target === DOM.galleryPreviewModal) closeGalleryPreviewModal();
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && DOM.galleryPreviewModal?.classList.contains('active')) {
+            closeGalleryPreviewModal();
+        }
+    });
 
     // Rule of Thirds Grid
     DOM.toggleGridBtn?.addEventListener('click', () => {
@@ -5558,13 +8424,42 @@ function setupEventListeners() {
         }
     });
 
-    // Virtual Camera Source Switcher (Solo Cámara / Pantalla)
-    DOM.vcamSourceCameraBtn?.addEventListener('click', () => setVcamSource('camera'));
-    DOM.vcamSourceScreenBtn?.addEventListener('click', () => setVcamSource('screen'));
+    // EdmaCam PRO Output Source Switcher (Solo Cámara / Pantalla)
+    DOM.streamSourceCameraBtn?.addEventListener('click', () => setOutputSource('camera'));
+    DOM.streamSourceScreenBtn?.addEventListener('click', () => setOutputSource('screen'));
+    DOM.streamOutTopBadge?.addEventListener('click', async () => {
+        if (window.electronAPI?.getOutputDriverName) {
+            const info = await window.electronAPI.getOutputDriverName();
+            if (info?.friendlyName === 'edmacam PRO' && state.isOutputStreamRunning) {
+                state.outputStreamEnabled = !state.outputStreamEnabled;
+                try { localStorage.setItem('edmacam_output_enabled', String(state.outputStreamEnabled)); } catch (_) {}
+                updateOutputStreamUI(state.isOutputStreamRunning);
+                updateDisplayMode();
+                showToast(
+                    state.outputStreamEnabled
+                        ? '🎥 Salida "edmacam PRO" reanudada (30 FPS)'
+                        : '⏸️ Salida "edmacam PRO" pausada (modo bajo consumo CPU)',
+                    state.outputStreamEnabled ? 'fa-circle-check' : 'fa-circle-pause'
+                );
+                return;
+            }
+        }
+        await installOutputDriver();
+    });
 
     // Global Keyboard Shortcuts
     document.addEventListener('keydown', (e) => {
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.target.isContentEditable) return;
+
+        if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key >= '1' && e.key <= '9') {
+            const sceneIdx = parseInt(e.key, 10) - 1;
+            const targetScene = state.scenes[sceneIdx];
+            if (targetScene) {
+                e.preventDefault();
+                switchToScene(targetScene.id);
+                return;
+            }
+        }
 
         switch (e.key.toLowerCase()) {
             case ' ':
@@ -5648,6 +8543,16 @@ function setupEventListeners() {
             state.pipCustomPos = { normX: pos.normX, normY: pos.normY };
             state.pipPosition = 'custom';
             if (DOM.pipPositionSelect) DOM.pipPositionSelect.value = 'custom';
+            scheduleSaveStudioPrefs();
+        });
+
+        window.electronAPI.onExtraPipPositionChanged?.((data) => {
+            if (!data || !data.id) return;
+            const idx = parseInt(String(data.id).replace('extra_', ''), 10);
+            if (!Number.isFinite(idx) || !state.activeExtraCameras[idx]) return;
+            state.activeExtraCameras[idx].position = 'custom';
+            state.activeExtraCameras[idx].customPos = { normX: data.normX, normY: data.normY };
+            scheduleSaveStudioPrefs();
         });
 
         window.electronAPI.onPipSizeAndPosChanged?.((data) => {
@@ -5663,6 +8568,7 @@ function setupEventListeners() {
                 state.pipPosition = 'custom';
                 if (DOM.pipPositionSelect) DOM.pipPositionSelect.value = 'custom';
             }
+            scheduleSaveStudioPrefs();
         });
 
         window.electronAPI.onPipStopRecording?.(() => {
@@ -5671,6 +8577,30 @@ function setupEventListeners() {
 
         window.electronAPI.onPipTogglePauseRecording?.(() => {
             togglePauseRecording();
+        });
+
+        window.electronAPI.onSceneMenuSelect?.((sceneId) => {
+            if (sceneId) switchToScene(sceneId);
+        });
+
+        window.electronAPI.onSceneMenuClosed?.(() => {
+            setFloatingSceneMenuEnabled(false, true);
+        });
+
+        window.electronAPI.onSceneMenuStartRecording?.(() => {
+            if (!state.isRecording) startRecording();
+        });
+
+        window.electronAPI.onScreenCropUpdated?.((rect) => {
+            if (!rect) return;
+            state.screenCrop = sanitizeScreenCrop(rect);
+            syncDockControlsFromState();
+            updateDisplayMode();
+            scheduleSaveStudioPrefs();
+        });
+
+        window.electronAPI.onScreenCropOpenRequested?.(() => {
+            window.electronAPI.openScreenCropOverlay?.(sanitizeScreenCrop(state.screenCrop));
         });
 
         window.electronAPI.onWindowHiddenChanged?.((hidden) => {
@@ -5697,6 +8627,32 @@ function setupEventListeners() {
             DOM.fullscreenBtn?.click();
         });
     }
+
+    // Auto-persist changes across all Dock sections & Studio Action Bar
+    const dockContent = document.querySelector('.dock-content');
+    if (dockContent) {
+        dockContent.addEventListener('input', () => { state.visualStateRev++; scheduleSaveStudioPrefs(); });
+        dockContent.addEventListener('change', () => { state.visualStateRev++; scheduleSaveStudioPrefs(); });
+        dockContent.addEventListener('click', (e) => {
+            if (e.target.closest('button')) {
+                state.visualStateRev++;
+                scheduleSaveStudioPrefs();
+            }
+        });
+    }
+    const actionBar = document.querySelector('.studio-action-bar');
+    if (actionBar) {
+        actionBar.addEventListener('click', (e) => {
+            if (e.target.closest('button')) {
+                state.visualStateRev++;
+                scheduleSaveStudioPrefs();
+            }
+        });
+    }
+    window.addEventListener('beforeunload', () => {
+        saveScenesToStorage();
+        saveStudioPrefsToStorage();
+    });
 }
 
 // ==================== APP BOOTSTRAP ====================
@@ -5704,13 +8660,14 @@ async function initApp() {
     console.log('🚀 Initializing EdmaCam Pro 3.0...');
     cacheDOMElements();
     setupEventListeners();
+    await initSceneController();
     setTheme(state.theme, false);
     await initStorageSystem();
     initTeleprompter();
 
-    // Auto-initialize audio system and microphone (e.g. M13)
+    // Auto-initialize audio system and microphone (respecting saved choice if present)
     try {
-        await setupMicrophone();
+        await setupMicrophone(state.hasSavedAudioPref ? state.preferredAudioDeviceId : undefined);
     } catch (e) {
         console.warn('Initial setupMicrophone:', e);
     }
@@ -5718,12 +8675,16 @@ async function initApp() {
     await populateDevices();
     updateSystemStatus('STANDBY', false);
 
-    // Initialize AI models in background (non-blocking)
-    initMediaPipeSegmentation();
-    initFaceDetector();
+    // Initialize AI models lazily only when active features require them (zero idle CPU on launch)
+    if (state.bgMode !== 'none' && state.bgMode !== 'chroma') {
+        initMediaPipeSegmentation();
+    }
+    if (state.emojiMaskActive) {
+        initFaceDetector();
+    }
 
-    // Auto-connect virtual camera stream for Filmora
-    startVirtualCamera();
+    // Auto-start stream output bridge as 'edmacam PRO'
+    startOutputStreamBridge();
 
     // OS level plug/unplug listener for microphones & cameras
     if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {

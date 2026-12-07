@@ -1,5 +1,24 @@
 # 📝 Historial de Cambios - EdmaCam Pro
 
+## 🚀 Versión 3.6.0 - Rendimiento Zero-Lag, Galería MP4 Seekable, Zona Segura y Controlador Pro (Actual)
+
+### ⚡ Optimización de CPU y Latencia de Cámara
+* **Reducción drástica de uso de procesador:** puente de salida `edmacam PRO` optimizado a 30 FPS nativos (`PixelFormat.RGB` sin doble conversión RGBA en Python), límite de envío en grabación (20 FPS) y omisión automática de fotogramas repetidos (`cameraFrameSeq`).
+* **Interruptor rápido de transmisión en barra superior:** clic en `Transmitiendo` / `Salida Pausada` para pausar el puente externo y activar passthrough por hardware cuando solo grabas o previsualizas localmente.
+* **Bucle de renderizado inteligente:** umbral de VSync sin pérdida de cuadros a 60 Hz (`< 10.5 ms`), deduplicación de cuadros estáticos en webcam, `imageSmoothingQuality = 'medium'`, carga diferida bajo demanda de MediaPipe IA (`320×180`), y DOM del vúmetro limitado por cambios.
+
+### 🎬 Galería de Grabaciones Completa y Videos Adelantables en Windows 11
+* **Remuxer MP4 Progresivo (`mp4Remuxer.js`):** conversión automática e instantánea de fMP4 fragmentado sin duración (`mvhd.duration = 0`) a MP4 `faststart` estándar (`stts`/`stss`/`stsc`/`stsz`/`stco`) para que el Reproductor multimedia de Windows 11 muestre duración real y permita adelantar/atrasar la línea de tiempo libremente.
+* **Reparación de videos anteriores:** botón **"Reparar tiempos"** en la cabecera y en tarjetas individuales para corregir archivos grabados previamente.
+* **Persistencia real y gestión en disco:** carga automática de archivos de la carpeta configurada, visor ampliado (lightbox), botón para abrir en el Reproductor de Windows y borrado seguro hacia la Papelera de reciclaje (`shell.trashItem`).
+
+### ✂️ Escenas, Miniatura, Zona Segura y Salida Nativa `edmacam PRO`
+* **Zona Segura libre con el cursor (`screen_crop.html`):** recorte interactivo de cualquier región del escritorio o exclusión de la barra de tareas desde Escenas, Dock o menú flotante.
+* **Menú flotante de escenas mejorado (`scene_menu.html`):** botones fijos de grabación con íconos SVG blancos de alto contraste (Grabar / Pausar / Detener) y reloj en vivo del tiempo grabado (`00:00:00`).
+* **Sincronización dominante y persistencia integral:** sincronización bidireccional entre *Controlador de Escenas* y *Al Grabar en Video (MP4)*, soporte Multi-Cámara con encendido/apagado independiente, 6 visualizadores radiales reactivos a voz (`pip-visualizer.js`), nuevo icono de lente propio, limpieza total de marcas externas y salida DirectShow nativa `edmacam PRO`.
+
+---
+
 ## 📱 Suite Móvil - EdmaCam Mobile APK v1.5.0 (Build 6) (Actual)
 * **Rediseño Visual Obsidian Glassmorphism (Familiar a EdmaCam Pro PC):**
   * Tarjetas redondeadas oscuras (`#07090E` / `#0C101A`), insignia degradada Indigo/Púrpura, píldora de estado en vivo, iconografía vectorial nítida y visor de cámara sin distorsión de aspecto.
@@ -63,7 +82,7 @@
 
 ### ⚡ Eliminación de Cuello de Botella a 1080p (26–30 FPS Constantes)
 - ✅ **Suavizado de Bordes por GPU (Hardware Bilinear Feathering):** Traslado del desenfoque de máscara a un lienzo dedicado de 480p (`smoothMaskCanvas`). La GPU interpola y suaviza los bordes en hardware a 1080p en <0.1 ms (eliminando el lag de 4–7 FPS causado por el filtro convolucional de 2 millones de píxeles).
-- ✅ **Fondo Desenfocado Cinemático Ultrarrápido (`fastBlurCanvas`):** Reducción de 20 ms a 0.1 ms en el cálculo del desenfoque de fondo bokeh, compartiendo el búfer procesado con la cámara virtual de Filmora sin duplicar trabajo.
+- ✅ **Fondo Desenfocado Cinemático Ultrarrápido (`fastBlurCanvas`):** Reducción de 20 ms a 0.1 ms en el cálculo del desenfoque de fondo bokeh, compartiendo el búfer procesado sin duplicar trabajo.
 - ✅ **Sincronización Inteligente de Inferencia IA (33 ms ~ 30 FPS):** MediaPipe ahora procesa a la frecuencia real del sensor de la cámara, evitando la acumulación de fotogramas duplicados y liberando más del 40% de recursos de GPU.
 - ✅ **Mantenimiento del Modelo de Silueta de Alta Precisión (Model 1):** Máxima fidelidad en el recorte del cuerpo, ropa y cabello sin pérdida de resolución ni bordes recortados bruscamente.
 
@@ -71,12 +90,11 @@
 
 ## 🚀 Versión 3.1.0 - Broadcast Engine Optimization & Stability
 
-### 🎥 Mejoras de Transmisión para Filmora y Cámaras Virtuales
-- ✅ **Selector de Fuente para Filmora / Apps Externas:** Control rápido en la barra superior con los modos **`[ Solo Cámara ]`** (Predeterminado) y **`[ Pantalla ]`**. Evita duplicaciones del escritorio y asegura que la cámara virtual reciba tu imagen limpia a pantalla completa.
-- ✅ **Horneado de Filtros y LUTs en GPU (Canvas Context):** Los filtros de color, brillo, contraste, saturación, temperatura, desenfoque de fondo y LUTs cinematográficos se imprimen directamente en los píxeles de salida a Filmora.
+### 🎥 Mejoras de Motor y Grabación
+- ✅ **Horneado de Filtros y LUTs en GPU (Canvas Context):** Los filtros de color, brillo, contraste, saturación, temperatura, desenfoque de fondo y LUTs cinematográficos se imprimen directamente en los píxeles de salida.
 - ✅ **Soporte de Miniatura Vertical 9:16 (PiP):** Añadido soporte para miniatura vertical 9:16 (Reels / TikTok / Shorts) con recorte inteligente para no distorsionar la imagen.
 - ✅ **Teleprompter Redimensionable y Arrastrable con el Cursor:** Ahora puedes jalar la esquina inferior derecha para expandir el ancho y alto del teleprompter libremente, o arrastrarlo desde la cabecera para ubicarlo en cualquier posición de la pantalla.
-- ✅ **Watchdog Autónomo de Fondo Antilag:** Garantiza 30 FPS constantes hacia Filmora incluso cuando la ventana de EdmaCam está minimizada en Windows.
+- ✅ **Watchdog Autónomo de Fondo Antilag:** Garantiza 30 FPS constantes incluso cuando la ventana de EdmaCam está minimizada en Windows.
 - ✅ **Corrección de Buffer D3D11 MediaFoundation:** Eliminado el error `Failed to reserve output capture buffer` mediante optimización del pipeline de captura en Windows.
 - ✅ **Integración de PowerSaveBlocker:** Previene que el sistema operativo suspenda los subprocesos de códecs y GPU.
 
