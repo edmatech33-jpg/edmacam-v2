@@ -29,7 +29,14 @@
 
 ---
 
-## 📱 Suite Móvil - EdmaCam Mobile APK v1.5.0 (Build 6) (Actual)
+## 📱 Suite Móvil - EdmaCam Mobile APK v1.6.0 (Build 7) (Actual)
+* **Soporte Real 4K UHD (`3840×2160` @ 30 FPS):**
+  * Migración de `MainActivity.java` a **Android `Camera2` API** (`ImageReader YUV_420_888`) para capturar en 4K reales sin el límite de 1080p de Camera1.
+  * Ciclo de resolución en el teléfono ampliado a **`720p` → `1080p` → `4K` → `480p`**, nuevo botón **🎥 4K UHD** en consola web (`http://IP:8080/`), control remoto `/control?quality=2160` desde EdmaCam Pro PC (`app.js`) y búfer TCP ampliado a `256 KB`.
+
+---
+
+## 📱 Suite Móvil - EdmaCam Mobile APK v1.5.0 (Build 6)
 * **Rediseño Visual Obsidian Glassmorphism (Familiar a EdmaCam Pro PC):**
   * Tarjetas redondeadas oscuras (`#07090E` / `#0C101A`), insignia degradada Indigo/Púrpura, píldora de estado en vivo, iconografía vectorial nítida y visor de cámara sin distorsión de aspecto.
 * **Detección USB / Wi-Fi en Vivo + Copia Rápida:**

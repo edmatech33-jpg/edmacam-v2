@@ -11,7 +11,16 @@ import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.graphics.YuvImage;
-import android.hardware.Camera;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.MeteringRectangle;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
+import android.media.ImageReader;
 import android.net.ConnectivityManager;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
@@ -19,10 +28,14 @@ import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.util.Range;
+import android.util.Size;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -35,6 +48,7 @@ import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
@@ -44,8 +58,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-@SuppressWarnings("deprecation")
-public class MainActivity extends Activity implements SurfaceHolder.Callback, Camera.PreviewCallback, StreamServer.ControlListener {
+public class MainActivity extends Activity implements SurfaceHolder.Callback, StreamServer.ControlListener {
 
     private static final int PORT = 8080;
     private static final int PERMISSION_REQ_CODE = 1001;
@@ -55,6 +68,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private FrameLayout previewContainer;
     private SurfaceView cameraSurface;
     private SurfaceHolder surfaceHolder;
+    private volatile boolean isSurfaceValid = false;
     private View thirdsGridOverlay;
     private View focusRing;
 
@@ -110,10 +124,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private View dimmerOverlay;
     private TextView dimmerStatusText;
 
-    // Camera & Stream State
-    private Camera camera;
+    // Camera2 State
+    private CameraManager cameraManager;
+    private HandlerThread cameraThread;
+    private Handler cameraHandler;
+    private final Object cameraLock = new Object();
+    private CameraDevice cameraDevice;
+    private CameraCaptureSession captureSession;
+    private CaptureRequest.Builder previewRequestBuilder;
+    private ImageReader imageReader;
     private final AtomicInteger cameraGen = new AtomicInteger(0);
-    private int currentCameraId = Camera.CameraInfo.CAMERA_FACING_BACK;
+
+    private boolean isFrontCamera = false;
+    private String activeCameraId = null;
+    private int sensorOrientation = 90;
+    private boolean hasFlashUnit = false;
+    private Rect activeArraySize = null;
+    private int previewWidth = 1280;
+    private int previewHeight = 720;
+
     private boolean isTorchOn = false;
     private boolean isDimmed = false;
     private boolean isHudMinimal = false;
@@ -121,24 +150,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private boolean isMirrored = false;
     private int streamRotation = 0; // 0, 90, 180, 270
 
+    private int requestedWidth = 1280;
+    private int requestedHeight = 720;
     private int targetWidth = 1280;
     private int targetHeight = 720;
     private int jpegQuality = 70; // 50 (Fluido), 70 (Balance), 85 (Nítido)
 
     // Zoom & Exposure State
     private boolean zoomSupported = false;
-    private int maxZoomIndex = 0;
-    private List<Integer> zoomRatios = null;
+    private float maxDigitalZoom = 1.0f;
     private float currentZoomScale = 1.0f;
     private int minExposure = 0;
     private int maxExposure = 0;
     private int currentExposure = 0;
+    private int activeAfMode = CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO;
+    private boolean supportsAfTrigger = false;
 
-    // Pipeline Buffers & Executors
+    // Pipeline Buffers & Executors (Zero-GC at up to 4K 3840x2160)
     private final ExecutorService compressExecutor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean isCompressing = new AtomicBoolean(false);
-    private final ByteArrayOutputStream jpegOutputStream = new ByteArrayOutputStream(98304);
+    private final ByteArrayOutputStream jpegOutputStream = new ByteArrayOutputStream(524288);
+    private byte[] nv21Buffer = null;
     private byte[] transformedBuffer = null;
+    private byte[] rowTempY = null;
+    private byte[] rowTempU = null;
+    private byte[] rowTempV = null;
 
     // Network, USB, Battery & Power Locks
     private StreamServer streamServer;
@@ -190,13 +226,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(R.layout.activity_main);
 
+        cameraManager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+        startCameraThread();
+
         bindViews();
         setupListeners();
         setupTouchGestures();
         acquirePowerLocks();
         registerSystemReceivers();
 
-        // Start internal streaming server and auto-discovery beacon
         try {
             streamServer = new StreamServer(PORT, this);
             streamServer.start();
@@ -220,6 +258,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
         surfaceHolder = cameraSurface.getHolder();
         surfaceHolder.addCallback(this);
+    }
+
+    private void startCameraThread() {
+        if (cameraThread == null) {
+            cameraThread = new HandlerThread("EdmaCam-Camera2");
+            cameraThread.start();
+            cameraHandler = new Handler(cameraThread.getLooper());
+        }
+    }
+
+    private void stopCameraThread() {
+        if (cameraThread != null) {
+            cameraThread.quitSafely();
+            try {
+                cameraThread.join(600);
+            } catch (InterruptedException ignored) {}
+            cameraThread = null;
+            cameraHandler = null;
+        }
     }
 
     private void bindViews() {
@@ -413,7 +470,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             public boolean onScale(ScaleGestureDetector detector) {
                 if (zoomSupported) {
                     float factor = detector.getScaleFactor();
-                    float nextScale = Math.max(1.0f, Math.min(4.0f, currentZoomScale * factor));
+                    float nextScale = Math.max(1.0f, Math.min(maxDigitalZoom, currentZoomScale * factor));
                     applyZoomScaleInternal(nextScale);
                 }
                 return true;
@@ -477,7 +534,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             receiverRegistered = true;
         } catch (Exception ignored) {}
 
-        // Read sticky USB & Battery states immediately
         try {
             Intent usbSticky = registerReceiver(null, new IntentFilter(ACTION_USB_STATE));
             if (usbSticky != null) {
@@ -550,15 +606,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             dimmerOverlay.setVisibility(View.GONE);
             uiContainer.setVisibility(View.VISIBLE);
             WindowManager.LayoutParams lp = getWindow().getAttributes();
-            lp.screenBrightness = -1f; // system default
+            lp.screenBrightness = -1f;
             getWindow().setAttributes(lp);
         }
     }
 
     private void cycleResolution() {
-        if (targetWidth == 1280) {
+        if (requestedWidth == 1280) {
             onChangeResolution(1920, 1080);
-        } else if (targetWidth == 1920) {
+        } else if (requestedWidth == 1920) {
+            onChangeResolution(3840, 2160);
+        } else if (requestedWidth >= 3000) {
             onChangeResolution(640, 480);
         } else {
             onChangeResolution(1280, 720);
@@ -661,153 +719,517 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         }, 1000);
     }
 
-    private synchronized void startCamera() {
-        stopCamera();
-        final int gen = cameraGen.incrementAndGet();
-        try {
-            camera = Camera.open(currentCameraId);
-            Camera.Parameters params = camera.getParameters();
-
-            // 1. Find best matching preview size
-            List<Camera.Size> sizes = params.getSupportedPreviewSizes();
-            Camera.Size bestSize = null;
-            for (Camera.Size s : sizes) {
-                if (s.width == targetWidth && s.height == targetHeight) {
-                    bestSize = s;
-                    break;
-                }
+    private String resolveCameraId(boolean frontFacing) throws CameraAccessException {
+        if (cameraManager == null) return null;
+        String[] ids = cameraManager.getCameraIdList();
+        if (ids == null || ids.length == 0) return null;
+        int wantedFacing = frontFacing
+                ? CameraCharacteristics.LENS_FACING_FRONT
+                : CameraCharacteristics.LENS_FACING_BACK;
+        for (String id : ids) {
+            CameraCharacteristics cc = cameraManager.getCameraCharacteristics(id);
+            Integer facing = cc.get(CameraCharacteristics.LENS_FACING);
+            if (facing != null && facing == wantedFacing) {
+                return id;
             }
-            if (bestSize == null) {
-                int minDiff = Integer.MAX_VALUE;
-                for (Camera.Size s : sizes) {
-                    int diff = Math.abs(s.width - targetWidth) + Math.abs(s.height - targetHeight);
+        }
+        return ids[0];
+    }
+
+    private Size selectBestYuvSize(Size[] sizes, int reqW, int reqH) {
+        if (sizes == null || sizes.length == 0) return new Size(1280, 720);
+        for (Size s : sizes) {
+            if (s.getWidth() == reqW && s.getHeight() == reqH) {
+                return s;
+            }
+        }
+        if (reqW >= 3000) {
+            // Prefer 4K UHD (3840x2160) or DCI 4K (4096x2160), avoiding oversized still-photo sizes (>4096w)
+            Size bestUhd = null;
+            int minDiff = Integer.MAX_VALUE;
+            for (Size s : sizes) {
+                int w = s.getWidth();
+                int h = s.getHeight();
+                if (w >= 3840 && w <= 4096 && h >= 2000 && h <= 2304) {
+                    int diff = Math.abs(w - 3840) + Math.abs(h - 2160);
                     if (diff < minDiff) {
                         minDiff = diff;
-                        bestSize = s;
+                        bestUhd = s;
                     }
                 }
             }
-            if (bestSize != null) {
-                targetWidth = bestSize.width;
-                targetHeight = bestSize.height;
-                params.setPreviewSize(targetWidth, targetHeight);
+            if (bestUhd != null) return bestUhd;
+        }
+
+        // Closest size <= 4096x2304 (prefers >= target if matching ratio, else largest supported <= req)
+        Size best = null;
+        int minDiff = Integer.MAX_VALUE;
+        for (Size s : sizes) {
+            int w = s.getWidth();
+            int h = s.getHeight();
+            if (w > 4096 || h > 2304) continue;
+            int diff = Math.abs(w - reqW) + Math.abs(h - reqH);
+            if (diff < minDiff) {
+                minDiff = diff;
+                best = s;
             }
+        }
+        return best != null ? best : sizes[0];
+    }
 
-            params.setPreviewFormat(ImageFormat.NV21);
-            params.setRecordingHint(true);
-
-            // 2. Pick highest smooth FPS range
-            try {
-                List<int[]> fpsRanges = params.getSupportedPreviewFpsRange();
-                if (fpsRanges != null && !fpsRanges.isEmpty()) {
-                    int[] bestRange = fpsRanges.get(0);
-                    for (int[] r : fpsRanges) {
-                        if (r[1] > bestRange[1] || (r[1] == bestRange[1] && r[0] > bestRange[0])) {
-                            bestRange = r;
-                        }
-                    }
-                    params.setPreviewFpsRange(bestRange[0], bestRange[1]);
+    private Size selectBestPreviewSize(Size[] sizes, int streamW, int streamH) {
+        if (sizes == null || sizes.length == 0) return new Size(1280, 720);
+        float targetRatio = (float) streamW / Math.max(1f, (float) streamH);
+        Size bestMatch = null;
+        int bestArea = 0;
+        for (Size s : sizes) {
+            int w = s.getWidth();
+            int h = s.getHeight();
+            if (w > 1920 || h > 1080) continue; // Phone screen preview capped at 1080p for 4K headroom
+            float ratio = (float) w / Math.max(1f, (float) h);
+            if (Math.abs(ratio - targetRatio) < 0.06f) {
+                int area = w * h;
+                if (area > bestArea) {
+                    bestArea = area;
+                    bestMatch = s;
                 }
-            } catch (Exception ignored) {}
-
-            // 3. Focus mode
-            List<String> focusModes = params.getSupportedFocusModes();
-            if (focusModes != null && focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
-                params.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO);
-            } else if (focusModes != null && focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
-                params.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
             }
+        }
+        if (bestMatch != null) return bestMatch;
+        for (Size s : sizes) {
+            if (s.getWidth() <= 1920 && s.getHeight() <= 1080) {
+                return s;
+            }
+        }
+        return sizes[0];
+    }
 
-            // 4. Flash / Torch mode
-            if (isTorchOn && currentCameraId == Camera.CameraInfo.CAMERA_FACING_BACK) {
-                List<String> flashModes = params.getSupportedFlashModes();
-                if (flashModes != null && flashModes.contains(Camera.Parameters.FLASH_MODE_TORCH)) {
-                    params.setFlashMode(Camera.Parameters.FLASH_MODE_TORCH);
+    private Range<Integer> pickBestFpsRange(CameraCharacteristics cc, boolean is4k) {
+        try {
+            Range<Integer>[] ranges = cc.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            if (ranges == null || ranges.length == 0) return null;
+            Range<Integer> best = ranges[0];
+            int capUpper = is4k ? 30 : 60;
+            for (Range<Integer> r : ranges) {
+                int upper = r.getUpper();
+                int lower = r.getLower();
+                if (upper > capUpper) continue;
+                int bestUpper = best.getUpper();
+                int bestLower = best.getLower();
+                if (bestUpper > capUpper || upper > bestUpper || (upper == bestUpper && lower > bestLower)) {
+                    best = r;
                 }
+            }
+            return best;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void startCamera() {
+        stopCamera();
+        startCameraThread();
+        final int gen = cameraGen.incrementAndGet();
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                    checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            if (cameraManager == null) return;
+
+            final String camId = resolveCameraId(isFrontCamera);
+            if (camId == null) {
+                Toast.makeText(this, "No se detectó cámara en el dispositivo", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            activeCameraId = camId;
+
+            final CameraCharacteristics cc = cameraManager.getCameraCharacteristics(camId);
+            Integer orient = cc.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            sensorOrientation = (orient != null) ? orient : 90;
+            Boolean flashAvail = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+            hasFlashUnit = Boolean.TRUE.equals(flashAvail);
+
+            activeArraySize = cc.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            Float maxZoomVal = cc.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+            maxDigitalZoom = (maxZoomVal != null && maxZoomVal > 1.0f) ? Math.min(4.0f, maxZoomVal) : 1.0f;
+            zoomSupported = (activeArraySize != null && maxDigitalZoom > 1.05f);
+            if (currentZoomScale > maxDigitalZoom) currentZoomScale = 1.0f;
+
+            Range<Integer> aeRange = cc.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+            if (aeRange != null) {
+                minExposure = aeRange.getLower();
+                maxExposure = aeRange.getUpper();
             } else {
-                List<String> flashModes = params.getSupportedFlashModes();
-                if (flashModes != null && flashModes.contains(Camera.Parameters.FLASH_MODE_OFF)) {
-                    params.setFlashMode(Camera.Parameters.FLASH_MODE_OFF);
-                }
+                minExposure = 0;
+                maxExposure = 0;
             }
-
-            // 5. Read Zoom & Exposure capabilities
-            zoomSupported = params.isZoomSupported();
-            if (zoomSupported) {
-                maxZoomIndex = params.getMaxZoom();
-                zoomRatios = params.getZoomRatios();
-                int zIdx = findZoomIndexForScale(currentZoomScale);
-                params.setZoom(zIdx);
-            } else {
-                maxZoomIndex = 0;
-                zoomRatios = null;
-            }
-
-            minExposure = params.getMinExposureCompensation();
-            maxExposure = params.getMaxExposureCompensation();
             if (currentExposure < minExposure || currentExposure > maxExposure) {
                 currentExposure = 0;
             }
-            if (maxExposure > minExposure) {
-                params.setExposureCompensation(currentExposure);
+
+            int[] afModes = cc.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+            activeAfMode = CaptureRequest.CONTROL_AF_MODE_OFF;
+            supportsAfTrigger = false;
+            if (afModes != null) {
+                for (int m : afModes) {
+                    if (m == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) {
+                        activeAfMode = m;
+                        break;
+                    } else if (m == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) {
+                        activeAfMode = m;
+                    } else if (m == CaptureRequest.CONTROL_AF_MODE_AUTO && activeAfMode == CaptureRequest.CONTROL_AF_MODE_OFF) {
+                        activeAfMode = m;
+                    }
+                }
+                for (int m : afModes) {
+                    if (m == CaptureRequest.CONTROL_AF_MODE_AUTO) {
+                        supportsAfTrigger = true;
+                        break;
+                    }
+                }
             }
 
-            camera.setParameters(params);
+            StreamConfigurationMap map = cc.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            if (map == null) return;
 
-            // 6. Standard camera display orientation for portrait UI
-            Camera.CameraInfo info = new Camera.CameraInfo();
-            Camera.getCameraInfo(currentCameraId, info);
-            int displayOrientation;
-            if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
-                displayOrientation = (360 - (info.orientation % 360)) % 360;
-            } else {
-                displayOrientation = (info.orientation + 360) % 360;
+            Size yuvSize = selectBestYuvSize(map.getOutputSizes(ImageFormat.YUV_420_888), requestedWidth, requestedHeight);
+            targetWidth = yuvSize.getWidth();
+            targetHeight = yuvSize.getHeight();
+
+            Size pSize = selectBestPreviewSize(map.getOutputSizes(SurfaceHolder.class), targetWidth, targetHeight);
+            previewWidth = pSize.getWidth();
+            previewHeight = pSize.getHeight();
+
+            if (requestedWidth >= 3000 && targetWidth < 3000) {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        Toast.makeText(MainActivity.this,
+                                "Esta cámara soporta máx " + targetWidth + "×" + targetHeight,
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
             }
-            camera.setDisplayOrientation(displayOrientation);
 
-            if (surfaceHolder != null && surfaceHolder.getSurface() != null && surfaceHolder.getSurface().isValid()) {
-                camera.setPreviewDisplay(surfaceHolder);
-            } else {
-                try {
-                    camera.setPreviewTexture(new android.graphics.SurfaceTexture(10));
-                } catch (Exception ignored) {}
+            // Prepare ImageReader for full stream (up to 4K 3840x2160)
+            final int w = targetWidth;
+            final int h = targetHeight;
+            final ImageReader reader = ImageReader.newInstance(w, h, ImageFormat.YUV_420_888, 3);
+            reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+                @Override
+                public void onImageAvailable(ImageReader r) {
+                    if (gen != cameraGen.get()) return;
+                    final Image image;
+                    try {
+                        image = r.acquireLatestImage();
+                    } catch (Exception e) {
+                        return;
+                    }
+                    if (image == null) return;
+
+                    if (!isCompressing.compareAndSet(false, true)) {
+                        image.close();
+                        return;
+                    }
+
+                    final int q = jpegQuality;
+                    final int rot = streamRotation;
+                    final boolean mir = isMirrored;
+
+                    compressExecutor.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                if (gen != cameraGen.get() || streamServer == null) return;
+                                int neededSize = (w * h * 3) / 2;
+                                if (nv21Buffer == null || nv21Buffer.length != neededSize) {
+                                    nv21Buffer = new byte[neededSize];
+                                }
+                                yuv420ToNv21(image, nv21Buffer, w, h);
+                                image.close();
+
+                                byte[] encodeBytes = nv21Buffer;
+                                int outW = w;
+                                int outH = h;
+
+                                if (rot != 0 || mir) {
+                                    if (transformedBuffer == null || transformedBuffer.length != neededSize) {
+                                        transformedBuffer = new byte[neededSize];
+                                    }
+                                    transformNV21(nv21Buffer, transformedBuffer, w, h, rot, mir);
+                                    encodeBytes = transformedBuffer;
+                                    if (rot == 90 || rot == 270) {
+                                        outW = h;
+                                        outH = w;
+                                    }
+                                }
+
+                                YuvImage yuv = new YuvImage(encodeBytes, ImageFormat.NV21, outW, outH, null);
+                                jpegOutputStream.reset();
+                                yuv.compressToJpeg(new Rect(0, 0, outW, outH), q, jpegOutputStream);
+                                streamServer.updateFrame(jpegOutputStream.toByteArray());
+                                frameCounter++;
+                            } catch (Exception ignored) {
+                            } finally {
+                                try { image.close(); } catch (Exception ignored) {}
+                                isCompressing.set(false);
+                            }
+                        }
+                    });
+                }
+            }, cameraHandler);
+
+            synchronized (cameraLock) {
+                imageReader = reader;
             }
 
-            // 7. Zero-GC Callback Buffer Pool (2 buffers)
-            int bitsPerPixel = ImageFormat.getBitsPerPixel(ImageFormat.NV21);
-            int bufferSize = (targetWidth * targetHeight * bitsPerPixel) / 8;
-            camera.setPreviewCallbackWithBuffer(this);
-            camera.addCallbackBuffer(new byte[bufferSize]);
-            camera.addCallbackBuffer(new byte[bufferSize]);
-
-            camera.startPreview();
-
-            // Update UI indicators
+            // Size SurfaceView & buffer on UI thread before opening session
+            if (surfaceHolder != null && isSurfaceValid) {
+                surfaceHolder.setFixedSize(previewWidth, previewHeight);
+            }
             adjustPreviewAspectRatio();
             updateCameraControlsUI();
+
+            final Range<Integer> fpsRange = pickBestFpsRange(cc, targetWidth >= 3000);
+
+            cameraManager.openCamera(camId, new CameraDevice.StateCallback() {
+                @Override
+                public void onOpened(CameraDevice device) {
+                    if (gen != cameraGen.get()) {
+                        device.close();
+                        return;
+                    }
+                    synchronized (cameraLock) {
+                        cameraDevice = device;
+                    }
+                    createCaptureSessionInternal(device, reader, fpsRange, gen);
+                }
+
+                @Override
+                public void onDisconnected(CameraDevice device) {
+                    device.close();
+                    synchronized (cameraLock) {
+                        if (cameraDevice == device) cameraDevice = null;
+                    }
+                }
+
+                @Override
+                public void onError(CameraDevice device, int error) {
+                    device.close();
+                    synchronized (cameraLock) {
+                        if (cameraDevice == device) cameraDevice = null;
+                    }
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(MainActivity.this, "Error de cámara (" + error + ")", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }, cameraHandler);
 
         } catch (Exception e) {
             Toast.makeText(this, "Error abriendo cámara: " + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
 
-    private synchronized void stopCamera() {
-        cameraGen.incrementAndGet();
-        if (camera != null) {
+    private void createCaptureSessionInternal(final CameraDevice device, final ImageReader reader,
+                                              final Range<Integer> fpsRange, final int gen) {
+        try {
+            if (gen != cameraGen.get() || reader == null) return;
+            List<Surface> targets = new ArrayList<Surface>();
+            final Surface previewSurface = (surfaceHolder != null && isSurfaceValid && surfaceHolder.getSurface() != null && surfaceHolder.getSurface().isValid())
+                    ? surfaceHolder.getSurface()
+                    : null;
+            if (previewSurface != null) {
+                targets.add(previewSurface);
+            }
+            targets.add(reader.getSurface());
+
+            final CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            if (previewSurface != null) {
+                builder.addTarget(previewSurface);
+            }
+            builder.addTarget(reader.getSurface());
+
+            applyCommonRequestParams(builder, fpsRange);
+
+            device.createCaptureSession(targets, new CameraCaptureSession.StateCallback() {
+                @Override
+                public void onConfigured(CameraCaptureSession session) {
+                    if (gen != cameraGen.get()) {
+                        session.close();
+                        return;
+                    }
+                    synchronized (cameraLock) {
+                        if (cameraDevice != device) {
+                            session.close();
+                            return;
+                        }
+                        captureSession = session;
+                        previewRequestBuilder = builder;
+                    }
+                    try {
+                        session.setRepeatingRequest(builder.build(), null, cameraHandler);
+                    } catch (Exception ignored) {}
+                }
+
+                @Override
+                public void onConfigureFailed(CameraCaptureSession session) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(MainActivity.this, "No se pudo configurar sesión de cámara", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }, cameraHandler);
+        } catch (Exception ignored) {}
+    }
+
+    private void applyCommonRequestParams(CaptureRequest.Builder builder, Range<Integer> fpsRange) {
+        builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+        if (activeAfMode != CaptureRequest.CONTROL_AF_MODE_OFF) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, activeAfMode);
+        }
+        if (fpsRange != null) {
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
+        }
+        if (hasFlashUnit && !isFrontCamera && isTorchOn) {
+            builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
+        } else {
+            builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
+        }
+        if (maxExposure > minExposure) {
+            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentExposure);
+        }
+        applyZoomToBuilder(builder);
+    }
+
+    private void applyZoomToBuilder(CaptureRequest.Builder builder) {
+        if (!zoomSupported || activeArraySize == null) return;
+        float clamped = Math.max(1.0f, Math.min(maxDigitalZoom, currentZoomScale));
+        int cropW = Math.round(activeArraySize.width() / clamped);
+        int cropH = Math.round(activeArraySize.height() / clamped);
+        int cx = activeArraySize.left + (activeArraySize.width() - cropW) / 2;
+        int cy = activeArraySize.top + (activeArraySize.height() - cropH) / 2;
+        builder.set(CaptureRequest.SCALER_CROP_REGION, new Rect(cx, cy, cx + cropW, cy + cropH));
+    }
+
+    private void updateRepeatingRequest() {
+        synchronized (cameraLock) {
+            if (captureSession == null || previewRequestBuilder == null) return;
             try {
-                camera.setPreviewCallbackWithBuffer(null);
-                camera.stopPreview();
-                camera.release();
+                if (hasFlashUnit && !isFrontCamera && isTorchOn) {
+                    previewRequestBuilder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
+                } else {
+                    previewRequestBuilder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
+                }
+                if (maxExposure > minExposure) {
+                    previewRequestBuilder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentExposure);
+                }
+                applyZoomToBuilder(previewRequestBuilder);
+                captureSession.setRepeatingRequest(previewRequestBuilder.build(), null, cameraHandler);
             } catch (Exception ignored) {}
-            camera = null;
         }
     }
 
-    private synchronized void safeRequeueBuffer(Camera cam, byte[] data, int gen) {
-        if (camera != null && camera == cam && cameraGen.get() == gen && data != null) {
-            try {
-                cam.addCallbackBuffer(data);
-            } catch (Exception ignored) {}
+    private void stopCamera() {
+        cameraGen.incrementAndGet();
+        synchronized (cameraLock) {
+            if (captureSession != null) {
+                try {
+                    captureSession.stopRepeating();
+                    captureSession.abortCaptures();
+                    captureSession.close();
+                } catch (Exception ignored) {}
+                captureSession = null;
+            }
+            previewRequestBuilder = null;
+            if (cameraDevice != null) {
+                try {
+                    cameraDevice.close();
+                } catch (Exception ignored) {}
+                cameraDevice = null;
+            }
+            if (imageReader != null) {
+                try {
+                    imageReader.close();
+                } catch (Exception ignored) {}
+                imageReader = null;
+            }
+        }
+    }
+
+    /** Fast row-buffered YUV_420_888 -> NV21 conversion (handles any Qualcomm/Exynos/MTK stride). */
+    private void yuv420ToNv21(Image image, byte[] nv21, int width, int height) {
+        Image.Plane[] planes = image.getPlanes();
+        ByteBuffer yBuf = planes[0].getBuffer();
+        ByteBuffer uBuf = planes[1].getBuffer();
+        ByteBuffer vBuf = planes[2].getBuffer();
+
+        int yRowStride = planes[0].getRowStride();
+        int yPixelStride = planes[0].getPixelStride();
+        int ySize = width * height;
+
+        yBuf.rewind();
+        if (yRowStride == width && yPixelStride == 1) {
+            yBuf.get(nv21, 0, ySize);
+        } else {
+            if (rowTempY == null || rowTempY.length < yRowStride) {
+                rowTempY = new byte[yRowStride];
+            }
+            int pos = 0;
+            int cap = yBuf.remaining();
+            for (int row = 0; row < height; row++) {
+                int toRead = Math.min(yRowStride, cap - yBuf.position());
+                if (toRead <= 0) break;
+                yBuf.get(rowTempY, 0, toRead);
+                if (yPixelStride == 1) {
+                    System.arraycopy(rowTempY, 0, nv21, pos, Math.min(width, toRead));
+                    pos += width;
+                } else {
+                    for (int col = 0; col < width; col++) {
+                        nv21[pos++] = rowTempY[col * yPixelStride];
+                    }
+                }
+            }
+        }
+
+        int uvWidth = width >> 1;
+        int uvHeight = height >> 1;
+        int uRowStride = planes[1].getRowStride();
+        int uPixelStride = planes[1].getPixelStride();
+        int vRowStride = planes[2].getRowStride();
+        int vPixelStride = planes[2].getPixelStride();
+
+        uBuf.rewind();
+        vBuf.rewind();
+        if (rowTempU == null || rowTempU.length < uRowStride) {
+            rowTempU = new byte[uRowStride];
+        }
+        if (rowTempV == null || rowTempV.length < vRowStride) {
+            rowTempV = new byte[vRowStride];
+        }
+
+        int uvPos = ySize;
+        int uCap = uBuf.remaining();
+        int vCap = vBuf.remaining();
+        for (int row = 0; row < uvHeight; row++) {
+            int uRead = Math.min(uRowStride, uCap - uBuf.position());
+            int vRead = Math.min(vRowStride, vCap - vBuf.position());
+            if (uRead <= 0 || vRead <= 0) break;
+            uBuf.get(rowTempU, 0, uRead);
+            vBuf.get(rowTempV, 0, vRead);
+            for (int col = 0; col < uvWidth; col++) {
+                int vIdx = col * vPixelStride;
+                int uIdx = col * uPixelStride;
+                nv21[uvPos++] = (vIdx < vRead) ? rowTempV[vIdx] : (byte) 128;
+                nv21[uvPos++] = (uIdx < uRead) ? rowTempU[uIdx] : (byte) 128;
+            }
         }
     }
 
@@ -820,10 +1242,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 int ch = previewContainer.getHeight();
                 if (cw <= 0 || ch <= 0) return;
 
-                // Preview on portrait screen shows camera height x width
-                float videoW = targetHeight;
-                float videoH = targetWidth;
-                float videoRatio = videoW / videoH;
+                boolean swapped = (sensorOrientation == 90 || sensorOrientation == 270);
+                float videoW = swapped ? previewHeight : previewWidth;
+                float videoH = swapped ? previewWidth : previewHeight;
+                float videoRatio = videoW / Math.max(1f, videoH);
                 float containerRatio = (float) cw / (float) ch;
 
                 int fitW, fitH;
@@ -854,10 +1276,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     private void updateCameraControlsUI() {
-        camLensBadge.setText(currentCameraId == Camera.CameraInfo.CAMERA_FACING_BACK ? "TRASERA" : "FRONTAL");
-        txtSwitchCam.setText(currentCameraId == Camera.CameraInfo.CAMERA_FACING_BACK ? "Trasera" : "Frontal");
+        camLensBadge.setText(isFrontCamera ? "FRONTAL" : "TRASERA");
+        txtSwitchCam.setText(isFrontCamera ? "Frontal" : "Trasera");
 
-        if (isTorchOn && currentCameraId == Camera.CameraInfo.CAMERA_FACING_BACK) {
+        if (isTorchOn && !isFrontCamera && hasFlashUnit) {
             btnTorch.setBackgroundResource(R.drawable.bg_btn_amber);
             txtTorch.setText("Flash ON");
             txtTorch.setTextColor(0xFFFBBF24);
@@ -867,7 +1289,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             txtTorch.setTextColor(0xFFF8FAFC);
         }
 
-        if (targetWidth >= 1920) {
+        if (targetWidth >= 3000) {
+            txtResolution.setText("4K");
+        } else if (targetWidth >= 1920) {
             txtResolution.setText("1080p");
         } else if (targetWidth >= 1280) {
             txtResolution.setText("720p");
@@ -875,13 +1299,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             txtResolution.setText("480p");
         }
 
+        int outW = (streamRotation == 90 || streamRotation == 270) ? targetHeight : targetWidth;
+        int outH = (streamRotation == 90 || streamRotation == 270) ? targetWidth : targetHeight;
+        resText.setText(outW + "×" + outH);
+
         txtRotate.setText("Rotar " + streamRotation + "°");
         btnRotate.setBackgroundResource(streamRotation != 0 ? R.drawable.bg_btn_cyan : R.drawable.bg_btn_glass);
         updateTuningUI();
     }
 
     private void updateTuningUI() {
-        // Zoom chips highlight
         zoomChip1.setBackgroundResource(currentZoomScale < 1.25f ? R.drawable.bg_zoom_chip_active : R.drawable.bg_zoom_chip);
         zoomChip1.setTextColor(currentZoomScale < 1.25f ? 0xFFFFFFFF : 0xFF8896AB);
 
@@ -909,39 +1336,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         btnMirror.setBackgroundResource(isMirrored ? R.drawable.bg_btn_cyan : R.drawable.bg_zoom_chip);
     }
 
-    private int findZoomIndexForScale(float targetScale) {
-        if (!zoomSupported || maxZoomIndex <= 0) return 0;
-        if (zoomRatios == null || zoomRatios.isEmpty()) {
-            return Math.min(maxZoomIndex, Math.max(0, Math.round((targetScale - 1.0f) * maxZoomIndex / 3.0f)));
-        }
-        int targetRatio = Math.round(targetScale * 100f);
-        int bestIdx = 0;
-        int minDiff = Integer.MAX_VALUE;
-        for (int i = 0; i < zoomRatios.size(); i++) {
-            int diff = Math.abs(zoomRatios.get(i) - targetRatio);
-            if (diff < minDiff) {
-                minDiff = diff;
-                bestIdx = i;
-            }
-        }
-        return bestIdx;
-    }
-
-    private synchronized void applyZoomScaleInternal(float scale) {
-        currentZoomScale = Math.max(1.0f, Math.min(4.0f, scale));
-        if (camera != null && zoomSupported) {
-            try {
-                Camera.Parameters params = camera.getParameters();
-                int idx = findZoomIndexForScale(currentZoomScale);
-                params.setZoom(idx);
-                camera.setParameters(params);
-            } catch (Exception ignored) {}
-        }
+    private void applyZoomScaleInternal(float scale) {
+        currentZoomScale = Math.max(1.0f, Math.min(maxDigitalZoom, scale));
+        updateRepeatingRequest();
         updateTuningUI();
     }
 
     private void triggerTouchFocus(float viewX, float viewY) {
-        // Animate focus ring reticle (fallback to 56dp when GONE on first tap)
         float ringSize = focusRing.getWidth() > 0
                 ? focusRing.getWidth()
                 : (56f * getResources().getDisplayMetrics().density);
@@ -958,119 +1359,76 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             }
         }).start();
 
-        synchronized (this) {
-            if (camera == null) return;
+        if (!supportsAfTrigger || activeArraySize == null) return;
+
+        int vw = previewContainer.getWidth();
+        int vh = previewContainer.getHeight();
+        if (vw <= 0 || vh <= 0) return;
+
+        float nx = Math.max(0f, Math.min(1f, viewX / vw));
+        float ny = Math.max(0f, Math.min(1f, viewY / vh));
+        if (isFrontCamera) {
+            nx = 1.0f - nx;
+        }
+
+        float sx, sy;
+        if (sensorOrientation == 90) {
+            sx = ny;
+            sy = 1.0f - nx;
+        } else if (sensorOrientation == 270) {
+            sx = 1.0f - ny;
+            sy = nx;
+        } else if (sensorOrientation == 180) {
+            sx = 1.0f - nx;
+            sy = 1.0f - ny;
+        } else {
+            sx = nx;
+            sy = ny;
+        }
+
+        int cx = activeArraySize.left + Math.round(sx * activeArraySize.width());
+        int cy = activeArraySize.top + Math.round(sy * activeArraySize.height());
+        int halfW = Math.max(60, activeArraySize.width() / 12);
+        int halfH = Math.max(60, activeArraySize.height() / 12);
+        Rect focusRect = new Rect(
+                Math.max(activeArraySize.left, cx - halfW),
+                Math.max(activeArraySize.top, cy - halfH),
+                Math.min(activeArraySize.right, cx + halfW),
+                Math.min(activeArraySize.bottom, cy + halfH)
+        );
+        MeteringRectangle[] regions = new MeteringRectangle[]{
+                new MeteringRectangle(focusRect, MeteringRectangle.METERING_WEIGHT_MAX)
+        };
+
+        synchronized (cameraLock) {
+            if (captureSession == null || previewRequestBuilder == null) return;
             try {
-                int w = previewContainer.getWidth();
-                int h = previewContainer.getHeight();
-                if (w <= 0 || h <= 0) return;
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_REGIONS, regions);
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AE_REGIONS, regions);
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                captureSession.capture(previewRequestBuilder.build(), null, cameraHandler);
 
-                // Map portrait touch coords to sensor coords [-1000, 1000]
-                int nx = Math.round((viewY / h) * 2000f - 1000f);
-                int ny = Math.round((1f - (viewX / w)) * 2000f - 1000f);
-                int left = Math.max(-1000, nx - 120);
-                int top = Math.max(-1000, ny - 120);
-                int right = Math.min(1000, nx + 120);
-                int bottom = Math.min(1000, ny + 120);
-                Rect focusRect = new Rect(left, top, right, bottom);
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                captureSession.setRepeatingRequest(previewRequestBuilder.build(), null, cameraHandler);
 
-                Camera.Parameters params = camera.getParameters();
-                if (params.getMaxNumFocusAreas() > 0) {
-                    List<Camera.Area> areas = new ArrayList<Camera.Area>();
-                    areas.add(new Camera.Area(focusRect, 1000));
-                    params.setFocusAreas(areas);
-                }
-                if (params.getMaxNumMeteringAreas() > 0) {
-                    List<Camera.Area> mAreas = new ArrayList<Camera.Area>();
-                    mAreas.add(new Camera.Area(focusRect, 1000));
-                    params.setMeteringAreas(mAreas);
-                }
-                List<String> focusModes = params.getSupportedFocusModes();
-                boolean supportsAuto = focusModes != null && focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
-                if (supportsAuto) {
-                    params.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
-                }
-                camera.setParameters(params);
-                if (supportsAuto) {
-                    camera.cancelAutoFocus();
-                    camera.autoFocus(new Camera.AutoFocusCallback() {
-                        @Override
-                        public void onAutoFocus(boolean success, Camera cam) {
-                            // Restore continuous video focus after tap lock
-                            mainHandler.postDelayed(new Runnable() {
-                                @Override
-                                public void run() {
-                                    synchronized (MainActivity.this) {
-                                        if (camera == null) return;
-                                        try {
-                                            Camera.Parameters p = camera.getParameters();
-                                            List<String> modes = p.getSupportedFocusModes();
-                                            if (modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
-                                                p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO);
-                                                camera.setParameters(p);
-                                            }
-                                        } catch (Exception ignored) {}
-                                    }
-                                }
-                            }, 1800);
-                        }
-                    });
-                }
-            } catch (Exception ignored) {}
-        }
-    }
-
-    @Override
-    public void onPreviewFrame(final byte[] data, final Camera cam) {
-        final int frameGen = cameraGen.get();
-        if (data == null || streamServer == null) {
-            safeRequeueBuffer(cam, data, frameGen);
-            return;
-        }
-        if (!isCompressing.compareAndSet(false, true)) {
-            // Drop raw frame immediately without allocating memory
-            safeRequeueBuffer(cam, data, frameGen);
-            return;
-        }
-
-        final int w = targetWidth;
-        final int h = targetHeight;
-        final int q = jpegQuality;
-        final int rot = streamRotation;
-        final boolean mir = isMirrored;
-
-        compressExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    byte[] encodeBytes = data;
-                    int outW = w;
-                    int outH = h;
-
-                    if (rot != 0 || mir) {
-                        if (transformedBuffer == null || transformedBuffer.length != data.length) {
-                            transformedBuffer = new byte[data.length];
-                        }
-                        transformNV21(data, transformedBuffer, w, h, rot, mir);
-                        encodeBytes = transformedBuffer;
-                        if (rot == 90 || rot == 270) {
-                            outW = h;
-                            outH = w;
+                final int genSnapshot = cameraGen.get();
+                mainHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (genSnapshot != cameraGen.get()) return;
+                        synchronized (cameraLock) {
+                            if (captureSession == null || previewRequestBuilder == null) return;
+                            try {
+                                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, activeAfMode);
+                                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                                captureSession.setRepeatingRequest(previewRequestBuilder.build(), null, cameraHandler);
+                            } catch (Exception ignored) {}
                         }
                     }
-
-                    YuvImage yuv = new YuvImage(encodeBytes, ImageFormat.NV21, outW, outH, null);
-                    jpegOutputStream.reset();
-                    yuv.compressToJpeg(new Rect(0, 0, outW, outH), q, jpegOutputStream);
-                    streamServer.updateFrame(jpegOutputStream.toByteArray());
-                    frameCounter++;
-                } catch (Exception ignored) {
-                } finally {
-                    isCompressing.set(false);
-                    safeRequeueBuffer(cam, data, frameGen);
-                }
-            }
-        });
+                }, 1800);
+            } catch (Exception ignored) {}
+        }
     }
 
     /** Fast zero-allocation NV21 rotation (0/90/180/270) + horizontal mirror. */
@@ -1085,7 +1443,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         final int outHalfH = outH >> 1;
 
         if (rot == 0) {
-            // Mirror only
             for (int oy = 0; oy < outH; oy++) {
                 int dstRow = oy * outW;
                 int srcRow = oy * w;
@@ -1169,17 +1526,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         surfaceHolder = holder;
+        isSurfaceValid = true;
         startCamera();
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         surfaceHolder = holder;
+        isSurfaceValid = true;
         adjustPreviewAspectRatio();
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        isSurfaceValid = false;
         stopCamera();
     }
 
@@ -1190,15 +1550,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                int numCameras = Camera.getNumberOfCameras();
-                if (numCameras > 1) {
-                    currentCameraId = (currentCameraId == Camera.CameraInfo.CAMERA_FACING_BACK)
-                            ? Camera.CameraInfo.CAMERA_FACING_FRONT
-                            : Camera.CameraInfo.CAMERA_FACING_BACK;
-                    isTorchOn = false;
-                    currentZoomScale = 1.0f;
-                    startCamera();
-                }
+                try {
+                    String[] ids = cameraManager != null ? cameraManager.getCameraIdList() : null;
+                    if (ids != null && ids.length > 1) {
+                        isFrontCamera = !isFrontCamera;
+                        isTorchOn = false;
+                        currentZoomScale = 1.0f;
+                        startCamera();
+                    }
+                } catch (Exception ignored) {}
             }
         });
     }
@@ -1208,27 +1568,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                if (currentCameraId != Camera.CameraInfo.CAMERA_FACING_BACK) {
+                if (isFrontCamera || !hasFlashUnit) {
                     Toast.makeText(MainActivity.this, "El flash solo funciona en cámara trasera", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 isTorchOn = !isTorchOn;
-                synchronized (MainActivity.this) {
-                    if (camera != null) {
-                        try {
-                            Camera.Parameters p = camera.getParameters();
-                            List<String> modes = p.getSupportedFlashModes();
-                            if (isTorchOn && modes != null && modes.contains(Camera.Parameters.FLASH_MODE_TORCH)) {
-                                p.setFlashMode(Camera.Parameters.FLASH_MODE_TORCH);
-                            } else if (modes != null && modes.contains(Camera.Parameters.FLASH_MODE_OFF)) {
-                                p.setFlashMode(Camera.Parameters.FLASH_MODE_OFF);
-                            }
-                            camera.setParameters(p);
-                        } catch (Exception e) {
-                            startCamera();
-                        }
-                    }
-                }
+                updateRepeatingRequest();
                 updateCameraControlsUI();
             }
         });
@@ -1239,6 +1584,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
+                requestedWidth = width;
+                requestedHeight = height;
                 targetWidth = width;
                 targetHeight = height;
                 startCamera();
@@ -1303,15 +1650,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             public void run() {
                 if (maxExposure <= minExposure) return;
                 currentExposure = Math.max(minExposure, Math.min(maxExposure, step));
-                synchronized (MainActivity.this) {
-                    if (camera != null) {
-                        try {
-                            Camera.Parameters p = camera.getParameters();
-                            p.setExposureCompensation(currentExposure);
-                            camera.setParameters(p);
-                        } catch (Exception ignored) {}
-                    }
-                }
+                updateRepeatingRequest();
                 updateTuningUI();
             }
         });
@@ -1340,11 +1679,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     @Override
     public String getStatusJson() {
         int clients = streamServer != null ? streamServer.getClientCount() : 0;
-        String cam = (currentCameraId == Camera.CameraInfo.CAMERA_FACING_BACK) ? "rear" : "front";
+        String cam = isFrontCamera ? "front" : "rear";
         int outW = (streamRotation == 90 || streamRotation == 270) ? targetHeight : targetWidth;
         int outH = (streamRotation == 90 || streamRotation == 270) ? targetWidth : targetHeight;
         String wifi = currentWifiIp != null ? currentWifiIp : "";
-        return "{\"status\":\"ok\",\"app\":\"EdmaCam Mobile\",\"version\":\"1.5.0\",\"camera\":\"" + cam +
+        return "{\"status\":\"ok\",\"app\":\"EdmaCam Mobile\",\"version\":\"1.6.0\",\"camera\":\"" + cam +
                 "\",\"torch\":" + isTorchOn +
                 ",\"width\":" + outW +
                 ",\"height\":" + outH +
@@ -1380,7 +1719,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 for (NetworkInterface nif : Collections.list(interfaces)) {
                     if (nif.isLoopback() || !nif.isUp()) continue;
                     String name = nif.getName().toLowerCase();
-                    // Ignore cellular carrier interfaces so we don't show 4G/5G CGNAT IP as Wi-Fi
                     if (name.contains("rmnet") || name.contains("ccmni") || name.contains("pdp")
                             || name.contains("seth") || name.contains("tun")) {
                         continue;
@@ -1420,6 +1758,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             receiverRegistered = false;
         }
         stopCamera();
+        stopCameraThread();
         compressExecutor.shutdownNow();
         if (streamServer != null) streamServer.stop();
         if (discoveryBeacon != null) discoveryBeacon.stop();

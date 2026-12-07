@@ -105,7 +105,7 @@ public class StreamServer {
         try {
             socket.setSoTimeout(12000);
             socket.setTcpNoDelay(true);
-            socket.setSendBufferSize(16384); // Zero-buffer for minimal transmission latency
+            socket.setSendBufferSize(262144); // Tuned for low-latency 1080p/4K JPEG bursts
             InputStream in = socket.getInputStream();
             OutputStream out = socket.getOutputStream();
 
@@ -268,7 +268,9 @@ public class StreamServer {
             }
 
             String quality = getQueryParam(path, "quality");
-            if ("1080".equals(quality)) {
+            if ("2160".equals(quality) || "4k".equalsIgnoreCase(quality)) {
+                listener.onChangeResolution(3840, 2160);
+            } else if ("1080".equals(quality)) {
                 listener.onChangeResolution(1920, 1080);
             } else if ("720".equals(quality)) {
                 listener.onChangeResolution(1280, 720);
@@ -314,7 +316,7 @@ public class StreamServer {
     private void sendWebDashboard(OutputStream out) throws IOException {
         String html = "<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>" +
                 "<meta name='viewport' content='width=device-width,initial-scale=1'>" +
-                "<title>EdmaCam Mobile v1.5 • Consola Remota</title>" +
+                "<title>EdmaCam Mobile v1.6 • Consola Remota</title>" +
                 "<style>" +
                 ":root{--bg:#07090e;--card:rgba(14,18,29,0.86);--border:rgba(255,255,255,0.12);--primary:#6366f1;--cyan:#06b6d4;--green:#10b981;}" +
                 "*{box-sizing:border-box;margin:0;padding:0;}" +
@@ -338,7 +340,7 @@ public class StreamServer {
                 "code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;color:#22d3ee;}" +
                 "</style></head><body><div class='wrap'>" +
                 "<div class='card top'>" +
-                "<div class='brand'><div class='logo'>📷</div><div><b>EDMACAM</b> <span class='tag'>MOBILE v1.5</span></div></div>" +
+                "<div class='brand'><div class='logo'>📷</div><div><b>EDMACAM</b> <span class='tag'>MOBILE v1.6</span></div></div>" +
                 "<div class='pills'><span class='pill live' id='st'>● CONECTADO</span><span class='pill' id='fps'>-- FPS</span><span class='pill' id='res'>1280×720</span><span class='pill' id='bat'>100%</span></div>" +
                 "</div>" +
                 "<div class='card stage'><img src='/video' alt='EdmaCam Stream'></div>" +
@@ -350,6 +352,7 @@ public class StreamServer {
                 "<button class='btn' onclick=\"cmd('action=mirror')\">🪞 Espejo</button>" +
                 "<button class='btn' onclick=\"cmd('quality=720')\">⚡ 720p HD</button>" +
                 "<button class='btn' onclick=\"cmd('quality=1080')\">🎬 1080p FHD</button>" +
+                "<button class='btn' onclick=\"cmd('quality=2160')\">🎥 4K UHD</button>" +
                 "<button class='btn' onclick=\"cmd('zoom=1.0')\">🔍 Zoom 1x</button>" +
                 "<button class='btn' onclick=\"cmd('zoom=1.5')\">🔍 Zoom 1.5x</button>" +
                 "<button class='btn' onclick=\"cmd('zoom=2.0')\">🔍 Zoom 2x</button>" +

@@ -1896,7 +1896,7 @@ function getRecordingDimensions() {
 async function sendMobileQualityCommand(qualityKey) {
     const rawUrl = DOM.ipCamUrlInput?.value?.trim();
     if (!rawUrl) return false;
-    const mobileQuality = (qualityKey === '2160') ? '1080' : (['1080', '720', '480'].includes(qualityKey) ? qualityKey : '720');
+    const mobileQuality = ['2160', '1080', '720', '480'].includes(qualityKey) ? qualityKey : '720';
     try {
         const u = new URL(rawUrl.startsWith('http') ? rawUrl : `http://${rawUrl}`);
         const ctrlUrl = `${u.origin}/control?quality=${mobileQuality}`;
@@ -8154,7 +8154,7 @@ function setupEventListeners() {
         if (!state.isCameraRunning) return;
         const profile = getSelectedResolutionProfile();
         if (state.isIpCamera) {
-            showToast(`Ajustando cámara móvil a ${profile.label === '4K' ? '1080p (máx. móvil) → salida 4K' : profile.label}...`, 'fa-mobile-screen');
+            showToast(`Ajustando cámara móvil a ${profile.label === '4K' ? '4K Ultra HD (2160p)' : profile.label}...`, 'fa-mobile-screen');
             await sendMobileQualityCommand(profile.key);
             updateHudResolutionTag(
                 profile.key === '2160' ? 3840 : state.targetWidth,

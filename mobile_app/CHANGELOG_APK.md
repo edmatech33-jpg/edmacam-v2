@@ -1,6 +1,15 @@
 # 📱 Historial de Versiones - EdmaCam Mobile APK
 
-### 🚀 v1.5.0 (Build 6) - Studio Glass Edition (Actual)
+### 🚀 v1.6.0 (Build 7) - 4K Ultra HD & Motor Camera2 (Actual)
+* **Soporte Real hasta 4K UHD (`3840×2160` @ 30 FPS):**
+  * Migración del motor de captura a **Android `Camera2` API** nativo (`ImageReader YUV_420_888`), desbloqueando resoluciones 4K que la API anterior limitaba a 1080p en la mayoría de teléfonos.
+  * Ciclo de resolución ampliado en el dock móvil: **`720p` → `1080p` → `4K` (`3840×2160`) → `480p`**, con respaldo automático si una lente secundaria no soporta 4K.
+  * Nuevo botón **🎥 4K UHD** en la consola web remota (`http://IP:8080/`) y soporte de control remoto desde EdmaCam Pro PC (`/control?quality=2160`).
+  * Conversión `YUV_420_888 → NV21` sin asignaciones por cuadro (buffers reutilizables) y búfer TCP de envío ampliado a `256 KB` en `StreamServer` para fluidez en tramas JPEG 4K.
+
+---
+
+### 🚀 v1.5.0 (Build 6) - Studio Glass Edition
 * **Rediseño Visual Obsidian Glassmorphism (Familiar a EdmaCam Pro PC):**
   * Nueva paleta oscura (`#07090E`), tarjetas esmeriladas con bordes especulares, insignia degradada (`EDMACAM MOBILE v1.5`), píldora de estado en vivo y barra flotante inferior.
   * Iconografía vectorial nativa nítida y visor de cámara centrado con relación de aspecto real sin estiramiento.

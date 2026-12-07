@@ -106,7 +106,7 @@ public class DiscoveryBeacon {
     }
 
     private byte[] buildPayload() {
-        return (BEACON_PREFIX + httpPort + "|EdmaCam Celular v1.5.0").getBytes();
+        return (BEACON_PREFIX + httpPort + "|EdmaCam Celular v1.6.0").getBytes();
     }
 
     private void sendBroadcastPacket() {
