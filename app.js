@@ -2564,8 +2564,8 @@ function drawStageBackground(targetCtx, w, h, liveFilter, activeVideoSource, byp
 
 function applyChromaKeyPassFast(sourceVideo, outCtx, outWidth, outHeight) {
     const aspect = outWidth / Math.max(1, outHeight);
-    const cw = aspect >= 1 ? 480 : Math.max(240, Math.round(480 * aspect));
-    const ch = aspect >= 1 ? Math.max(240, Math.round(480 / aspect)) : 480;
+    const cw = aspect >= 1 ? 360 : Math.max(200, Math.round(360 * aspect));
+    const ch = aspect >= 1 ? Math.max(200, Math.round(360 / aspect)) : 360;
     if (chromaCanvas.width !== cw || chromaCanvas.height !== ch) {
         chromaCanvas.width = cw;
         chromaCanvas.height = ch;
@@ -2605,9 +2605,10 @@ function applyChromaKeyPassFast(sourceVideo, outCtx, outWidth, outHeight) {
         const dCb = cb - keyCb;
         const dCr = cr - keyCr;
         const dY = y - keyY;
+        const cDistSq = dCb * dCb + dCr * dCr;
         const distSq = isChromaticKey
-            ? (dCb * dCb + dCr * dCr + 0.08 * dY * dY)
-            : (0.85 * dY * dY + 1.8 * (dCb * dCb + dCr * dCr));
+            ? (cDistSq + ((10 * dY * dY) >> 7))
+            : (((218 * dY * dY) >> 8) + ((460 * cDistSq) >> 8));
 
         if (distSq <= tolSq) {
             data[i + 3] = 0;
@@ -2629,7 +2630,7 @@ function applyChromaKeyPassFast(sourceVideo, outCtx, outWidth, outHeight) {
     if (state.glowEnabled) {
         outCtx.save();
         outCtx.shadowColor = state.glowColor;
-        outCtx.shadowBlur = Math.min(12, state.glowWidth * 2.2);
+        outCtx.shadowBlur = Math.min(8, state.glowWidth * 1.5);
         outCtx.drawImage(chromaCanvas, 0, 0, outWidth, outHeight);
         outCtx.restore();
     }
@@ -2935,10 +2936,11 @@ function startRealFpsTracker() {
             if (!state.isCameraRunning) return;
             state.cameraFrameSeq++;
             state.cameraFrameCount++;
-            const bridgeActive = Boolean(state.isOutputStreamRunning && state.outputStreamEnabled);
-            if ((currentDisplayMode === 'running' || state.isRecording || bridgeActive) && !isRenderingMasterFrame) {
+            const hiddenBridgeActive = Boolean((state.isMainWindowHidden || document.hidden) && state.isOutputStreamRunning && state.outputStreamEnabled);
+            if ((currentDisplayMode === 'running' || state.isRecording || hiddenBridgeActive) && !isRenderingMasterFrame) {
                 queueMicrotask(() => {
-                    if (state.isCameraRunning && (currentDisplayMode === 'running' || state.isRecording || (state.isOutputStreamRunning && state.outputStreamEnabled)) && !isRenderingMasterFrame) {
+                    const stillHiddenBridge = Boolean((state.isMainWindowHidden || document.hidden) && state.isOutputStreamRunning && state.outputStreamEnabled);
+                    if (state.isCameraRunning && (currentDisplayMode === 'running' || state.isRecording || stillHiddenBridge) && !isRenderingMasterFrame) {
                         renderMasterLoop(true);
                     }
                 });
