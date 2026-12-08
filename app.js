@@ -2742,9 +2742,10 @@ function startRealFpsTracker() {
             if (!state.isCameraRunning) return;
             state.cameraFrameSeq++;
             state.cameraFrameCount++;
-            if ((currentDisplayMode === 'running' || state.isRecording) && !isRenderingMasterFrame) {
+            const bridgeActive = Boolean(state.isOutputStreamRunning && state.outputStreamEnabled);
+            if ((currentDisplayMode === 'running' || state.isRecording || bridgeActive) && !isRenderingMasterFrame) {
                 queueMicrotask(() => {
-                    if (state.isCameraRunning && (currentDisplayMode === 'running' || state.isRecording) && !isRenderingMasterFrame) {
+                    if (state.isCameraRunning && (currentDisplayMode === 'running' || state.isRecording || (state.isOutputStreamRunning && state.outputStreamEnabled)) && !isRenderingMasterFrame) {
                         renderMasterLoop(true);
                     }
                 });
@@ -2862,9 +2863,9 @@ function dispatchBridgeFrame(sourceCanvasOrVideo, liveFilter, useBypassDraw) {
     if (!(state.isOutputStreamRunning && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && !state.outputSending)) {
         return;
     }
-    if (state.outputWs.bufferedAmount !== 0) return;
+    if (state.outputWs.bufferedAmount > 131072) return;
     const nowMs = performance.now();
-    const minBridgeIntervalMs = state.isRecording ? 66 : 33;
+    const minBridgeIntervalMs = state.isRecording ? 60 : 28;
     if (nowMs - state.outputLastSent < minBridgeIntervalMs) return;
 
     state.outputLastSent = nowMs;
@@ -2910,7 +2911,7 @@ function dispatchBridgeFrame(sourceCanvasOrVideo, liveFilter, useBypassDraw) {
 
     output720Canvas.toBlob((blob) => {
         state.outputSending = false;
-        if (blob && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && state.outputWs.bufferedAmount === 0) {
+        if (blob && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && state.outputWs.bufferedAmount < 262144) {
             state.outputWs.send(blob);
         }
     }, 'image/jpeg', 0.65);

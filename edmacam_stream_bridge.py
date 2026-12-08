@@ -43,7 +43,8 @@ mf_retry_at = 0.0
 mf_warned = False
 
 frame_lock = threading.Lock()
-frame_event = threading.Event()
+dshow_event = threading.Event()
+mf_event = threading.Event()
 latest_frame = None
 latest_seq = 0
 last_live_frame_time = 0.0
@@ -74,6 +75,12 @@ def load_mf_virtual_camera():
     try:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         dll_path = os.path.join(base_dir, 'driver', 'EdmaCamMFSource.dll')
+        staging_path = os.path.join(base_dir, 'driver', 'EdmaCamMFSource_staging.dll')
+        if os.path.exists(staging_path):
+            try:
+                os.replace(staging_path, dll_path)
+            except OSError:
+                pass
         if not os.path.exists(dll_path):
             return False
         if mf_dll is None:
@@ -144,34 +151,18 @@ def init_camera_output():
     output_ready = bool(dshow_ok or mf_ok)
 
 
-def dispatch_to_drivers(frame_arr):
-    global cam_out, mf_dll, mf_ready
-    if cam_out is not None:
-        try:
-            cam_out.send(frame_arr)
-        except Exception:
-            pass
-    if mf_ready and mf_dll is not None:
-        try:
-            mf_dll.EdmaCamMF_SendRGB(frame_arr.ctypes.data, WIDTH, HEIGHT)
-        except Exception:
-            pass
-
-
-def sender_worker():
-    global running, output_ready, last_live_frame_time, latest_seq
+def dshow_sender_worker():
+    global running, last_live_frame_time
     last_sent_seq = 0
     last_standby_push = 0.0
 
     while running:
-        triggered = frame_event.wait(timeout=0.35)
-        frame_event.clear()
+        dshow_event.wait(timeout=0.45)
+        dshow_event.clear()
         if not running:
             break
-
-        if not mf_ready:
-            if load_mf_virtual_camera():
-                output_ready = True
+        if cam_out is None:
+            continue
 
         frame_to_send = None
         seq_now = 0
@@ -181,13 +172,60 @@ def sender_worker():
                 seq_now = latest_seq
 
         if frame_to_send is not None:
-            dispatch_to_drivers(frame_to_send)
+            try:
+                cam_out.send(frame_to_send)
+            except Exception:
+                pass
             last_sent_seq = seq_now
             last_live_frame_time = time.time()
         else:
             now = time.time()
-            if (now - last_live_frame_time > 1.2) and (now - last_standby_push >= 0.45):
-                dispatch_to_drivers(standby_frame)
+            if (now - last_live_frame_time > 2.5) and (now - last_standby_push >= 0.5):
+                try:
+                    cam_out.send(standby_frame)
+                except Exception:
+                    pass
+                last_standby_push = now
+
+
+def mf_sender_worker():
+    global running, output_ready, last_live_frame_time
+    last_sent_seq = 0
+    last_standby_push = 0.0
+
+    while running:
+        mf_event.wait(timeout=0.45)
+        mf_event.clear()
+        if not running:
+            break
+
+        if not mf_ready:
+            if load_mf_virtual_camera():
+                output_ready = True
+            else:
+                continue
+
+        frame_to_send = None
+        seq_now = 0
+        with frame_lock:
+            if latest_seq != last_sent_seq and latest_frame is not None:
+                frame_to_send = latest_frame
+                seq_now = latest_seq
+
+        if frame_to_send is not None and mf_dll is not None:
+            try:
+                mf_dll.EdmaCamMF_SendRGB(frame_to_send.ctypes.data, WIDTH, HEIGHT)
+            except Exception:
+                pass
+            last_sent_seq = seq_now
+            last_live_frame_time = time.time()
+        else:
+            now = time.time()
+            if mf_dll is not None and (now - last_live_frame_time > 2.5) and (now - last_standby_push >= 0.5):
+                try:
+                    mf_dll.EdmaCamMF_SendRGB(standby_frame.ctypes.data, WIDTH, HEIGHT)
+                except Exception:
+                    pass
                 last_standby_push = now
 
 
@@ -197,7 +235,8 @@ def stdin_shutdown_watcher():
         for line in sys.stdin:
             if line.strip().upper() == 'QUIT':
                 running = False
-                frame_event.set()
+                dshow_event.set()
+                mf_event.set()
                 break
     except Exception:
         pass
@@ -228,7 +267,8 @@ async def ws_handler(websocket):
                     with frame_lock:
                         latest_frame = frame_arr
                         latest_seq += 1
-                    frame_event.set()
+                    dshow_event.set()
+                    mf_event.set()
                 except Exception:
                     pass
             elif isinstance(message, str):
@@ -243,7 +283,8 @@ async def ws_handler(websocket):
                     await websocket.send('pong')
                 elif message == 'shutdown':
                     running = False
-                    frame_event.set()
+                    dshow_event.set()
+                    mf_event.set()
                     break
     except websockets.exceptions.ConnectionClosed:
         print("[WS DESCONECTADO] Conexion de transmision cerrada", flush=True)
@@ -252,7 +293,8 @@ async def ws_handler(websocket):
 def cleanup():
     global running, cam_out, mf_dll, mf_ready
     running = False
-    frame_event.set()
+    dshow_event.set()
+    mf_event.set()
     if mf_ready and mf_dll is not None:
         try:
             mf_dll.EdmaCamMF_StopVirtualCamera()
@@ -269,7 +311,8 @@ def cleanup():
 
 async def main():
     init_camera_output()
-    threading.Thread(target=sender_worker, daemon=True).start()
+    threading.Thread(target=dshow_sender_worker, daemon=True).start()
+    threading.Thread(target=mf_sender_worker, daemon=True).start()
     threading.Thread(target=stdin_shutdown_watcher, daemon=True).start()
 
     print(f"[PUENTE INICIADO] Escuchando en ws://127.0.0.1:{PORT}", flush=True)

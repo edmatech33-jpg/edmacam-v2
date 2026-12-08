@@ -217,9 +217,10 @@ private:
     HANDLE m_hThread = nullptr;
     HANDLE m_hSampleEvent = nullptr;
     HANDLE m_hStopEvent = nullptr;
+    HANDLE m_hPaceTimer = nullptr;
     HANDLE m_hPipe = INVALID_HANDLE_VALUE;
     ULONGLONG m_lastConnectAttemptMs = 0;
-    ULONGLONG m_lastSampleTickMs = 0;
+    LONGLONG m_nextSampleTimeHns = 0;
 
     std::deque<IUnknown*> m_tokens;
     std::vector<uint8_t> m_nv12Buf;
@@ -307,6 +308,10 @@ HRESULT CEdmaCamMediaStream::Initialize() {
     if (FAILED(hr)) return hr;
     m_hSampleEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     m_hStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    m_hPaceTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!m_hPaceTimer) {
+        m_hPaceTimer = CreateWaitableTimerW(nullptr, TRUE, nullptr);
+    }
     if (!m_hSampleEvent || !m_hStopEvent) return E_OUTOFMEMORY;
     m_hThread = CreateThread(nullptr, 0, WorkerThreadProc, this, 0, nullptr);
     return m_hThread ? S_OK : HRESULT_FROM_WIN32(GetLastError());
@@ -484,6 +489,7 @@ HRESULT CEdmaCamMediaStream::ShutdownStream() {
     }
     if (m_hSampleEvent) { CloseHandle(m_hSampleEvent); m_hSampleEvent = nullptr; }
     if (m_hStopEvent) { CloseHandle(m_hStopEvent); m_hStopEvent = nullptr; }
+    if (m_hPaceTimer) { CloseHandle(m_hPaceTimer); m_hPaceTimer = nullptr; }
     return S_OK;
 }
 
@@ -495,7 +501,7 @@ DWORD WINAPI CEdmaCamMediaStream::WorkerThreadProc(LPVOID param) {
 bool CEdmaCamMediaStream::PullLatestFrameFromPipe() {
     const ULONGLONG now = GetTickCount64();
     if (m_hPipe == INVALID_HANDLE_VALUE) {
-        if (now - m_lastConnectAttemptMs < 350) return false;
+        if (now - m_lastConnectAttemptMs < 250) return false;
         m_lastConnectAttemptMs = now;
         HANDLE h = CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         if (h == INVALID_HANDLE_VALUE) return false;
@@ -504,7 +510,7 @@ bool CEdmaCamMediaStream::PullLatestFrameFromPipe() {
         m_hPipe = h;
     }
 
-    uint8_t req = 'F';
+    uint8_t req = m_hasLiveFrame ? 'F' : 'I'; // 'I' requests current live frame even if unchanged
     DWORD written = 0;
     if (!WriteFile(m_hPipe, &req, 1, &written, nullptr) || written != 1) {
         CloseHandle(m_hPipe);
@@ -512,7 +518,7 @@ bool CEdmaCamMediaStream::PullLatestFrameFromPipe() {
         return false;
     }
 
-    uint32_t header[2] = { 0, 0 }; // [0]=magic, [1]=payloadBytes
+    uint32_t header[3] = { 0, 0, 0 }; // [0]=magic, [1]=status (0=standby,1=newframe,2=unchanged), [2]=payloadBytes
     DWORD totalRead = 0;
     uint8_t* hPtr = reinterpret_cast<uint8_t*>(header);
     while (totalRead < sizeof(header)) {
@@ -525,9 +531,16 @@ bool CEdmaCamMediaStream::PullLatestFrameFromPipe() {
         totalRead += chunk;
     }
 
-    if (header[0] != kFrameMagic || header[1] != kNv12Size) {
-        if (header[1] == 0 && header[0] == kFrameMagic) {
-            // Standby signal (no live frame yet)
+    if (header[0] != kFrameMagic) {
+        CloseHandle(m_hPipe);
+        m_hPipe = INVALID_HANDLE_VALUE;
+        return false;
+    }
+    if (header[1] == 2 && m_hasLiveFrame) {
+        return true; // Reuse latest NV12 frame with 0 IPC copy
+    }
+    if (header[1] == 0 || header[2] != kNv12Size) {
+        if (header[1] == 0) {
             m_hasLiveFrame = false;
             return false;
         }
@@ -588,8 +601,13 @@ HRESULT CEdmaCamMediaStream::DeliverSample(IUnknown* pToken) {
             pBuffer->Unlock();
             pBuffer->SetCurrentLength(copyBytes);
             pSample->AddBuffer(pBuffer);
-            pSample->SetSampleTime(MFGetSystemTime());
-            pSample->SetSampleDuration(333333); // 30 fps in 100ns units
+            const LONGLONG nowHns = MFGetSystemTime();
+            if (m_nextSampleTimeHns == 0 || (nowHns - m_nextSampleTimeHns) > 1000000LL || (m_nextSampleTimeHns - nowHns) > 1000000LL) {
+                m_nextSampleTimeHns = nowHns;
+            }
+            pSample->SetSampleTime(m_nextSampleTimeHns);
+            pSample->SetSampleDuration(333333); // exact 30.00 fps in 100ns units
+            m_nextSampleTimeHns += 333333LL;
             if (pToken) pSample->SetUnknown(MFSampleExtension_Token, pToken);
 
             EnterCriticalSection(&m_cs);
@@ -605,6 +623,13 @@ HRESULT CEdmaCamMediaStream::DeliverSample(IUnknown* pToken) {
 }
 
 void CEdmaCamMediaStream::WorkerLoop() {
+    LARGE_INTEGER qpcFreq = {};
+    QueryPerformanceFrequency(&qpcFreq);
+    const double qpcToMs = 1000.0 / static_cast<double>(qpcFreq.QuadPart > 0 ? qpcFreq.QuadPart : 1);
+    LARGE_INTEGER nextFrameQpc = {};
+    bool pacingInit = false;
+    const LONGLONG frameStepQpc = static_cast<LONGLONG>(qpcFreq.QuadPart / 30);
+
     HANDLE waitHandles[2] = { m_hStopEvent, m_hSampleEvent };
     while (true) {
         DWORD waitRes = WaitForMultipleObjects(2, waitHandles, FALSE, INFINITE);
@@ -622,17 +647,30 @@ void CEdmaCamMediaStream::WorkerLoop() {
             LeaveCriticalSection(&m_cs);
             if (!shouldDeliver) break;
 
-            const ULONGLONG now = GetTickCount64();
-            if (m_lastSampleTickMs != 0) {
-                const ULONGLONG elapsed = now - m_lastSampleTickMs;
-                if (elapsed < 32) {
-                    if (WaitForSingleObject(m_hStopEvent, static_cast<DWORD>(32 - elapsed)) == WAIT_OBJECT_0) {
-                        if (pToken) pToken->Release();
-                        return;
+            LARGE_INTEGER nowQpc = {};
+            QueryPerformanceCounter(&nowQpc);
+            if (!pacingInit) {
+                nextFrameQpc = nowQpc;
+                pacingInit = true;
+            } else {
+                nextFrameQpc.QuadPart += frameStepQpc;
+                const LONGLONG diffQpc = nextFrameQpc.QuadPart - nowQpc.QuadPart;
+                if (diffQpc > 0) {
+                    const double waitMs = static_cast<double>(diffQpc) * qpcToMs;
+                    if (waitMs > 1.0 && m_hPaceTimer) {
+                        LARGE_INTEGER due = {};
+                        due.QuadPart = -static_cast<LONGLONG>(waitMs * 10000.0);
+                        SetWaitableTimer(m_hPaceTimer, &due, 0, nullptr, nullptr, FALSE);
+                        HANDLE paceHandles[2] = { m_hStopEvent, m_hPaceTimer };
+                        if (WaitForMultipleObjects(2, paceHandles, FALSE, INFINITE) == WAIT_OBJECT_0) {
+                            if (pToken) pToken->Release();
+                            return;
+                        }
                     }
+                } else if ((-diffQpc * qpcToMs) > 100.0) {
+                    nextFrameQpc = nowQpc;
                 }
             }
-            m_lastSampleTickMs = GetTickCount64();
             DeliverSample(pToken);
             if (pToken) pToken->Release();
         }
@@ -984,6 +1022,8 @@ struct HostState {
     HANDLE hPipeThread = nullptr;
     IMFVirtualCamera* pVCam = nullptr;
     std::vector<uint8_t> latestNv12;
+    std::vector<uint8_t> scratchConvertNv12;
+    uint64_t frameSeq = 0;
     bool hasLiveFrame = false;
     bool csInit = false;
 };
@@ -993,20 +1033,29 @@ static HostState g_host;
 static DWORD WINAPI HostClientThreadProc(LPVOID param) {
     HANDLE hPipe = static_cast<HANDLE>(param);
     std::vector<uint8_t> scratchNv12(kNv12Size);
+    uint64_t lastClientSeq = 0;
     uint8_t req = 0;
     DWORD rd = 0;
     while (g_host.running.load() && ReadFile(hPipe, &req, 1, &rd, nullptr) && rd == 1) {
+        const bool forceSend = (req == 'I');
+        uint32_t status = 0; // 0=standby, 1=newframe, 2=unchanged
         EnterCriticalSection(&g_host.cs);
-        bool live = g_host.hasLiveFrame && g_host.latestNv12.size() == kNv12Size;
+        const bool live = g_host.hasLiveFrame && g_host.latestNv12.size() == kNv12Size;
         if (live) {
-            memcpy(scratchNv12.data(), g_host.latestNv12.data(), kNv12Size);
+            if (forceSend || g_host.frameSeq != lastClientSeq) {
+                memcpy(scratchNv12.data(), g_host.latestNv12.data(), kNv12Size);
+                lastClientSeq = g_host.frameSeq;
+                status = 1;
+            } else {
+                status = 2;
+            }
         }
         LeaveCriticalSection(&g_host.cs);
 
-        uint32_t hdr[2] = { kFrameMagic, live ? kNv12Size : 0 };
+        uint32_t hdr[3] = { kFrameMagic, status, (status == 1) ? kNv12Size : 0 };
         DWORD wr = 0;
         if (!WriteFile(hPipe, hdr, sizeof(hdr), &wr, nullptr) || wr != sizeof(hdr)) break;
-        if (live) {
+        if (status == 1) {
             DWORD sent = 0;
             bool ok = true;
             while (sent < kNv12Size) {
@@ -1138,10 +1187,13 @@ int __stdcall EdmaCamMF_StartVirtualCamera(int systemLifetime) {
 int __stdcall EdmaCamMF_SendRGB(const uint8_t* rgb, int width, int height) {
     if (!rgb || width != static_cast<int>(kWidth) || height != static_cast<int>(kHeight)) return -1;
     if (!g_host.csInit || !g_host.running.load()) return -2;
-    std::vector<uint8_t> tmp(kNv12Size);
-    ConvertRGB24ToNV12(rgb, tmp.data(), width, height);
+    if (g_host.scratchConvertNv12.size() != kNv12Size) {
+        g_host.scratchConvertNv12.resize(kNv12Size);
+    }
+    ConvertRGB24ToNV12(rgb, g_host.scratchConvertNv12.data(), width, height);
     EnterCriticalSection(&g_host.cs);
-    g_host.latestNv12.swap(tmp);
+    g_host.latestNv12.swap(g_host.scratchConvertNv12);
+    g_host.frameSeq++;
     g_host.hasLiveFrame = true;
     LeaveCriticalSection(&g_host.cs);
     return 0;
