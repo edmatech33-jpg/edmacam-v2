@@ -165,6 +165,7 @@ const state = {
     ringLightSize: 90,
     socialSafeGuide: false,
     recCountdownEnabled: false,
+    studioSoundVolume: 25,
     isRecCountingDown: false,
     comparingOriginal: false,
     screenDrawActive: false,
@@ -597,6 +598,8 @@ function cacheDOMElements() {
     DOM.rotValBadge = document.getElementById('rotValBadge');
     DOM.centerStageToggle = document.getElementById('centerStageToggle');
     DOM.recCountdownToggle = document.getElementById('recCountdownToggle');
+    DOM.studioSoundVolSlider = document.getElementById('studioSoundVolSlider');
+    DOM.studioSoundVolBadge = document.getElementById('studioSoundVolBadge');
     DOM.hwSensorCard = document.getElementById('hwSensorCard');
     DOM.hwSensorHint = document.getElementById('hwSensorHint');
     DOM.hwSensorList = document.getElementById('hwSensorList');
@@ -1532,18 +1535,73 @@ function playSoundboardFX(soundType) {
 
 // ==================== STUDIO RECORDING & CAMERA AUDIO FX ====================
 const studioAudio = {
-    snapshot: new Audio('assets/audio/snapshot.wav'),
-    recordStart: new Audio('assets/audio/record_start.wav'),
-    recordStop: new Audio('assets/audio/record_stop.wav'),
-    countdown: new Audio('assets/audio/countdown.wav')
+    snapshot: new Audio('assets/audio/snapshot.wav')
 };
+
+function playSoftStudioTone(notes, masterGain = 0.25) {
+    if (masterGain <= 0.002) return;
+    try {
+        if (!state.audioCtx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) state.audioCtx = new AC();
+        }
+        const ctx = state.audioCtx;
+        if (!ctx) return;
+        if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+        }
+        const baseNow = ctx.currentTime;
+        for (const n of notes) {
+            const startAt = baseNow + (n.offset || 0);
+            const dur = n.dur || 0.09;
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = n.type || 'sine';
+            osc.frequency.setValueAtTime(n.freq, startAt);
+            if (n.endFreq) {
+                osc.frequency.exponentialRampToValueAtTime(n.endFreq, startAt + dur);
+            }
+            const peak = Math.max(0.001, Math.min(0.28, (n.gain || 0.22) * masterGain));
+            g.gain.setValueAtTime(0.0001, startAt);
+            g.gain.linearRampToValueAtTime(peak, startAt + 0.012);
+            g.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+
+            // Connect strictly to local output (never to recAudioDestination)
+            osc.connect(g);
+            g.connect(ctx.destination);
+            osc.start(startAt);
+            osc.stop(startAt + dur + 0.015);
+        }
+    } catch (_) {}
+}
 
 function playStudioAudio(name) {
     try {
+        const volNorm = Math.max(0, Math.min(1, (Number(state.studioSoundVolume ?? 25) || 0) / 100));
+        if (volNorm <= 0.005) return;
+
+        if (name === 'countdown') {
+            playSoftStudioTone([{ freq: 523.25, endFreq: 493.88, dur: 0.085, gain: 0.22 }], volNorm);
+            return;
+        }
+        if (name === 'countdownGo' || name === 'recordStart') {
+            playSoftStudioTone([
+                { freq: 587.33, dur: 0.075, gain: 0.20, offset: 0 },
+                { freq: 880.0, dur: 0.13, gain: 0.24, offset: 0.065 }
+            ], volNorm);
+            return;
+        }
+        if (name === 'recordStop') {
+            playSoftStudioTone([
+                { freq: 659.25, endFreq: 493.88, dur: 0.14, gain: 0.20, offset: 0 }
+            ], volNorm);
+            return;
+        }
+
         const sound = studioAudio[name];
         if (sound) {
             sound.currentTime = 0;
-            sound.volume = 0.85;
+            sound.volume = Math.min(0.65, volNorm * 0.6);
             sound.play().catch(() => { });
         }
     } catch (_) { }
@@ -5184,6 +5242,7 @@ function cancelRecordingCountdown() {
     }
     state.isRecCountingDown = false;
     if (DOM.countdownOverlay) DOM.countdownOverlay.style.display = 'none';
+    if (DOM.countdownNumber) DOM.countdownNumber.classList.remove('countdown-go');
     if (!state.isRecording && DOM.recBtnLabel) DOM.recBtnLabel.textContent = 'GRABAR MP4';
 }
 
@@ -5207,16 +5266,29 @@ async function toggleMasterRecording() {
     const stepCountdown = () => {
         if (!state.isRecCountingDown) return;
         if (remaining <= 0) {
-            cancelRecordingCountdown();
-            startRecording();
+            if (DOM.countdownOverlay) DOM.countdownOverlay.style.display = 'flex';
+            if (DOM.countdownNumber) {
+                DOM.countdownNumber.classList.add('countdown-go');
+                DOM.countdownNumber.textContent = 'GO!';
+            }
+            if (DOM.recBtnLabel) DOM.recBtnLabel.textContent = 'GO!';
+            playStudioAudio('countdownGo');
+            recCountdownTimer = setTimeout(() => {
+                if (!state.isRecCountingDown) return;
+                cancelRecordingCountdown();
+                startRecording({ skipStartTone: true });
+            }, 420);
             return;
         }
         if (DOM.countdownOverlay) DOM.countdownOverlay.style.display = 'flex';
-        if (DOM.countdownNumber) DOM.countdownNumber.textContent = String(remaining);
+        if (DOM.countdownNumber) {
+            DOM.countdownNumber.classList.remove('countdown-go');
+            DOM.countdownNumber.textContent = String(remaining);
+        }
         if (DOM.recBtnLabel) DOM.recBtnLabel.textContent = `REC (${remaining}s)`;
         playStudioAudio('countdown');
         remaining -= 1;
-        recCountdownTimer = setTimeout(stepCountdown, 950);
+        recCountdownTimer = setTimeout(stepCountdown, 900);
     };
     stepCountdown();
 }
@@ -5332,7 +5404,7 @@ async function createDiskBackedRecorder({ stream, mimeType, videoBitsPerSecond, 
     return { recorder, diskStream };
 }
 
-async function startRecording() {
+async function startRecording(options = {}) {
     if (!state.isCameraRunning) await startCamera();
 
     const activeDiskStreams = [];
@@ -5495,7 +5567,9 @@ async function startRecording() {
                 : (isCameraOnly ? 'GRABANDO SOLO CÁMARA (MP4)' : 'GRABANDO EN DIRECTO (MP4)'),
             true
         );
-        setTimeout(() => playStudioAudio('recordStart'), 60);
+        if (!options?.skipStartTone) {
+            setTimeout(() => playStudioAudio('recordStart'), 60);
+        }
         showToast(
             isSeparateTracks
                 ? '🔴 Grabando 2 pistas MP4 aparte directo a disco'
@@ -6818,6 +6892,7 @@ function captureFullStudioPrefs() {
         ringLightSize: Number.isFinite(state.ringLightSize) ? state.ringLightSize : 90,
         socialSafeGuide: Boolean(state.socialSafeGuide),
         recCountdownEnabled: Boolean(state.recCountdownEnabled),
+        studioSoundVolume: Number.isFinite(state.studioSoundVolume) ? state.studioSoundVolume : 25,
         systemAudioVolume: Number.isFinite(state.systemAudioVolume) ? state.systemAudioVolume : 80,
         ltName: DOM.ltNameInput?.value ?? 'Creador de Contenido',
         ltRole: DOM.ltRoleInput?.value ?? 'Streaming con EdmaCam Pro',
@@ -7081,6 +7156,8 @@ function syncDockControlsFromState() {
     if (DOM.micDuckingAmountBadge) DOM.micDuckingAmountBadge.textContent = `${state.micDuckingAmount ?? 65}%`;
     if (DOM.centerStageToggle) DOM.centerStageToggle.checked = Boolean(state.centerStageEnabled);
     if (DOM.recCountdownToggle) DOM.recCountdownToggle.checked = Boolean(state.recCountdownEnabled);
+    if (DOM.studioSoundVolSlider) DOM.studioSoundVolSlider.value = String(state.studioSoundVolume ?? 25);
+    if (DOM.studioSoundVolBadge) DOM.studioSoundVolBadge.textContent = `${state.studioSoundVolume ?? 25}%`;
 
     if (DOM.pipToggle) DOM.pipToggle.checked = Boolean(state.cameraPipActive);
     if (DOM.pipControls) DOM.pipControls.style.display = state.cameraPipActive ? 'flex' : 'none';
@@ -7601,6 +7678,7 @@ async function applySceneConfig(rawCfg, options = {}) {
         if ('ringLightSize' in rawCfg && Number.isFinite(rawCfg.ringLightSize)) state.ringLightSize = rawCfg.ringLightSize;
         if ('socialSafeGuide' in rawCfg) state.socialSafeGuide = Boolean(rawCfg.socialSafeGuide);
         if ('recCountdownEnabled' in rawCfg) state.recCountdownEnabled = Boolean(rawCfg.recCountdownEnabled);
+        if ('studioSoundVolume' in rawCfg && Number.isFinite(rawCfg.studioSoundVolume)) state.studioSoundVolume = rawCfg.studioSoundVolume;
         if (typeof syncRingLightOverlay === 'function') syncRingLightOverlay();
         if ('systemAudioVolume' in rawCfg && Number.isFinite(rawCfg.systemAudioVolume)) {
             state.systemAudioVolume = rawCfg.systemAudioVolume;
@@ -10434,10 +10512,16 @@ function setupEventListeners() {
     DOM.recCountdownToggle?.addEventListener('change', (e) => {
         state.recCountdownEnabled = Boolean(e.target.checked);
         showToast(
-            state.recCountdownEnabled ? '⏱️ Cuenta regresiva 3-2-1 activada al grabar' : 'Grabación instantánea (sin cuenta regresiva)',
+            state.recCountdownEnabled ? '⏱️ Cuenta regresiva 3 · 2 · 1 · GO activada al grabar' : 'Grabación instantánea (sin cuenta regresiva)',
             'fa-stopwatch'
         );
         scheduleSaveStudioPrefs();
+    });
+
+    DOM.studioSoundVolSlider?.addEventListener('input', (e) => {
+        state.studioSoundVolume = parseInt(e.target.value, 10);
+        if (!Number.isFinite(state.studioSoundVolume)) state.studioSoundVolume = 25;
+        if (DOM.studioSoundVolBadge) DOM.studioSoundVolBadge.textContent = `${state.studioSoundVolume}%`;
     });
 
     DOM.refreshAudioDevicesBtn?.addEventListener('click', async () => {

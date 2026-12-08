@@ -1306,13 +1306,21 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
 
                             <div class="toggle-switch-wrapper" style="margin-top: 10px;">
                                 <div class="toggle-switch-label">
-                                    <span class="toggle-title"><i class="fas fa-stopwatch" style="color: #fbbf24;"></i> Cuenta Regresiva al Grabar (3-2-1)</span>
-                                    <span class="toggle-subtitle">Te da 3 segundos antes de iniciar la grabación MP4</span>
+                                    <span class="toggle-title"><i class="fas fa-stopwatch" style="color: #fbbf24;"></i> Cuenta Regresiva al Grabar (3 · 2 · 1 · GO!)</span>
+                                    <span class="toggle-subtitle">Muestra 3-2-1-GO en pantalla con pitidos suaves antes de grabar</span>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" id="recCountdownToggle">
                                     <span class="slider-switch"></span>
                                 </label>
+                            </div>
+
+                            <div class="slider-group" style="margin-top: 8px;">
+                                <div class="slider-label">
+                                    <span><i class="fas fa-bell" style="color: var(--accent-cyan);"></i> Volumen de Pitidos del Estudio</span>
+                                    <span class="slider-val-badge" id="studioSoundVolBadge">25%</span>
+                                </div>
+                                <input type="range" id="studioSoundVolSlider" min="0" max="100" value="25" class="pro-slider">
                             </div>
 
                             <div style="margin-top: 10px; display: flex; gap: 8px; font-size: 0.72rem;">
