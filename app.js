@@ -37,9 +37,37 @@ const state = {
     micSourceNode: null,
     micGain: 100,
     micStudioMode: false,
+    micGateEnabled: false,
+    micGateThresholdDb: -45,
+    micLimiterEnabled: true,
+    micMono: false,
+    micMonitorEnabled: false,
+    micMonitorVolume: 60,
+    micDelayMs: 0,
+    micEqPreset: 'natural',
+    micEqLow: 0,
+    micEqMid: 0,
+    micEqHigh: 0,
+    micVoiceFx: 'none',
+    micDuckingEnabled: false,
+    micDuckingAmount: 65,
+    micMonoNode: null,
     micGainNode: null,
     micHighPassFilter: null,
     micCompressorNode: null,
+    micDeEsserFilter: null,
+    micEqLowFilter: null,
+    micEqMidFilter: null,
+    micEqHighFilter: null,
+    micPreGateAnalyser: null,
+    micGateGainNode: null,
+    micFxToneFilter: null,
+    micFxDelayNode: null,
+    micFxFeedbackGain: null,
+    micFxWetGain: null,
+    micDelayNode: null,
+    micLimiterNode: null,
+    micMonitorGainNode: null,
     audioAnalyser: null,
     soundboardGain: null,
     recAudioDestination: null,
@@ -488,6 +516,31 @@ function cacheDOMElements() {
     DOM.micGainSlider = document.getElementById('micGainSlider');
     DOM.micGainBadge = document.getElementById('micGainBadge');
     DOM.micStudioToggle = document.getElementById('micStudioToggle');
+    DOM.micGateToggle = document.getElementById('micGateToggle');
+    DOM.micGateControls = document.getElementById('micGateControls');
+    DOM.micGateThresholdSlider = document.getElementById('micGateThresholdSlider');
+    DOM.micGateThresholdBadge = document.getElementById('micGateThresholdBadge');
+    DOM.micGateStatusDot = document.getElementById('micGateStatusDot');
+    DOM.micLimiterToggle = document.getElementById('micLimiterToggle');
+    DOM.micMonoToggle = document.getElementById('micMonoToggle');
+    DOM.micMonitorToggle = document.getElementById('micMonitorToggle');
+    DOM.micMonitorControls = document.getElementById('micMonitorControls');
+    DOM.micMonitorVolSlider = document.getElementById('micMonitorVolSlider');
+    DOM.micMonitorVolBadge = document.getElementById('micMonitorVolBadge');
+    DOM.micDelaySlider = document.getElementById('micDelaySlider');
+    DOM.micDelayBadge = document.getElementById('micDelayBadge');
+    DOM.micEqPresetBtns = document.querySelectorAll('.eq-preset-btn');
+    DOM.micEqLowSlider = document.getElementById('micEqLowSlider');
+    DOM.micEqLowBadge = document.getElementById('micEqLowBadge');
+    DOM.micEqMidSlider = document.getElementById('micEqMidSlider');
+    DOM.micEqMidBadge = document.getElementById('micEqMidBadge');
+    DOM.micEqHighSlider = document.getElementById('micEqHighSlider');
+    DOM.micEqHighBadge = document.getElementById('micEqHighBadge');
+    DOM.micVoiceFxSelect = document.getElementById('micVoiceFxSelect');
+    DOM.micDuckingToggle = document.getElementById('micDuckingToggle');
+    DOM.micDuckingControls = document.getElementById('micDuckingControls');
+    DOM.micDuckingAmountSlider = document.getElementById('micDuckingAmountSlider');
+    DOM.micDuckingAmountBadge = document.getElementById('micDuckingAmountBadge');
     DOM.noiseCancelToggle = document.getElementById('noiseCancelToggle');
     DOM.soundPads = document.querySelectorAll('.sound-pad');
 
@@ -727,6 +780,13 @@ function applyMicProcessingSettings() {
     if (state.micGainNode) {
         state.micGainNode.gain.setTargetAtTime(gainVal, now, 0.02);
     }
+    if (state.micMonoNode) {
+        try {
+            state.micMonoNode.channelCount = state.micMono ? 1 : 2;
+            state.micMonoNode.channelCountMode = state.micMono ? 'explicit' : 'max';
+            state.micMonoNode.channelInterpretation = 'speakers';
+        } catch (_) {}
+    }
     if (state.micHighPassFilter) {
         state.micHighPassFilter.type = state.micStudioMode ? 'highpass' : 'allpass';
         state.micHighPassFilter.frequency.setValueAtTime(85, now);
@@ -742,6 +802,74 @@ function applyMicProcessingSettings() {
             state.micCompressorNode.threshold.setTargetAtTime(0, now, 0.02);
             state.micCompressorNode.ratio.setTargetAtTime(1, now, 0.02);
         }
+    }
+    if (state.micDeEsserFilter) {
+        state.micDeEsserFilter.type = 'peaking';
+        state.micDeEsserFilter.frequency.setValueAtTime(6800, now);
+        state.micDeEsserFilter.Q.setValueAtTime(2.0, now);
+        state.micDeEsserFilter.gain.setTargetAtTime(state.micLimiterEnabled ? -4.5 : 0, now, 0.02);
+    }
+    if (state.micEqLowFilter) {
+        state.micEqLowFilter.gain.setTargetAtTime(Number(state.micEqLow) || 0, now, 0.02);
+    }
+    if (state.micEqMidFilter) {
+        state.micEqMidFilter.gain.setTargetAtTime(Number(state.micEqMid) || 0, now, 0.02);
+    }
+    if (state.micEqHighFilter) {
+        state.micEqHighFilter.gain.setTargetAtTime(Number(state.micEqHigh) || 0, now, 0.02);
+    }
+    if (state.micGateGainNode && !state.micGateEnabled) {
+        state.micGateGainNode.gain.setTargetAtTime(1.0, now, 0.02);
+    }
+    if (state.micFxToneFilter && state.micFxDelayNode && state.micFxFeedbackGain && state.micFxWetGain) {
+        const fx = state.micVoiceFx || 'none';
+        if (fx === 'phone') {
+            state.micFxToneFilter.type = 'bandpass';
+            state.micFxToneFilter.frequency.setValueAtTime(1250, now);
+            state.micFxToneFilter.Q.setValueAtTime(1.6, now);
+            state.micFxWetGain.gain.setTargetAtTime(0, now, 0.02);
+            state.micFxFeedbackGain.gain.setTargetAtTime(0, now, 0.02);
+        } else if (fx === 'radio') {
+            state.micFxToneFilter.type = 'bandpass';
+            state.micFxToneFilter.frequency.setValueAtTime(1650, now);
+            state.micFxToneFilter.Q.setValueAtTime(0.65, now);
+            state.micFxWetGain.gain.setTargetAtTime(0, now, 0.02);
+            state.micFxFeedbackGain.gain.setTargetAtTime(0, now, 0.02);
+        } else if (fx === 'room') {
+            state.micFxToneFilter.type = 'allpass';
+            state.micFxDelayNode.delayTime.setValueAtTime(0.065, now);
+            state.micFxFeedbackGain.gain.setTargetAtTime(0.24, now, 0.02);
+            state.micFxWetGain.gain.setTargetAtTime(0.30, now, 0.02);
+        } else if (fx === 'stadium') {
+            state.micFxToneFilter.type = 'allpass';
+            state.micFxDelayNode.delayTime.setValueAtTime(0.24, now);
+            state.micFxFeedbackGain.gain.setTargetAtTime(0.42, now, 0.02);
+            state.micFxWetGain.gain.setTargetAtTime(0.45, now, 0.02);
+        } else {
+            state.micFxToneFilter.type = 'allpass';
+            state.micFxFeedbackGain.gain.setTargetAtTime(0, now, 0.02);
+            state.micFxWetGain.gain.setTargetAtTime(0, now, 0.02);
+        }
+    }
+    if (state.micDelayNode) {
+        const delaySec = Math.max(0, Math.min(0.45, (Number(state.micDelayMs) || 0) / 1000));
+        state.micDelayNode.delayTime.setTargetAtTime(delaySec, now, 0.015);
+    }
+    if (state.micLimiterNode) {
+        if (state.micLimiterEnabled) {
+            state.micLimiterNode.threshold.setTargetAtTime(-1.5, now, 0.02);
+            state.micLimiterNode.knee.setTargetAtTime(0, now, 0.02);
+            state.micLimiterNode.ratio.setTargetAtTime(20, now, 0.02);
+            state.micLimiterNode.attack.setTargetAtTime(0.001, now, 0.02);
+            state.micLimiterNode.release.setTargetAtTime(0.06, now, 0.02);
+        } else {
+            state.micLimiterNode.threshold.setTargetAtTime(0, now, 0.02);
+            state.micLimiterNode.ratio.setTargetAtTime(1, now, 0.02);
+        }
+    }
+    if (state.micMonitorGainNode) {
+        const monGain = state.micMonitorEnabled ? Math.max(0, Math.min(1, (Number(state.micMonitorVolume ?? 60) || 0) / 100)) : 0;
+        state.micMonitorGainNode.gain.setTargetAtTime(monGain, now, 0.02);
     }
 }
 
@@ -760,17 +888,56 @@ async function connectMicToAudioEngine(stream) {
             try { state.micSourceNode.disconnect(); } catch (_) {}
             state.micSourceNode = null;
         }
-        [state.micHighPassFilter, state.micCompressorNode, state.micGainNode].forEach((node) => {
+        [
+            state.micMonoNode, state.micHighPassFilter, state.micCompressorNode,
+            state.micDeEsserFilter, state.micEqLowFilter, state.micEqMidFilter,
+            state.micEqHighFilter, state.micGainNode, state.micGateGainNode,
+            state.micFxToneFilter, state.micFxDelayNode, state.micFxFeedbackGain,
+            state.micFxWetGain, state.micDelayNode, state.micLimiterNode,
+            state.micMonitorGainNode
+        ].forEach((node) => {
             if (node) { try { node.disconnect(); } catch (_) {} }
         });
 
         state.micSourceNode = state.audioCtx.createMediaStreamSource(stream);
+        state.micMonoNode = state.audioCtx.createGain();
         state.micHighPassFilter = state.audioCtx.createBiquadFilter();
         state.micHighPassFilter.frequency.value = 85;
         state.micHighPassFilter.Q.value = 0.7;
 
         state.micCompressorNode = state.audioCtx.createDynamicsCompressor();
+        state.micDeEsserFilter = state.audioCtx.createBiquadFilter();
+
+        state.micEqLowFilter = state.audioCtx.createBiquadFilter();
+        state.micEqLowFilter.type = 'lowshelf';
+        state.micEqLowFilter.frequency.value = 160;
+
+        state.micEqMidFilter = state.audioCtx.createBiquadFilter();
+        state.micEqMidFilter.type = 'peaking';
+        state.micEqMidFilter.frequency.value = 1200;
+        state.micEqMidFilter.Q.value = 0.9;
+
+        state.micEqHighFilter = state.audioCtx.createBiquadFilter();
+        state.micEqHighFilter.type = 'highshelf';
+        state.micEqHighFilter.frequency.value = 5500;
+
         state.micGainNode = state.audioCtx.createGain();
+
+        if (!state.micPreGateAnalyser) {
+            state.micPreGateAnalyser = state.audioCtx.createAnalyser();
+            state.micPreGateAnalyser.fftSize = 256;
+            state.micPreGateAnalyser.smoothingTimeConstant = 0.25;
+        }
+
+        state.micGateGainNode = state.audioCtx.createGain();
+        state.micFxToneFilter = state.audioCtx.createBiquadFilter();
+        state.micFxDelayNode = state.audioCtx.createDelay(0.5);
+        state.micFxFeedbackGain = state.audioCtx.createGain();
+        state.micFxWetGain = state.audioCtx.createGain();
+        state.micDelayNode = state.audioCtx.createDelay(0.5);
+        state.micLimiterNode = state.audioCtx.createDynamicsCompressor();
+        state.micMonitorGainNode = state.audioCtx.createGain();
+
         applyMicProcessingSettings();
 
         if (!state.audioAnalyser) {
@@ -779,16 +946,41 @@ async function connectMicToAudioEngine(stream) {
             state.audioAnalyser.smoothingTimeConstant = 0.25;
         }
 
-        state.micSourceNode.connect(state.micHighPassFilter);
+        // Pre-gate vocal processing chain
+        state.micSourceNode.connect(state.micMonoNode);
+        state.micMonoNode.connect(state.micHighPassFilter);
         state.micHighPassFilter.connect(state.micCompressorNode);
-        state.micCompressorNode.connect(state.micGainNode);
-        state.micGainNode.connect(state.audioAnalyser);
+        state.micCompressorNode.connect(state.micDeEsserFilter);
+        state.micDeEsserFilter.connect(state.micEqLowFilter);
+        state.micEqLowFilter.connect(state.micEqMidFilter);
+        state.micEqMidFilter.connect(state.micEqHighFilter);
+        state.micEqHighFilter.connect(state.micGainNode);
+
+        // Pre-gate analyser tap drives Noise Gate & Auto-Ducking without locking closed
+        state.micGainNode.connect(state.micPreGateAnalyser);
+
+        // Gate -> Tone FX -> Dry + Wet Echo -> Sync Delay -> Anti-Clip Limiter
+        state.micGainNode.connect(state.micGateGainNode);
+        state.micGateGainNode.connect(state.micFxToneFilter);
+        state.micFxToneFilter.connect(state.micDelayNode);
+        state.micFxToneFilter.connect(state.micFxDelayNode);
+        state.micFxDelayNode.connect(state.micFxFeedbackGain);
+        state.micFxFeedbackGain.connect(state.micFxDelayNode);
+        state.micFxDelayNode.connect(state.micFxWetGain);
+        state.micFxWetGain.connect(state.micDelayNode);
+        state.micDelayNode.connect(state.micLimiterNode);
+
+        // Final processed outputs
+        state.micLimiterNode.connect(state.audioAnalyser);
 
         if (!state.recAudioDestination) {
             state.recAudioDestination = state.audioCtx.createMediaStreamDestination();
             if (state.soundboardGain) state.soundboardGain.connect(state.recAudioDestination);
         }
-        state.micGainNode.connect(state.recAudioDestination);
+        state.micLimiterNode.connect(state.recAudioDestination);
+
+        state.micLimiterNode.connect(state.micMonitorGainNode);
+        state.micMonitorGainNode.connect(state.audioCtx.destination);
 
         // Clave Web Audio: Crear nodo de bombeo a destino con ganancia 0.0 para que Chromium
         // procese las muestras del micrófono de forma continua hacia los analizadores sin sonar en los parlantes
@@ -797,7 +989,7 @@ async function connectMicToAudioEngine(stream) {
             state.silentDummyGain.gain.value = 0.0;
             state.silentDummyGain.connect(state.audioCtx.destination);
         }
-        state.micGainNode.connect(state.silentDummyGain);
+        state.micLimiterNode.connect(state.silentDummyGain);
 
         startVUMeterLoop();
     } catch (err) {
@@ -1051,17 +1243,80 @@ function stopSystemAudioCapture(silent = false) {
 function startVUMeterLoop() {
     if (!state.audioAnalyser && !state.systemAudioAnalyser) return;
     const timeData = new Uint8Array(state.audioAnalyser ? state.audioAnalyser.fftSize : 256);
+    const preGateData = new Uint8Array(state.micPreGateAnalyser ? state.micPreGateAnalyser.fftSize : 256);
     const sysTimeData = new Uint8Array(256);
     let lastDomUpdate = 0;
     let lastMicText = '';
     let lastMicWidth = '';
     let lastSysText = '';
     let lastSysWidth = '';
+    let lastGateOpen = null;
+    let gateLastOpenAt = 0;
+    let lastVoiceActiveAt = 0;
+    let lastDuckActive = null;
 
     function updateVU() {
         const now = performance.now();
         if (state.audioCtx && state.audioCtx.state === 'suspended') {
             state.audioCtx.resume().catch(() => {});
+        }
+
+        // 0. Noise Gate & Auto-Ducking driven by pre-gate voice energy
+        if (state.micStream && !state.isMicMuted && state.micPreGateAnalyser && state.audioCtx && (state.micGateEnabled || (state.micDuckingEnabled && state.isSystemAudioActive))) {
+            state.micPreGateAnalyser.getByteTimeDomainData(preGateData);
+            let preSum = 0;
+            for (let i = 0; i < preGateData.length; i++) {
+                const s = (preGateData[i] - 128) / 128;
+                preSum += s * s;
+            }
+            const preRms = Math.sqrt(preSum / preGateData.length);
+            const preDb = preRms > 0.0001 ? (20 * Math.log10(preRms)) : -90;
+            const threshDb = Number(state.micGateThresholdDb ?? -45);
+            const audioNow = state.audioCtx.currentTime;
+
+            if (state.micGateEnabled && state.micGateGainNode) {
+                if (preDb >= threshDb) gateLastOpenAt = now;
+                const gateOpen = (now - gateLastOpenAt) <= 230;
+                if (gateOpen !== lastGateOpen) {
+                    lastGateOpen = gateOpen;
+                    state.micGateGainNode.gain.setTargetAtTime(gateOpen ? 1.0 : 0.012, audioNow, gateOpen ? 0.008 : 0.055);
+                    if (DOM.micGateStatusDot) {
+                        DOM.micGateStatusDot.style.background = gateOpen ? '#22c55e' : '#64748b';
+                    }
+                }
+            } else if (lastGateOpen !== null) {
+                lastGateOpen = null;
+                if (DOM.micGateStatusDot) DOM.micGateStatusDot.style.background = '#64748b';
+            }
+
+            if (state.micDuckingEnabled && state.isSystemAudioActive && state.systemAudioGain) {
+                const voiceThresh = state.micGateEnabled ? threshDb : -46;
+                if (preDb >= voiceThresh) lastVoiceActiveAt = now;
+                const duckActive = (now - lastVoiceActiveAt) <= 320;
+                if (duckActive !== lastDuckActive) {
+                    lastDuckActive = duckActive;
+                    const baseGain = (Number(state.systemAudioVolume ?? 80) || 0) / 100;
+                    const duckPct = Math.max(0.2, Math.min(0.9, (Number(state.micDuckingAmount ?? 65) || 65) / 100));
+                    const targetSysGain = duckActive ? (baseGain * (1 - duckPct)) : baseGain;
+                    state.systemAudioGain.gain.setTargetAtTime(targetSysGain, audioNow, duckActive ? 0.06 : 0.32);
+                }
+            } else if (lastDuckActive) {
+                lastDuckActive = false;
+                if (state.systemAudioGain) {
+                    state.systemAudioGain.gain.setTargetAtTime((Number(state.systemAudioVolume ?? 80) || 0) / 100, state.audioCtx.currentTime, 0.15);
+                }
+            }
+        } else {
+            if (lastGateOpen !== null) {
+                lastGateOpen = null;
+                if (DOM.micGateStatusDot) DOM.micGateStatusDot.style.background = '#64748b';
+            }
+            if (lastDuckActive) {
+                lastDuckActive = false;
+                if (state.systemAudioGain && state.audioCtx) {
+                    state.systemAudioGain.gain.setTargetAtTime((Number(state.systemAudioVolume ?? 80) || 0) / 100, state.audioCtx.currentTime, 0.15);
+                }
+            }
         }
 
         // 1. Vumeter del micrófono
@@ -6459,6 +6714,20 @@ function captureFullStudioPrefs() {
         noiseCancel: DOM.noiseCancelToggle ? Boolean(DOM.noiseCancelToggle.checked) : true,
         micGain: Number.isFinite(state.micGain) ? state.micGain : 100,
         micStudioMode: Boolean(state.micStudioMode),
+        micGateEnabled: Boolean(state.micGateEnabled),
+        micGateThresholdDb: Number.isFinite(state.micGateThresholdDb) ? state.micGateThresholdDb : -45,
+        micLimiterEnabled: Boolean(state.micLimiterEnabled),
+        micMono: Boolean(state.micMono),
+        micMonitorEnabled: Boolean(state.micMonitorEnabled),
+        micMonitorVolume: Number.isFinite(state.micMonitorVolume) ? state.micMonitorVolume : 60,
+        micDelayMs: Number.isFinite(state.micDelayMs) ? state.micDelayMs : 0,
+        micEqPreset: state.micEqPreset || 'natural',
+        micEqLow: Number.isFinite(state.micEqLow) ? state.micEqLow : 0,
+        micEqMid: Number.isFinite(state.micEqMid) ? state.micEqMid : 0,
+        micEqHigh: Number.isFinite(state.micEqHigh) ? state.micEqHigh : 0,
+        micVoiceFx: state.micVoiceFx || 'none',
+        micDuckingEnabled: Boolean(state.micDuckingEnabled),
+        micDuckingAmount: Number.isFinite(state.micDuckingAmount) ? state.micDuckingAmount : 65,
         ringLightEnabled: Boolean(state.ringLightEnabled),
         ringLightColor: state.ringLightColor || '#ffffff',
         ringLightIntensity: Number.isFinite(state.ringLightIntensity) ? state.ringLightIntensity : 85,
@@ -6701,6 +6970,31 @@ function syncDockControlsFromState() {
     if (DOM.micGainSlider) DOM.micGainSlider.value = String(state.micGain ?? 100);
     if (DOM.micGainBadge) DOM.micGainBadge.textContent = `${state.micGain ?? 100}%`;
     if (DOM.micStudioToggle) DOM.micStudioToggle.checked = Boolean(state.micStudioMode);
+    if (DOM.micGateToggle) DOM.micGateToggle.checked = Boolean(state.micGateEnabled);
+    if (DOM.micGateControls) DOM.micGateControls.style.display = state.micGateEnabled ? 'flex' : 'none';
+    if (DOM.micGateThresholdSlider) DOM.micGateThresholdSlider.value = String(state.micGateThresholdDb ?? -45);
+    if (DOM.micGateThresholdBadge) DOM.micGateThresholdBadge.textContent = `${state.micGateThresholdDb ?? -45} dB`;
+    if (DOM.micLimiterToggle) DOM.micLimiterToggle.checked = Boolean(state.micLimiterEnabled);
+    if (DOM.micMonoToggle) DOM.micMonoToggle.checked = Boolean(state.micMono);
+    if (DOM.micMonitorToggle) DOM.micMonitorToggle.checked = Boolean(state.micMonitorEnabled);
+    if (DOM.micMonitorControls) DOM.micMonitorControls.style.display = state.micMonitorEnabled ? 'flex' : 'none';
+    if (DOM.micMonitorVolSlider) DOM.micMonitorVolSlider.value = String(state.micMonitorVolume ?? 60);
+    if (DOM.micMonitorVolBadge) DOM.micMonitorVolBadge.textContent = `${state.micMonitorVolume ?? 60}%`;
+    if (DOM.micDelaySlider) DOM.micDelaySlider.value = String(state.micDelayMs ?? 0);
+    if (DOM.micDelayBadge) DOM.micDelayBadge.textContent = `${state.micDelayMs ?? 0} ms`;
+    DOM.micEqPresetBtns?.forEach((btn) => btn.classList.toggle('active', btn.dataset.eqPreset === (state.micEqPreset || 'natural')));
+    const fmtDb = (v) => (v > 0 ? `+${v} dB` : `${v} dB`);
+    if (DOM.micEqLowSlider) DOM.micEqLowSlider.value = String(state.micEqLow ?? 0);
+    if (DOM.micEqLowBadge) DOM.micEqLowBadge.textContent = fmtDb(state.micEqLow ?? 0);
+    if (DOM.micEqMidSlider) DOM.micEqMidSlider.value = String(state.micEqMid ?? 0);
+    if (DOM.micEqMidBadge) DOM.micEqMidBadge.textContent = fmtDb(state.micEqMid ?? 0);
+    if (DOM.micEqHighSlider) DOM.micEqHighSlider.value = String(state.micEqHigh ?? 0);
+    if (DOM.micEqHighBadge) DOM.micEqHighBadge.textContent = fmtDb(state.micEqHigh ?? 0);
+    if (DOM.micVoiceFxSelect) DOM.micVoiceFxSelect.value = state.micVoiceFx || 'none';
+    if (DOM.micDuckingToggle) DOM.micDuckingToggle.checked = Boolean(state.micDuckingEnabled);
+    if (DOM.micDuckingControls) DOM.micDuckingControls.style.display = state.micDuckingEnabled ? 'flex' : 'none';
+    if (DOM.micDuckingAmountSlider) DOM.micDuckingAmountSlider.value = String(state.micDuckingAmount ?? 65);
+    if (DOM.micDuckingAmountBadge) DOM.micDuckingAmountBadge.textContent = `${state.micDuckingAmount ?? 65}%`;
     if (DOM.centerStageToggle) DOM.centerStageToggle.checked = Boolean(state.centerStageEnabled);
     if (DOM.recCountdownToggle) DOM.recCountdownToggle.checked = Boolean(state.recCountdownEnabled);
 
@@ -7202,6 +7496,20 @@ async function applySceneConfig(rawCfg, options = {}) {
         if ('micStudioMode' in rawCfg) {
             state.micStudioMode = Boolean(rawCfg.micStudioMode);
         }
+        if ('micGateEnabled' in rawCfg) state.micGateEnabled = Boolean(rawCfg.micGateEnabled);
+        if ('micGateThresholdDb' in rawCfg && Number.isFinite(rawCfg.micGateThresholdDb)) state.micGateThresholdDb = rawCfg.micGateThresholdDb;
+        if ('micLimiterEnabled' in rawCfg) state.micLimiterEnabled = Boolean(rawCfg.micLimiterEnabled);
+        if ('micMono' in rawCfg) state.micMono = Boolean(rawCfg.micMono);
+        if ('micMonitorEnabled' in rawCfg) state.micMonitorEnabled = Boolean(rawCfg.micMonitorEnabled);
+        if ('micMonitorVolume' in rawCfg && Number.isFinite(rawCfg.micMonitorVolume)) state.micMonitorVolume = rawCfg.micMonitorVolume;
+        if ('micDelayMs' in rawCfg && Number.isFinite(rawCfg.micDelayMs)) state.micDelayMs = rawCfg.micDelayMs;
+        if ('micEqPreset' in rawCfg && rawCfg.micEqPreset) state.micEqPreset = rawCfg.micEqPreset;
+        if ('micEqLow' in rawCfg && Number.isFinite(rawCfg.micEqLow)) state.micEqLow = rawCfg.micEqLow;
+        if ('micEqMid' in rawCfg && Number.isFinite(rawCfg.micEqMid)) state.micEqMid = rawCfg.micEqMid;
+        if ('micEqHigh' in rawCfg && Number.isFinite(rawCfg.micEqHigh)) state.micEqHigh = rawCfg.micEqHigh;
+        if ('micVoiceFx' in rawCfg && rawCfg.micVoiceFx) state.micVoiceFx = rawCfg.micVoiceFx;
+        if ('micDuckingEnabled' in rawCfg) state.micDuckingEnabled = Boolean(rawCfg.micDuckingEnabled);
+        if ('micDuckingAmount' in rawCfg && Number.isFinite(rawCfg.micDuckingAmount)) state.micDuckingAmount = rawCfg.micDuckingAmount;
         applyMicProcessingSettings();
         if ('ringLightEnabled' in rawCfg) state.ringLightEnabled = Boolean(rawCfg.ringLightEnabled);
         if ('ringLightColor' in rawCfg && rawCfg.ringLightColor) state.ringLightColor = rawCfg.ringLightColor;
@@ -9892,6 +10200,127 @@ function setupEventListeners() {
             'fa-podcast'
         );
         scheduleSaveStudioPrefs();
+    });
+
+    DOM.micGateToggle?.addEventListener('change', (e) => {
+        state.micGateEnabled = Boolean(e.target.checked);
+        if (DOM.micGateControls) DOM.micGateControls.style.display = state.micGateEnabled ? 'flex' : 'none';
+        applyMicProcessingSettings();
+        showToast(state.micGateEnabled ? '🔇 Puerta de Ruido activada' : 'Puerta de Ruido desactivada', 'fa-filter');
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.micGateThresholdSlider?.addEventListener('input', (e) => {
+        state.micGateThresholdDb = parseInt(e.target.value, 10);
+        if (!Number.isFinite(state.micGateThresholdDb)) state.micGateThresholdDb = -45;
+        if (DOM.micGateThresholdBadge) DOM.micGateThresholdBadge.textContent = `${state.micGateThresholdDb} dB`;
+    });
+
+    DOM.micLimiterToggle?.addEventListener('change', (e) => {
+        state.micLimiterEnabled = Boolean(e.target.checked);
+        applyMicProcessingSettings();
+        showToast(state.micLimiterEnabled ? '🛡️ Limitador Anti-Clip + De-Esser activo' : 'Limitador desactivado', 'fa-shield-halved');
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.micMonoToggle?.addEventListener('change', (e) => {
+        state.micMono = Boolean(e.target.checked);
+        applyMicProcessingSettings();
+        showToast(state.micMono ? '🎧 Audio centrado en Mono (L+R)' : 'Audio en modo estándar', 'fa-arrows-to-dot');
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.micMonitorToggle?.addEventListener('change', (e) => {
+        state.micMonitorEnabled = Boolean(e.target.checked);
+        if (DOM.micMonitorControls) DOM.micMonitorControls.style.display = state.micMonitorEnabled ? 'flex' : 'none';
+        applyMicProcessingSettings();
+        showToast(
+            state.micMonitorEnabled ? '🎧 Monitoreo en vivo activo (usa audífonos para evitar eco)' : 'Monitoreo en vivo desactivado',
+            'fa-headphones'
+        );
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.micMonitorVolSlider?.addEventListener('input', (e) => {
+        state.micMonitorVolume = parseInt(e.target.value, 10) || 60;
+        if (DOM.micMonitorVolBadge) DOM.micMonitorVolBadge.textContent = `${state.micMonitorVolume}%`;
+        applyMicProcessingSettings();
+    });
+
+    DOM.micDelaySlider?.addEventListener('input', (e) => {
+        state.micDelayMs = parseInt(e.target.value, 10) || 0;
+        if (DOM.micDelayBadge) DOM.micDelayBadge.textContent = `${state.micDelayMs} ms`;
+        applyMicProcessingSettings();
+    });
+
+    const MIC_EQ_PRESETS = {
+        natural: { low: 0, mid: 0, high: 0, label: 'Natural' },
+        podcast: { low: 4, mid: -1, high: 3, label: 'Podcast Cálido' },
+        radio: { low: 3, mid: 3, high: 4, label: 'Radio / Locución' },
+        crystal: { low: -2, mid: 2, high: 5, label: 'Voz Cristalina' }
+    };
+
+    const syncMicEqUI = (presetKey = 'custom') => {
+        state.micEqPreset = presetKey;
+        const fmtDb = (v) => (v > 0 ? `+${v} dB` : `${v} dB`);
+        if (DOM.micEqLowSlider) DOM.micEqLowSlider.value = String(state.micEqLow);
+        if (DOM.micEqLowBadge) DOM.micEqLowBadge.textContent = fmtDb(state.micEqLow);
+        if (DOM.micEqMidSlider) DOM.micEqMidSlider.value = String(state.micEqMid);
+        if (DOM.micEqMidBadge) DOM.micEqMidBadge.textContent = fmtDb(state.micEqMid);
+        if (DOM.micEqHighSlider) DOM.micEqHighSlider.value = String(state.micEqHigh);
+        if (DOM.micEqHighBadge) DOM.micEqHighBadge.textContent = fmtDb(state.micEqHigh);
+        DOM.micEqPresetBtns?.forEach((b) => b.classList.toggle('active', b.dataset.eqPreset === state.micEqPreset));
+        applyMicProcessingSettings();
+        scheduleSaveStudioPrefs();
+    };
+
+    DOM.micEqPresetBtns?.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const key = btn.dataset.eqPreset || 'natural';
+            const preset = MIC_EQ_PRESETS[key] || MIC_EQ_PRESETS.natural;
+            state.micEqLow = preset.low;
+            state.micEqMid = preset.mid;
+            state.micEqHigh = preset.high;
+            syncMicEqUI(key);
+            showToast(`Ecualizador: ${preset.label}`, 'fa-sliders');
+        });
+    });
+
+    DOM.micEqLowSlider?.addEventListener('input', (e) => {
+        state.micEqLow = parseInt(e.target.value, 10) || 0;
+        syncMicEqUI(state.micEqLow === 0 && state.micEqMid === 0 && state.micEqHigh === 0 ? 'natural' : 'custom');
+    });
+    DOM.micEqMidSlider?.addEventListener('input', (e) => {
+        state.micEqMid = parseInt(e.target.value, 10) || 0;
+        syncMicEqUI(state.micEqLow === 0 && state.micEqMid === 0 && state.micEqHigh === 0 ? 'natural' : 'custom');
+    });
+    DOM.micEqHighSlider?.addEventListener('input', (e) => {
+        state.micEqHigh = parseInt(e.target.value, 10) || 0;
+        syncMicEqUI(state.micEqLow === 0 && state.micEqMid === 0 && state.micEqHigh === 0 ? 'natural' : 'custom');
+    });
+
+    DOM.micVoiceFxSelect?.addEventListener('change', (e) => {
+        state.micVoiceFx = e.target.value || 'none';
+        applyMicProcessingSettings();
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.micDuckingToggle?.addEventListener('change', (e) => {
+        state.micDuckingEnabled = Boolean(e.target.checked);
+        if (DOM.micDuckingControls) DOM.micDuckingControls.style.display = state.micDuckingEnabled ? 'flex' : 'none';
+        if (!state.micDuckingEnabled && state.systemAudioGain && state.audioCtx) {
+            state.systemAudioGain.gain.setTargetAtTime((Number(state.systemAudioVolume ?? 80) || 0) / 100, state.audioCtx.currentTime, 0.12);
+        }
+        showToast(
+            state.micDuckingEnabled ? '🎙️ Auto-Ducking activo al hablar' : 'Auto-Ducking desactivado',
+            'fa-arrow-down-wide-short'
+        );
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.micDuckingAmountSlider?.addEventListener('input', (e) => {
+        state.micDuckingAmount = parseInt(e.target.value, 10) || 65;
+        if (DOM.micDuckingAmountBadge) DOM.micDuckingAmountBadge.textContent = `${state.micDuckingAmount}%`;
     });
 
     DOM.centerStageToggle?.addEventListener('change', (e) => {

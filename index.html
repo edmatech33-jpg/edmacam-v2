@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>EdmaCam Pro 3.6.2 - Next-Gen Broadcast & Camera Suite</title>
+    <title>EdmaCam Pro 3.6.3 - Next-Gen Broadcast & Camera Suite</title>
     <link rel="icon" type="image/png" href="icon.png">
     
     <!-- Icons FontAwesome 6 Pro-Compatible (Local Offline) -->
@@ -26,7 +26,7 @@
                     <div class="brand-tag">
                         <span class="live-dot" id="liveDot"></span>
                         <span id="systemStatusText">STANDBY</span>
-                        <span class="version-badge">v3.6.2</span>
+                        <span class="version-badge">v3.6.3</span>
                     </div>
                 </div>
             </div>
@@ -1033,6 +1033,118 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                                     <span class="slider-switch"></span>
                                 </label>
                             </div>
+
+                            <div class="toggle-switch-wrapper" style="margin-top: 10px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-filter" style="color: var(--accent-cyan);"></i> Puerta de Ruido (Noise Gate)</span>
+                                    <span class="toggle-subtitle">Corta el ruido ambiente cuando haces silencio</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="micGateToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+                            <div id="micGateControls" style="display: none; flex-direction: column; gap: 6px; margin-top: 6px; padding-left: 8px; border-left: 2px solid rgba(34,211,238,0.35);">
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span><span id="micGateStatusDot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#64748b;margin-right:6px;"></span>Umbral de Silencio</span>
+                                        <span class="slider-val-badge" id="micGateThresholdBadge">-45 dB</span>
+                                    </div>
+                                    <input type="range" id="micGateThresholdSlider" min="-70" max="-20" value="-45" class="pro-slider">
+                                </div>
+                            </div>
+
+                            <div class="toggle-switch-wrapper" style="margin-top: 10px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-shield-halved" style="color: var(--accent-emerald);"></i> Limitador Anti-Clip + De-Esser</span>
+                                    <span class="toggle-subtitle">Evita saturación en rojo y suaviza sonidos "S" fuertes</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="micLimiterToggle" checked>
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
+                            <div class="toggle-switch-wrapper" style="margin-top: 10px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-arrows-to-dot" style="color: #a78bfa;"></i> Forzar Audio Mono</span>
+                                    <span class="toggle-subtitle">Centra interfaces USB que solo suenan por un oído</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="micMonoToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
+                            <div class="toggle-switch-wrapper" style="margin-top: 10px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-headphones" style="color: #fbbf24;"></i> Monitoreo en Vivo (Audífonos)</span>
+                                    <span class="toggle-subtitle">Escucha tu propia voz procesada en tiempo real</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="micMonitorToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+                            <div id="micMonitorControls" style="display: none; flex-direction: column; gap: 6px; margin-top: 6px; padding-left: 8px; border-left: 2px solid rgba(251,191,36,0.4);">
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Volumen de Monitoreo</span>
+                                        <span class="slider-val-badge" id="micMonitorVolBadge">60%</span>
+                                    </div>
+                                    <input type="range" id="micMonitorVolSlider" min="5" max="100" value="60" class="pro-slider">
+                                </div>
+                            </div>
+
+                            <div class="slider-group" style="margin-top: 10px;">
+                                <div class="slider-label">
+                                    <span>Sincronía Labial (Delay Micrófono)</span>
+                                    <span class="slider-val-badge" id="micDelayBadge">0 ms</span>
+                                </div>
+                                <input type="range" id="micDelaySlider" min="0" max="300" step="5" value="0" class="pro-slider">
+                            </div>
+                        </div>
+
+                        <!-- Voice Equalizer & Creative FX -->
+                        <div class="control-card">
+                            <div class="card-title"><i class="fas fa-sliders"></i> Ecualizador de Voz y Efectos</div>
+                            <div class="preset-grid" style="grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 10px;">
+                                <button type="button" class="preset-chip eq-preset-btn active" data-eq-preset="natural">🎙️ Natural</button>
+                                <button type="button" class="preset-chip eq-preset-btn" data-eq-preset="podcast">🎧 Podcast Cálido</button>
+                                <button type="button" class="preset-chip eq-preset-btn" data-eq-preset="radio">📻 Radio / Locución</button>
+                                <button type="button" class="preset-chip eq-preset-btn" data-eq-preset="crystal">💎 Voz Cristalina</button>
+                            </div>
+                            <div class="slider-group">
+                                <div class="slider-label">
+                                    <span>Graves (Cuerpo • 160 Hz)</span>
+                                    <span class="slider-val-badge" id="micEqLowBadge">0 dB</span>
+                                </div>
+                                <input type="range" id="micEqLowSlider" min="-12" max="12" value="0" class="pro-slider">
+                            </div>
+                            <div class="slider-group">
+                                <div class="slider-label">
+                                    <span>Medios (Presencia • 1.2 kHz)</span>
+                                    <span class="slider-val-badge" id="micEqMidBadge">0 dB</span>
+                                </div>
+                                <input type="range" id="micEqMidSlider" min="-12" max="12" value="0" class="pro-slider">
+                            </div>
+                            <div class="slider-group">
+                                <div class="slider-label">
+                                    <span>Agudos (Brillo • 5.5 kHz)</span>
+                                    <span class="slider-val-badge" id="micEqHighBadge">0 dB</span>
+                                </div>
+                                <input type="range" id="micEqHighSlider" min="-12" max="12" value="0" class="pro-slider">
+                            </div>
+                            <div class="slider-group" style="margin-top: 6px;">
+                                <div class="slider-label"><span>Efecto de Voz / Ambiente</span></div>
+                                <select id="micVoiceFxSelect" class="pro-select">
+                                    <option value="none" selected>🎤 Voz Limpia (Sin efecto)</option>
+                                    <option value="room">🏠 Sala / Estudio (Eco Sutil)</option>
+                                    <option value="radio">📻 Radio FM Clásica</option>
+                                    <option value="phone">📞 Teléfono / Walkie-Talkie</option>
+                                    <option value="stadium">🏟️ Estadio / Eco Amplio</option>
+                                </select>
+                            </div>
                         </div>
 
                         <!-- Audio Externo / Sonido del Sistema (PC / Videos / Redes Sociales) -->
@@ -1063,6 +1175,26 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                                         <span id="systemAudioVolBadge" class="slider-value">80%</span>
                                     </div>
                                     <input type="range" id="systemAudioVolSlider" min="0" max="150" value="80" class="pro-slider">
+                                </div>
+
+                                <div class="toggle-switch-wrapper" style="margin-top: 4px;">
+                                    <div class="toggle-switch-label">
+                                        <span class="toggle-title" style="font-size: 0.78rem;"><i class="fas fa-arrow-down-wide-short" style="color: var(--accent-cyan);"></i> Auto-Ducking al Hablar</span>
+                                        <span class="toggle-subtitle">Baja la música/videos del PC automáticamente cuando hablas</span>
+                                    </div>
+                                    <label class="switch">
+                                        <input type="checkbox" id="micDuckingToggle">
+                                        <span class="slider-switch"></span>
+                                    </label>
+                                </div>
+                                <div id="micDuckingControls" style="display: none; flex-direction: column; gap: 4px;">
+                                    <div class="slider-group">
+                                        <div class="slider-label">
+                                            <span>Reducción de Volumen</span>
+                                            <span class="slider-val-badge" id="micDuckingAmountBadge">65%</span>
+                                        </div>
+                                        <input type="range" id="micDuckingAmountSlider" min="20" max="90" value="65" class="pro-slider">
+                                    </div>
                                 </div>
 
                                 <!-- Live System Audio VU meter -->
