@@ -1,6 +1,15 @@
 # 📝 Historial de Cambios - EdmaCam Pro
 
-## 🚀 Versión 3.6.1 - Cambio Rápido de Escenas y Ventana Abierta Sin Lag al Grabar (Actual)
+## 🚀 Versión 3.6.2 - Cámara Universal (CapCut/Filmora/Zoom), Teleprompter Flotante y Máscaras Avanzadas (Actual)
+* **Salida universal `edmacam PRO` (DirectShow + Media Foundation Windows 11):** nuevo driver nativo COM (`driver/EdmaCamMFSource.dll`) junto al filtro DirectShow (`EdmaCamFilter32/64.dll`), con temporizador de alta resolución (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`), marcas de tiempo exactas a 30 FPS y hilos independientes para transmitir sin lag a Filmora, CapCut, Zoom, OBS, Chrome/Edge y Cámara de Windows en cualquier momento.
+* **Teleprompter compatible con Cámara en Miniatura:** ventana flotante dedicada (`prompter.html`) invisible en grabaciones (`setContentProtection`) con Play/Pausa, Reiniciar, Espejo, arrastre y cambio de tamaño sincronizados al usar Escritorio + Miniatura.
+* **Máscaras faciales refinadas:** nuevo slider independiente de **Alto de la Máscara**, eliminación de máscaras subidas y emojis propios, retiro de las 2 máscaras cyber base, y seguimiento facial estabilizado con zona muerta anti-parpadeo y suavizado adaptativo.
+* **Optimización de Galería:** carga diferida de miniaturas (`clearGalleryGridMedia` / `preload="none"`) al abrir la galería para evitar lecturas innecesarias de FFmpeg al iniciar o terminar una grabación.
+* **Compilación por versión:** instalable empaquetado de forma independiente en `instalable PC/3.6.2/`.
+
+---
+
+## 🚀 Versión 3.6.1 - Cambio Rápido de Escenas y Ventana Abierta Sin Lag al Grabar
 * **Cambio rápido entre escenas (Cámara Full ↔ Cámara y Escritorio):** optimizado `setDisplayMediaRequestHandler` para solicitar solo `types: ['screen']` con `thumbnailSize: { width: 0, height: 0 }` (eliminando el bloqueo de ~3–5 s al enumerar miniaturas de todas las ventanas de Windows) y limpieza total al volver a Cámara Full (sin capturas ni loopback ocultos en segundo plano).
 * **Ventana abierta fluida durante la grabación MP4:** corregida la acumulación de `requestAnimationFrame` en `scheduleNextMasterRender` al sincronizar con `rVFC`, restaurados los buffers GPU nativos y desactivados temporalmente `backdrop-filter: blur(...)` y animaciones CSS de sombras (`body.is-recording`) mientras grabas.
 * **Compilación por versión:** instalable empaquetado de forma independiente en `instalable PC/3.6.1/`.

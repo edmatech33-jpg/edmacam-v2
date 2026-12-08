@@ -253,7 +253,7 @@ function createWindow() {
         height: 900,
         minWidth: 1024,
         minHeight: 680,
-        title: 'EdmaCam Pro 3.6.1 - Next-Gen Broadcast & Camera Suite',
+        title: 'EdmaCam Pro 3.6.2 - Next-Gen Broadcast & Camera Suite',
         icon: appIconPath,
         backgroundColor: '#07090e',
         show: true,
@@ -1521,7 +1521,7 @@ function createTray() {
         }
 
         updateTrayMenu();
-        appTray.setToolTip('EdmaCam Pro 3.6.1 - Salida edmacam PRO (30 FPS)');
+        appTray.setToolTip('EdmaCam Pro 3.6.2 - Salida edmacam PRO (30 FPS)');
 
         appTray.on('click', () => {
             focusMainWindow();
