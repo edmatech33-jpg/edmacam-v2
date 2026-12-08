@@ -19,7 +19,12 @@ if exist "%SystemRoot%\SysWOW64\regsvr32.exe" (
     regsvr32 /s "%~dp0EdmaCamFilter32.dll"
 )
 
-if exist "%SystemRoot%\System32\regsvr32.exe" (
+if exist "%SystemRoot%\Sysnative\regsvr32.exe" (
+    "%SystemRoot%\Sysnative\regsvr32.exe" /s "%~dp0EdmaCamFilter64.dll"
+    if exist "%~dp0EdmaCamMFSource.dll" (
+        "%SystemRoot%\Sysnative\regsvr32.exe" /s "%~dp0EdmaCamMFSource.dll"
+    )
+) else if exist "%SystemRoot%\System32\regsvr32.exe" (
     "%SystemRoot%\System32\regsvr32.exe" /s "%~dp0EdmaCamFilter64.dll"
     if exist "%~dp0EdmaCamMFSource.dll" (
         "%SystemRoot%\System32\regsvr32.exe" /s "%~dp0EdmaCamMFSource.dll"

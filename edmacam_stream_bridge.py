@@ -40,6 +40,7 @@ cam_out = None
 mf_dll = None
 mf_ready = False
 mf_retry_at = 0.0
+mf_warned = False
 
 frame_lock = threading.Lock()
 frame_event = threading.Event()
@@ -62,7 +63,7 @@ standby_frame = build_standby_frame()
 
 
 def load_mf_virtual_camera():
-    global mf_dll, mf_ready, mf_retry_at
+    global mf_dll, mf_ready, mf_retry_at, mf_warned
     if mf_ready:
         return True
     now = time.time()
@@ -87,13 +88,22 @@ def load_mf_virtual_camera():
         hr = mf_dll.EdmaCamMF_StartVirtualCamera(0)
         if hr == 0:
             mf_ready = True
+            mf_warned = False
             print("[EDMACAM MF LISTO] Camara Media Foundation 'edmacam PRO' activa (CapCut/Chrome/Zoom/Win11)", flush=True)
             return True
         else:
-            print(f"[EDMACAM MF AVISO] Pendiente de registro o FrameServer (hr=0x{hr & 0xFFFFFFFF:08x})", flush=True)
+            if not mf_warned:
+                mf_warned = True
+                print(
+                    f"[EDMACAM MF AVISO] Pendiente de registrar driver Universal en Windows (hr=0x{hr & 0xFFFFFFFF:08x}). "
+                    "Haz clic en 'Activar Universal' dentro de EdmaCam Pro.",
+                    flush=True
+                )
             return False
     except Exception as e:
-        print(f"[EDMACAM MF ERROR] {e}", flush=True)
+        if not mf_warned:
+            mf_warned = True
+            print(f"[EDMACAM MF ERROR] {e}", flush=True)
         return False
 
 
