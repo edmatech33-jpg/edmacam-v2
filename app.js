@@ -288,6 +288,14 @@ const fastBlurCtx = fastBlurCanvas.getContext('2d');
 fastBlurCtx.imageSmoothingEnabled = true;
 fastBlurCtx.imageSmoothingQuality = 'medium';
 
+// Offscreen background-only canvas (subject erased prior to blur so no subject halo bleeds outward)
+const blurBgOnlyCanvas = document.createElement('canvas');
+blurBgOnlyCanvas.width = 320;
+blurBgOnlyCanvas.height = 180;
+const blurBgOnlyCtx = blurBgOnlyCanvas.getContext('2d');
+blurBgOnlyCtx.imageSmoothingEnabled = true;
+blurBgOnlyCtx.imageSmoothingQuality = 'medium';
+
 // Downscaled canvas for CPU-based chroma key (much less pixels = much faster)
 const chromaCanvas = document.createElement('canvas');
 chromaCanvas.width = 640;
@@ -3038,12 +3046,10 @@ function drawStageBackground(targetCtx, w, h, liveFilter, activeVideoSource, byp
             }
             break;
 
-        case 'blur': {
+        case 'blur':
             updateFastBlurCanvas(liveFilter);
-            const blurBleed = Math.max(24, Math.round((state.blurAmount || 12) * 2.5));
-            targetCtx.drawImage(fastBlurCanvas, -blurBleed, -blurBleed, w + blurBleed * 2, h + blurBleed * 2);
+            targetCtx.drawImage(fastBlurCanvas, 0, 0, w, h);
             break;
-        }
 
         case 'animated':
             drawProceduralBackground(targetCtx, w, h, state.animatedBgType);
@@ -3248,17 +3254,63 @@ function needsCanvasRendering() {
     return needsCanvasStageDisplay();
 }
 
-// Ultra-fast bokeh background blur at 1/4 resolution (<0.1ms vs 25ms at 1080p)
+// Ultra-fast background-only bokeh blur at 1/4 resolution (excludes subject before blurring so no halo bleeds out)
 function updateFastBlurCanvas(liveFilter) {
+    const src = getActiveVideoSource();
+    if (!src) return;
     const bw = fastBlurCanvas.width;
     const bh = fastBlurCanvas.height;
-    fastBlurCtx.clearRect(0, 0, bw, bh);
+    if (blurBgOnlyCanvas.width !== bw || blurBgOnlyCanvas.height !== bh) {
+        blurBgOnlyCanvas.width = bw;
+        blurBgOnlyCanvas.height = bh;
+    }
+
     const scaledBlur = Math.max(2, Math.round(state.blurAmount / 3));
-    // Overbleed to ensure canvas blur samples real image pixels at the edges, avoiding dark/black border fade
-    const bleed = scaledBlur * 3;
+    const filterCss = (liveFilter !== 'none') ? `blur(${scaledBlur}px) ${liveFilter}` : `blur(${scaledBlur}px)`;
+
+    // 1. Capture raw frame into blurBgOnlyCanvas and erase the person (+ margin) before any blur runs
+    blurBgOnlyCtx.clearRect(0, 0, bw, bh);
+    drawVideoCover(blurBgOnlyCtx, src, 0, 0, bw, bh);
+
+    if (state.segmentationMask) {
+        blurBgOnlyCtx.save();
+        blurBgOnlyCtx.globalCompositeOperation = 'destination-out';
+        blurBgOnlyCtx.filter = 'blur(4px)';
+        blurBgOnlyCtx.drawImage(state.segmentationMask, 0, 0, bw, bh);
+        blurBgOnlyCtx.drawImage(state.segmentationMask, 0, 0, bw, bh);
+        blurBgOnlyCtx.restore();
+    }
+
+    // 2. Build blurred background using ONLY background pixels (inpaint behind erased subject so edges stay clean)
+    fastBlurCtx.clearRect(0, 0, bw, bh);
+
+    if (state.segmentationMask) {
+        fastBlurCtx.save();
+        fastBlurCtx.filter = 'blur(20px)';
+        fastBlurCtx.drawImage(blurBgOnlyCanvas, 0, 0, bw, bh);
+        fastBlurCtx.drawImage(blurBgOnlyCanvas, 0, 0, bw, bh);
+        fastBlurCtx.restore();
+
+        // Seal any remaining semi-transparent pixels at outer canvas borders / center without darkening
+        fastBlurCtx.save();
+        fastBlurCtx.globalCompositeOperation = 'destination-over';
+        fastBlurCtx.drawImage(fastBlurCanvas, 0, 0, bw, bh);
+        fastBlurCtx.fillStyle = '#0f172a';
+        fastBlurCtx.fillRect(0, 0, bw, bh);
+        fastBlurCtx.restore();
+    } else {
+        // Fallback while MediaPipe finishes initializing: draw full frame slightly edge-extended
+        const bleed = scaledBlur * 2;
+        fastBlurCtx.save();
+        fastBlurCtx.filter = filterCss;
+        fastBlurCtx.drawImage(blurBgOnlyCanvas, -bleed, -bleed, bw + bleed * 2, bh + bleed * 2);
+        fastBlurCtx.restore();
+        return;
+    }
+
     fastBlurCtx.save();
-    fastBlurCtx.filter = (liveFilter !== 'none') ? `blur(${scaledBlur}px) ${liveFilter}` : `blur(${scaledBlur}px)`;
-    drawVideoCover(fastBlurCtx, getActiveVideoSource(), -bleed, -bleed, bw + bleed * 2, bh + bleed * 2);
+    fastBlurCtx.filter = filterCss;
+    fastBlurCtx.drawImage(blurBgOnlyCanvas, 0, 0, bw, bh);
     fastBlurCtx.restore();
 }
 
@@ -3583,7 +3635,7 @@ function updatePersonCutout(w, h, liveFilter, activeVideoSource) {
     const smW = smoothMaskCanvas.width;
     const smH = smoothMaskCanvas.height;
     smoothMaskCtx.clearRect(0, 0, smW, smH);
-    smoothMaskCtx.filter = 'blur(2px)';
+    smoothMaskCtx.filter = 'blur(1.2px)';
     smoothMaskCtx.drawImage(state.segmentationMask, 0, 0, smW, smH);
     smoothMaskCtx.filter = 'none';
 
