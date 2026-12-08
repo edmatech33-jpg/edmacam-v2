@@ -47,6 +47,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     updateFloatingSceneMenu: (payload) => ipcRenderer.send('sceneMenu:updateState', payload),
     updateFloatingPrompter: (payload) => ipcRenderer.send('prompter:updateState', payload),
     onFloatingPrompterAction: (callback) => ipcRenderer.on('prompter:action', (_, action) => callback(action)),
+    updateRingLight: (payload) => ipcRenderer.send('ringLight:updateState', payload),
+    toggleScreenDraw: (active) => ipcRenderer.send('screenDraw:toggle', active),
+    onScreenDrawClosed: (callback) => ipcRenderer.on('screenDraw:closed', () => callback()),
     onSceneMenuSelect: (callback) => ipcRenderer.on('sceneMenu:selectScene', (_, sceneId) => callback(sceneId)),
     onSceneMenuClosed: (callback) => ipcRenderer.on('sceneMenu:closed', () => callback()),
     onSceneMenuStartRecording: (callback) => ipcRenderer.on('sceneMenu:startRecording', () => callback()),
@@ -103,4 +106,14 @@ contextBridge.exposeInMainWorld('prompterAPI', {
     moveResize: () => ipcRenderer.send('prompter:resizeMove'),
     endResize: () => ipcRenderer.send('prompter:resizeEnd'),
     notifyReady: () => ipcRenderer.send('prompter:ready')
+});
+
+contextBridge.exposeInMainWorld('ringLightAPI', {
+    onUpdate: (callback) => ipcRenderer.on('ringLight:updateState', (_, data) => callback(data)),
+    notifyReady: () => ipcRenderer.send('ringLight:ready')
+});
+
+contextBridge.exposeInMainWorld('screenDrawAPI', {
+    close: () => ipcRenderer.send('screenDraw:close'),
+    notifyReady: () => ipcRenderer.send('screenDraw:ready')
 });

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>EdmaCam Pro - Aro de Luz en Pantalla</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: transparent;
+            pointer-events: none;
+        }
+        #ringFrame {
+            position: fixed;
+            inset: 0;
+            border-style: solid;
+            border-color: #ffffff;
+            border-width: 64px;
+            box-shadow: inset 0 0 90px rgba(255, 255, 255, 0.9);
+            opacity: 0.75;
+            transition: border-color 0.12s ease, border-width 0.12s ease, opacity 0.12s ease;
+        }
+    </style>
+</head>
+<body>
+    <div id="ringFrame"></div>
+    <script>
+        (function () {
+            const frame = document.getElementById('ringFrame');
+            window.ringLightAPI?.onUpdate((cfg) => {
+                if (!cfg || typeof cfg !== 'object') return;
+                const color = cfg.color || '#ffffff';
+                const size = Math.max(16, Math.min(220, Number(cfg.size) || 68));
+                const opacity = Math.max(0.1, Math.min(1.0, (Number(cfg.intensity) || 75) / 100));
+                frame.style.borderWidth = `${size}px`;
+                frame.style.borderColor = color;
+                frame.style.boxShadow = `inset 0 0 ${Math.round(size * 1.4)}px ${color}`;
+                frame.style.opacity = String(opacity);
+            });
+            window.ringLightAPI?.notifyReady();
+        })();
+    </script>
+</body>
+</html>

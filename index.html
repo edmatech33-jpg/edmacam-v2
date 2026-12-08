@@ -260,10 +260,10 @@
                                         <option value="animated:neon">⚡ Red Neón Grid (Animado)</option>
                                         <option value="gradient">🎨 Gradiente Dinámico</option>
                                         <option value="color">⬛ Color Sólido</option>
-                                        <option value="custom">🖼️ Imagen Subida</option>
+                                        <option value="custom">🖼️ Imagen / Video Subido</option>
                                     </select>
                                     <button type="button" id="chromaUploadBgBtn" class="action-btn" style="display: none; margin-top: 6px; width: 100%; justify-content: center; font-size: 0.75rem;">
-                                        <i class="fas fa-upload"></i> Elegir Imagen de Fondo...
+                                        <i class="fas fa-upload"></i> Elegir Imagen o Video...
                                     </button>
                                 </div>
                                 <div class="slider-group">
@@ -399,6 +399,9 @@
                                 </div>
                                 <input type="range" id="beautyWarmthSlider" min="0" max="100" value="0" class="pro-slider">
                             </div>
+                            <button type="button" id="compareOriginalBtn" class="action-btn" style="width: 100%; justify-content: center; margin-top: 8px; font-size: 0.78rem;" title="Mantén presionado para ver tu cámara sin filtros ni embellecedor">
+                                <i class="fas fa-eye"></i> Mantener para Ver Original (Antes / Después)
+                            </button>
                         </div>
 
                         <!-- Color Grading LUTs -->
@@ -452,6 +455,60 @@
                             <button id="resetAdjustmentsBtn" class="action-btn" style="width: 100%; justify-content: center; margin-top: 4px;">
                                 <i class="fas fa-rotate-left"></i> Restablecer Ajustes
                             </button>
+                        </div>
+
+                        <!-- Real Screen Ring Light (Click-through, Excluded from Recording) -->
+                        <div class="control-card">
+                            <div class="toggle-switch-wrapper">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-lightbulb" style="color: #fde047;"></i> Aro de Luz en Pantalla</span>
+                                    <span class="toggle-subtitle">Ilumina tu rostro con los bordes del monitor (invisible en grabaciones)</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="ringLightToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+                            <div id="ringLightControls" style="display: none; flex-direction: column; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle);">
+                                <div class="preset-grid" style="grid-template-columns: repeat(4, 1fr); gap: 6px;">
+                                    <button type="button" class="preset-chip ringlight-preset-btn active" data-ring-color="#ffffff" style="justify-content: center; font-size: 0.72rem; padding: 5px 4px;">⚪ Frío</button>
+                                    <button type="button" class="preset-chip ringlight-preset-btn" data-ring-color="#ffd29d" style="justify-content: center; font-size: 0.72rem; padding: 5px 4px;">🟠 Cálido</button>
+                                    <button type="button" class="preset-chip ringlight-preset-btn" data-ring-color="#d8efff" style="justify-content: center; font-size: 0.72rem; padding: 5px 4px;">🔵 Estudio</button>
+                                    <button type="button" class="preset-chip ringlight-preset-btn" data-ring-color="#ffd1e8" style="justify-content: center; font-size: 0.72rem; padding: 5px 4px;">🌸 TikTok</button>
+                                </div>
+                                <div class="color-picker-row">
+                                    <span>Color personalizado:</span>
+                                    <input type="color" id="ringLightColor" value="#ffffff" class="pro-color-input">
+                                </div>
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Intensidad de Luz</span>
+                                        <span class="slider-val-badge" id="ringLightIntensityBadge">85%</span>
+                                    </div>
+                                    <input type="range" id="ringLightIntensitySlider" min="15" max="100" value="85" class="pro-slider">
+                                </div>
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Grosor del Marco</span>
+                                        <span class="slider-val-badge" id="ringLightSizeBadge">90px</span>
+                                    </div>
+                                    <input type="range" id="ringLightSizeSlider" min="30" max="220" value="90" class="pro-slider">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Social Safe Frame Guides (Non-Recorded Overlay) -->
+                        <div class="control-card">
+                            <div class="toggle-switch-wrapper">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-mobile-screen" style="color: var(--accent-cyan);"></i> Guías TikTok / Reels / Shorts</span>
+                                    <span class="toggle-subtitle">Muestra márgenes de textos e iconos en el monitor (no se graba)</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="socialSafeGuideToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
                         </div>
                     </section>
 
@@ -873,6 +930,25 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                                 </div>
                             </div>
                             
+                            <div class="slider-group" style="margin-top: 10px;">
+                                <div class="slider-label">
+                                    <span>Ganancia / Volumen de Micrófono</span>
+                                    <span class="slider-val-badge" id="micGainBadge">100%</span>
+                                </div>
+                                <input type="range" id="micGainSlider" min="0" max="200" value="100" class="pro-slider">
+                            </div>
+
+                            <div class="toggle-switch-wrapper" style="margin-top: 10px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-podcast" style="color: var(--accent-primary);"></i> Modo Voz Estudio (Compresor)</span>
+                                    <span class="toggle-subtitle">Filtro de graves 85Hz + compresión vocal profesional sin distorsión</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="micStudioToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
                             <div class="toggle-switch-wrapper" style="margin-top: 12px;">
                                 <div class="toggle-switch-label">
                                     <span class="toggle-title">Supresión de Ruido / Eco</span>
@@ -1022,6 +1098,17 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                                 </label>
                             </div>
 
+                            <div class="toggle-switch-wrapper" style="margin-top: 10px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-stopwatch" style="color: #fbbf24;"></i> Cuenta Regresiva al Grabar (3-2-1)</span>
+                                    <span class="toggle-subtitle">Te da 3 segundos antes de iniciar la grabación MP4</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="recCountdownToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
+
                             <div style="margin-top: 10px; display: flex; gap: 8px; font-size: 0.72rem;">
                                 <div style="flex: 1; padding: 6px 10px; background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.3); border-radius: var(--radius-sm); color: #4ade80; display: flex; align-items: center; gap: 6px;">
                                     <i class="fas fa-file-video"></i> Video: <strong>MP4 (H.264 / 60 FPS)</strong>
@@ -1049,6 +1136,16 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                         <!-- Digital Zoom & Framing -->
                         <div class="control-card">
                             <div class="card-title"><i class="fas fa-magnifying-glass"></i> Zoom Digital & Encuadre</div>
+                            <div class="toggle-switch-wrapper" style="margin-bottom: 10px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-crosshairs" style="color: var(--accent-cyan);"></i> Auto-Encuadre IA (Center Stage)</span>
+                                    <span class="toggle-subtitle">Sigue tu rostro automáticamente al moverte estilo iPhone</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="centerStageToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
+                            </div>
                             <div class="slider-group" style="margin-bottom: 4px;">
                                 <div class="slider-label">
                                     <span>Aplicar encuadre a:</span>
@@ -1086,6 +1183,13 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                                 <div class="slider-label"><span>Rotación Libre</span><span class="slider-val-badge" id="rotValBadge">0°</span></div>
                                 <input type="range" id="rotationSlider" min="0" max="360" value="0" class="pro-slider">
                             </div>
+                        </div>
+
+                        <!-- Hardware UVC Sensor Controls -->
+                        <div class="control-card" id="hwSensorCard">
+                            <div class="card-title"><i class="fas fa-camera-rotate"></i> Sensor Físico de Cámara (UVC)</div>
+                            <div class="card-desc" id="hwSensorHint">Inicia tu cámara para detectar controles reales de exposición, enfoque o balance de blancos soportados por tu lente.</div>
+                            <div id="hwSensorList" style="display: flex; flex-direction: column; gap: 10px;"></div>
                         </div>
                     </section>
                 </div>
@@ -1172,6 +1276,23 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                             </div>
                         </div>
 
+                        <!-- Social Safe Frame Guides (TikTok / Reels / Shorts - Non-Recorded) -->
+                        <div class="social-safe-guide-overlay" id="socialSafeGuideOverlay" style="display: none;">
+                            <div class="social-guide-top-tag">ZONA SEGURA REELS / TIKTOK (No se graba)</div>
+                            <div class="social-guide-right-rail">
+                                <span><i class="fas fa-heart"></i></span>
+                                <span><i class="fas fa-comment-dots"></i></span>
+                                <span><i class="fas fa-bookmark"></i></span>
+                                <span><i class="fas fa-share"></i></span>
+                            </div>
+                            <div class="social-guide-bottom-bar">Zona de descripción, música y botones de la app</div>
+                        </div>
+
+                        <!-- Recording 3-2-1 Countdown Overlay -->
+                        <div class="rec-countdown-overlay" id="countdownOverlay" style="display: none;">
+                            <span id="countdownNumber">3</span>
+                        </div>
+
                         <!-- Shutter Flash FX -->
                         <div class="shutter-flash" id="shutterFlash"></div>
                     </div>
@@ -1241,6 +1362,11 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                     <!-- Toggle Prompter -->
                     <button id="quickPrompterBtn" class="action-btn btn-circle" title="Mostrar/Ocultar Teleprompter">
                         <i class="fas fa-scroll"></i>
+                    </button>
+
+                    <!-- Toggle Screen Draw Whiteboard -->
+                    <button id="quickScreenDrawBtn" class="action-btn btn-circle" title="Pizarra / Resaltador sobre Pantalla (Atajo: D)">
+                        <i class="fas fa-pen-nib"></i>
                     </button>
 
                     <!-- Toggle Gallery -->

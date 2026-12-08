@@ -35,6 +35,11 @@ const state = {
     // Audio & Soundboard Web Audio API
     audioCtx: null,
     micSourceNode: null,
+    micGain: 100,
+    micStudioMode: false,
+    micGainNode: null,
+    micHighPassFilter: null,
+    micCompressorNode: null,
     audioAnalyser: null,
     soundboardGain: null,
     recAudioDestination: null,
@@ -98,6 +103,9 @@ const state = {
     flipH: false,
     flipV: false,
     rotation: 0,
+    centerStageEnabled: false,
+    centerStagePanX: 0,
+    centerStagePanY: 0,
     pipZoom: 1.0,
     pipFlipH: false,
     pipFlipV: false,
@@ -116,9 +124,22 @@ const state = {
     gradientColors: ['#6366f1', '#a855f7'],
     solidBgColor: '#0f172a',
     customBgImage: null,
+    customBgIsVideo: false,
+    customBgObjectUrl: null,
     customBgWidthScale: 1.0,
     customBgHeightScale: 1.0,
     customBgFitMode: 'cover',
+
+    // Screen Ring Light, Guides & Annotation
+    ringLightEnabled: false,
+    ringLightColor: '#ffffff',
+    ringLightIntensity: 85,
+    ringLightSize: 90,
+    socialSafeGuide: false,
+    recCountdownEnabled: false,
+    isRecCountingDown: false,
+    comparingOriginal: false,
+    screenDrawActive: false,
 
     // Person Glow / Border
     glowEnabled: false,
@@ -347,6 +368,19 @@ function cacheDOMElements() {
     DOM.vignetteSlider = document.getElementById('vignetteSlider');
     DOM.vignetteVal = document.getElementById('vignetteVal');
     DOM.resetAdjustmentsBtn = document.getElementById('resetAdjustmentsBtn');
+    DOM.compareOriginalBtn = document.getElementById('compareOriginalBtn');
+    DOM.ringLightToggle = document.getElementById('ringLightToggle');
+    DOM.ringLightControls = document.getElementById('ringLightControls');
+    DOM.ringLightColor = document.getElementById('ringLightColor');
+    DOM.ringLightPresetBtns = document.querySelectorAll('.ringlight-preset-btn');
+    DOM.ringLightIntensitySlider = document.getElementById('ringLightIntensitySlider');
+    DOM.ringLightIntensityBadge = document.getElementById('ringLightIntensityBadge');
+    DOM.ringLightSizeSlider = document.getElementById('ringLightSizeSlider');
+    DOM.ringLightSizeBadge = document.getElementById('ringLightSizeBadge');
+    DOM.socialSafeGuideToggle = document.getElementById('socialSafeGuideToggle');
+    DOM.socialSafeGuideOverlay = document.getElementById('socialSafeGuideOverlay');
+    DOM.countdownOverlay = document.getElementById('countdownOverlay');
+    DOM.countdownNumber = document.getElementById('countdownNumber');
 
     // Overlays
     DOM.lowerThirdsToggle = document.getElementById('lowerThirdsToggle');
@@ -431,6 +465,9 @@ function cacheDOMElements() {
     // Audio & Soundboard
     DOM.audioDeviceSelect = document.getElementById('audioDeviceSelect');
     DOM.refreshAudioDevicesBtn = document.getElementById('refreshAudioDevicesBtn');
+    DOM.micGainSlider = document.getElementById('micGainSlider');
+    DOM.micGainBadge = document.getElementById('micGainBadge');
+    DOM.micStudioToggle = document.getElementById('micStudioToggle');
     DOM.noiseCancelToggle = document.getElementById('noiseCancelToggle');
     DOM.soundPads = document.querySelectorAll('.sound-pad');
 
@@ -477,6 +514,11 @@ function cacheDOMElements() {
     DOM.flipVBtn = document.getElementById('flipVBtn');
     DOM.rotationSlider = document.getElementById('rotationSlider');
     DOM.rotValBadge = document.getElementById('rotValBadge');
+    DOM.centerStageToggle = document.getElementById('centerStageToggle');
+    DOM.recCountdownToggle = document.getElementById('recCountdownToggle');
+    DOM.hwSensorCard = document.getElementById('hwSensorCard');
+    DOM.hwSensorHint = document.getElementById('hwSensorHint');
+    DOM.hwSensorList = document.getElementById('hwSensorList');
 
     // Canvas Stage & Elements
     DOM.canvasContainer = document.getElementById('canvasContainer');
@@ -517,6 +559,7 @@ function cacheDOMElements() {
     DOM.quickPipBtn = document.getElementById('quickPipBtn');
     DOM.quickEmojiBtn = document.getElementById('quickEmojiBtn');
     DOM.quickPrompterBtn = document.getElementById('quickPrompterBtn');
+    DOM.quickScreenDrawBtn = document.getElementById('quickScreenDrawBtn');
     DOM.quickGalleryBtn = document.getElementById('quickGalleryBtn');
 
     // Gallery Drawer & Modals
@@ -657,6 +700,31 @@ async function initAudioEngine() {
     }
 }
 
+function applyMicProcessingSettings() {
+    if (!state.audioCtx) return;
+    const now = state.audioCtx.currentTime;
+    const gainVal = Math.max(0, Math.min(2.5, (Number(state.micGain ?? 100) || 0) / 100));
+    if (state.micGainNode) {
+        state.micGainNode.gain.setTargetAtTime(gainVal, now, 0.02);
+    }
+    if (state.micHighPassFilter) {
+        state.micHighPassFilter.type = state.micStudioMode ? 'highpass' : 'allpass';
+        state.micHighPassFilter.frequency.setValueAtTime(85, now);
+    }
+    if (state.micCompressorNode) {
+        if (state.micStudioMode) {
+            state.micCompressorNode.threshold.setTargetAtTime(-22, now, 0.02);
+            state.micCompressorNode.knee.setTargetAtTime(12, now, 0.02);
+            state.micCompressorNode.ratio.setTargetAtTime(4, now, 0.02);
+            state.micCompressorNode.attack.setTargetAtTime(0.004, now, 0.02);
+            state.micCompressorNode.release.setTargetAtTime(0.18, now, 0.02);
+        } else {
+            state.micCompressorNode.threshold.setTargetAtTime(0, now, 0.02);
+            state.micCompressorNode.ratio.setTargetAtTime(1, now, 0.02);
+        }
+    }
+}
+
 async function connectMicToAudioEngine(stream) {
     if (!state.audioCtx) await initAudioEngine();
     if (state.audioCtx.state === 'suspended') {
@@ -672,8 +740,18 @@ async function connectMicToAudioEngine(stream) {
             try { state.micSourceNode.disconnect(); } catch (_) {}
             state.micSourceNode = null;
         }
+        [state.micHighPassFilter, state.micCompressorNode, state.micGainNode].forEach((node) => {
+            if (node) { try { node.disconnect(); } catch (_) {} }
+        });
 
         state.micSourceNode = state.audioCtx.createMediaStreamSource(stream);
+        state.micHighPassFilter = state.audioCtx.createBiquadFilter();
+        state.micHighPassFilter.frequency.value = 85;
+        state.micHighPassFilter.Q.value = 0.7;
+
+        state.micCompressorNode = state.audioCtx.createDynamicsCompressor();
+        state.micGainNode = state.audioCtx.createGain();
+        applyMicProcessingSettings();
 
         if (!state.audioAnalyser) {
             state.audioAnalyser = state.audioCtx.createAnalyser();
@@ -681,13 +759,16 @@ async function connectMicToAudioEngine(stream) {
             state.audioAnalyser.smoothingTimeConstant = 0.25;
         }
 
-        state.micSourceNode.connect(state.audioAnalyser);
+        state.micSourceNode.connect(state.micHighPassFilter);
+        state.micHighPassFilter.connect(state.micCompressorNode);
+        state.micCompressorNode.connect(state.micGainNode);
+        state.micGainNode.connect(state.audioAnalyser);
 
         if (!state.recAudioDestination) {
             state.recAudioDestination = state.audioCtx.createMediaStreamDestination();
             if (state.soundboardGain) state.soundboardGain.connect(state.recAudioDestination);
         }
-        state.micSourceNode.connect(state.recAudioDestination);
+        state.micGainNode.connect(state.recAudioDestination);
 
         // Clave Web Audio: Crear nodo de bombeo a destino con ganancia 0.0 para que Chromium
         // procese las muestras del micrófono de forma continua hacia los analizadores sin sonar en los parlantes
@@ -696,7 +777,7 @@ async function connectMicToAudioEngine(stream) {
             state.silentDummyGain.gain.value = 0.0;
             state.silentDummyGain.connect(state.audioCtx.destination);
         }
-        state.micSourceNode.connect(state.silentDummyGain);
+        state.micGainNode.connect(state.silentDummyGain);
 
         startVUMeterLoop();
     } catch (err) {
@@ -1339,6 +1420,20 @@ function onFaceDetectionResults(results) {
         angle: angleRad,
         lastSeen: performance.now()
     };
+
+    if (state.centerStageEnabled) {
+        const effZoom = Math.max(1.32, state.zoom || 1.0);
+        const maxPan = Math.max(0, 0.5 - (0.5 / effZoom));
+        const targetPanX = Math.max(-maxPan, Math.min(maxPan, 0.5 - normX));
+        const targetPanY = Math.max(-maxPan, Math.min(maxPan, 0.44 - normY));
+        const nextPanX = state.centerStagePanX + (targetPanX - state.centerStagePanX) * 0.14;
+        const nextPanY = state.centerStagePanY + (targetPanY - state.centerStagePanY) * 0.14;
+        if (Math.abs(nextPanX - state.centerStagePanX) > 0.002 || Math.abs(nextPanY - state.centerStagePanY) > 0.002) {
+            state.centerStagePanX = nextPanX;
+            state.centerStagePanY = nextPanY;
+            applyTransformToElements();
+        }
+    }
 }
 
 // ==================== DECOUPLED ADAPTIVE BACKGROUND AI (ZERO CAMERA LAG) ====================
@@ -1352,7 +1447,7 @@ async function runAdaptiveAILoop() {
     }
 
     const needsSegmentation = (state.bgMode !== 'none' && state.bgMode !== 'chroma');
-    const needsFaceTracking = (state.emojiMaskActive && state.emojiAutoTrack);
+    const needsFaceTracking = Boolean((state.emojiMaskActive && state.emojiAutoTrack) || state.centerStageEnabled);
 
     // If no AI feature is active, sleep and do ZERO computation! Keeps camera 100% fluent at 60 FPS
     if (!needsSegmentation && !needsFaceTracking) {
@@ -2111,6 +2206,7 @@ async function startCamera() {
         renderMasterLoop();
         startRealFpsTracker();
         syncFloatingPipState();
+        refreshHardwareSensorControls(videoTrack);
 
         if (!state.isOutputStreamRunning) {
             startOutputStreamBridge();
@@ -2122,6 +2218,119 @@ async function startCamera() {
         updateSystemStatus('ERROR CÁMARA', false);
         showToast('Error de cámara: ' + err.message, 'fa-circle-exclamation');
     }
+}
+
+const HW_SENSOR_SPEC = [
+    { key: 'brightness', label: 'Brillo del Sensor', icon: 'fa-sun' },
+    { key: 'contrast', label: 'Contraste del Sensor', icon: 'fa-circle-half-stroke' },
+    { key: 'saturation', label: 'Saturación del Sensor', icon: 'fa-droplet' },
+    { key: 'sharpness', label: 'Nitidez del Lente', icon: 'fa-wand-magic-sparkles' },
+    { key: 'exposureCompensation', label: 'Compensación Exposición', icon: 'fa-plus-minus', modeKey: 'exposureMode', manualMode: 'manual' },
+    { key: 'colorTemperature', label: 'Balance Blancos (K)', icon: 'fa-temperature-half', modeKey: 'whiteBalanceMode', manualMode: 'manual' },
+    { key: 'focusDistance', label: 'Enfoque Manual', icon: 'fa-bullseye', modeKey: 'focusMode', manualMode: 'manual' },
+    { key: 'zoom', label: 'Zoom Óptico Hardware', icon: 'fa-magnifying-glass-plus' }
+];
+
+function clearHardwareSensorControls(msg = 'Inicia tu cámara para detectar controles reales de exposición, enfoque o balance de blancos soportados por tu lente.') {
+    if (DOM.hwSensorHint) DOM.hwSensorHint.textContent = msg;
+    if (DOM.hwSensorList) DOM.hwSensorList.innerHTML = '';
+}
+
+function refreshHardwareSensorControls(track) {
+    if (!DOM.hwSensorList || !DOM.hwSensorHint) return;
+    DOM.hwSensorList.innerHTML = '';
+    if (!track || typeof track.getCapabilities !== 'function') {
+        clearHardwareSensorControls('Tu navegador o driver actual no expone ajustes físicos del lente.');
+        return;
+    }
+
+    let caps = {};
+    let settings = {};
+    try {
+        caps = track.getCapabilities() || {};
+        settings = (typeof track.getSettings === 'function' ? track.getSettings() : {}) || {};
+    } catch (_) {
+        clearHardwareSensorControls('Esta cámara no reporta controles físicos UVC configurables.');
+        return;
+    }
+
+    const supported = HW_SENSOR_SPEC.filter((spec) => {
+        const cap = caps[spec.key];
+        return cap && typeof cap === 'object' && Number.isFinite(cap.min) && Number.isFinite(cap.max) && cap.max > cap.min;
+    });
+
+    if (supported.length === 0) {
+        clearHardwareSensorControls('Esta cámara usa control totalmente automático en Windows (sin controles UVC expuestos).');
+        return;
+    }
+
+    DOM.hwSensorHint.textContent = `${supported.length} control(es) físico(s) detectado(s) en tu lente:`;
+    const initialDefaults = {};
+
+    for (const spec of supported) {
+        const cap = caps[spec.key];
+        const step = Number.isFinite(cap.step) && cap.step > 0 ? cap.step : ((cap.max - cap.min) / 100);
+        const curVal = Number.isFinite(settings[spec.key]) ? settings[spec.key] : ((cap.min + cap.max) / 2);
+        initialDefaults[spec.key] = curVal;
+
+        const group = document.createElement('div');
+        group.className = 'slider-group';
+        const decimals = step < 1 ? 1 : 0;
+
+        const labelRow = document.createElement('div');
+        labelRow.className = 'slider-label';
+        const titleSpan = document.createElement('span');
+        titleSpan.innerHTML = `<i class="fas ${spec.icon}"></i> ${spec.label}`;
+        const badge = document.createElement('span');
+        badge.className = 'slider-val-badge';
+        badge.textContent = Number(curVal).toFixed(decimals);
+        labelRow.append(titleSpan, badge);
+
+        const slider = document.createElement('input');
+        slider.type = 'range';
+        slider.className = 'pro-slider';
+        slider.min = String(cap.min);
+        slider.max = String(cap.max);
+        slider.step = String(step);
+        slider.value = String(curVal);
+
+        slider.addEventListener('input', async (e) => {
+            const nextVal = parseFloat(e.target.value);
+            badge.textContent = Number(nextVal).toFixed(decimals);
+            const adv = { [spec.key]: nextVal };
+            if (spec.modeKey && Array.isArray(caps[spec.modeKey]) && caps[spec.modeKey].includes(spec.manualMode)) {
+                adv[spec.modeKey] = spec.manualMode;
+            }
+            try {
+                await track.applyConstraints({ advanced: [adv] });
+            } catch (_) {
+                try { await track.applyConstraints(adv); } catch (__) {}
+            }
+        });
+
+        group.append(labelRow, slider);
+        DOM.hwSensorList.appendChild(group);
+    }
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'action-btn';
+    resetBtn.style.cssText = 'width: 100%; justify-content: center; font-size: 0.76rem; margin-top: 2px;';
+    resetBtn.innerHTML = '<i class="fas fa-rotate-left"></i> Restaurar Sensor Automático';
+    resetBtn.addEventListener('click', async () => {
+        const adv = {};
+        for (const spec of supported) {
+            if (spec.modeKey && Array.isArray(caps[spec.modeKey]) && caps[spec.modeKey].includes('continuous')) {
+                adv[spec.modeKey] = 'continuous';
+            } else if (Number.isFinite(initialDefaults[spec.key])) {
+                adv[spec.key] = initialDefaults[spec.key];
+            }
+        }
+        try { await track.applyConstraints({ advanced: [adv] }); } catch (_) {}
+        setTimeout(() => refreshHardwareSensorControls(track), 120);
+        showToast('Controles físicos del sensor restaurados');
+    });
+    DOM.hwSensorList.appendChild(resetBtn);
 }
 
 
@@ -2154,6 +2363,7 @@ function stopCamera() {
 
     state.isIpCamera = false;
     state.isCameraRunning = false;
+    clearHardwareSensorControls();
     updateCameraUI(false);
     updateSystemStatus('STANDBY', false);
     if (DOM.vuBarFill) DOM.vuBarFill.style.width = '0%';
@@ -2680,15 +2890,25 @@ function drawVideoCover(targetCtx, source, dx, dy, dw, dh) {
 // ==================== ZERO-LAG GPU TRANSFORM & BYPASS SYSTEM ====================
 // Digital Zoom, Flips, and Rotation are handled by the GPU compositor via CSS 3D Transforms
 // on the raw hardware video element, ensuring 0ms latency even in 1080p mode!
+function getEffectiveMainFraming() {
+    const baseZoom = Number(state.zoom) || 1.0;
+    const zoom = state.centerStageEnabled ? Math.max(baseZoom, 1.32) : baseZoom;
+    const maxPan = state.centerStageEnabled ? Math.max(0, 0.5 - (0.5 / zoom)) : 0;
+    const panX = state.centerStageEnabled ? Math.max(-maxPan, Math.min(maxPan, Number(state.centerStagePanX) || 0)) : 0;
+    const panY = state.centerStageEnabled ? Math.max(-maxPan, Math.min(maxPan, Number(state.centerStagePanY) || 0)) : 0;
+    return { zoom, panX, panY };
+}
+
 function applyTransformToElements() {
-    const scaleX = state.zoom * (state.flipH ? -1 : 1);
-    const scaleY = state.zoom * (state.flipV ? -1 : 1);
+    const framing = getEffectiveMainFraming();
+    const scaleX = framing.zoom * (state.flipH ? -1 : 1);
+    const scaleY = framing.zoom * (state.flipV ? -1 : 1);
     const rot = state.rotation;
 
-    const isNeutral = (state.zoom === 1.0 && !state.flipH && !state.flipV && rot === 0);
+    const isNeutral = (framing.zoom === 1.0 && framing.panX === 0 && framing.panY === 0 && !state.flipH && !state.flipV && rot === 0);
     const transformStr = isNeutral
         ? 'none'
-        : `scale(${scaleX}, ${scaleY}) rotate(${rot}deg) translateZ(0)`;
+        : `scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)}) rotate(${rot}deg) translate(${(framing.panX * 100).toFixed(2)}%, ${(framing.panY * 100).toFixed(2)}%) translateZ(0)`;
 
     if (DOM.webcamVideo && DOM.webcamVideo.style.transform !== transformStr) {
         DOM.webcamVideo.style.transform = transformStr;
@@ -2742,6 +2962,7 @@ function updateFastBlurCanvas(liveFilter) {
 
 // Returns the unified CSS filter string for live GPU canvas baking &Passthrough
 function getLiveFilterString() {
+    if (state.comparingOriginal) return 'none';
     let filterParts = [];
     if (state.brightness !== 100) filterParts.push(`brightness(${state.brightness}%)`);
     if (state.contrast !== 100) filterParts.push(`contrast(${state.contrast}%)`);
@@ -2877,6 +3098,29 @@ function getActiveVideoSource() {
     }
 }
 
+function syncRingLightOverlay() {
+    if (!window.electronAPI?.updateRingLight) return;
+    window.electronAPI.updateRingLight({
+        enabled: Boolean(state.ringLightEnabled),
+        color: state.ringLightColor || '#ffffff',
+        intensity: Number.isFinite(state.ringLightIntensity) ? state.ringLightIntensity : 85,
+        size: Number.isFinite(state.ringLightSize) ? state.ringLightSize : 90
+    });
+}
+
+function syncCustomBgVideoPlayback() {
+    if (!state.customBgIsVideo || !state.customBgImage || typeof state.customBgImage.play !== 'function') return;
+    const isUsingCustomBg = Boolean(
+        state.isCameraRunning &&
+        (state.bgMode === 'custom' || (state.bgMode === 'chroma' && state.chromaBgType === 'custom'))
+    );
+    if (isUsingCustomBg) {
+        if (state.customBgImage.paused) state.customBgImage.play().catch(() => {});
+    } else {
+        if (!state.customBgImage.paused) state.customBgImage.pause();
+    }
+}
+
 // Cached display state to eliminate DOM thrashing and style recalculations
 let currentDisplayMode = '';
 function updateDisplayMode() {
@@ -2918,6 +3162,7 @@ function updateDisplayMode() {
         }
     }
 
+    if (typeof syncCustomBgVideoPlayback === 'function') syncCustomBgVideoPlayback();
     applyTransformToElements();
 }
 
@@ -3054,17 +3299,21 @@ function updatePersonCutout(w, h, liveFilter, activeVideoSource) {
 let isRenderingMasterFrame = false;
 function drawBypassFrameToCanvas(targetCtx, w, h, sourceVideo, liveFilter) {
     if (!targetCtx || !sourceVideo) return;
-    const hasTransform = (state.zoom !== 1.0 || state.flipH || state.flipV || state.rotation !== 0);
+    const framing = getEffectiveMainFraming();
+    const hasTransform = (framing.zoom !== 1.0 || framing.panX !== 0 || framing.panY !== 0 || state.flipH || state.flipV || state.rotation !== 0);
     targetCtx.save();
     if (liveFilter !== 'none') targetCtx.filter = liveFilter;
     if (hasTransform) {
         targetCtx.fillStyle = '#000000';
         targetCtx.fillRect(0, 0, w, h);
         targetCtx.translate(w / 2, h / 2);
-        targetCtx.scale(state.zoom, state.zoom);
+        targetCtx.scale(framing.zoom, framing.zoom);
         if (state.flipH) targetCtx.scale(-1, 1);
         if (state.flipV) targetCtx.scale(1, -1);
         if (state.rotation !== 0) targetCtx.rotate((state.rotation * Math.PI) / 180);
+        if (framing.panX !== 0 || framing.panY !== 0) {
+            targetCtx.translate(framing.panX * w, framing.panY * h);
+        }
         drawVideoCover(targetCtx, sourceVideo, -w / 2, -h / 2, w, h);
     } else {
         drawVideoCover(targetCtx, sourceVideo, 0, 0, w, h);
@@ -3188,7 +3437,8 @@ function renderMasterLoop(forceSensorSync = false) {
                 state.lastRecordedVisualRev = state.visualStateRev;
                 const rw = recordingCanvas.width;
                 const rh = recordingCanvas.height;
-                const hasTransform = (state.zoom !== 1.0 || state.flipH || state.flipV || state.rotation !== 0);
+                const framing = getEffectiveMainFraming();
+                const hasTransform = (framing.zoom !== 1.0 || framing.panX !== 0 || framing.panY !== 0 || state.flipH || state.flipV || state.rotation !== 0);
                 if (liveFilter !== 'none' || hasTransform) {
                     drawBypassFrameToCanvas(recordingCtx, rw, rh, activeVideoSource, liveFilter);
                 } else {
@@ -3229,10 +3479,16 @@ function renderMasterLoop(forceSensorSync = false) {
         )
     );
     const hasAnimatedChroma = Boolean(state.bgMode === 'chroma' && String(state.chromaBgType || '').startsWith('animated:'));
+    const hasPlayingCustomVideo = Boolean(
+        state.customBgIsVideo &&
+        state.customBgImage &&
+        (state.bgMode === 'custom' || (state.bgMode === 'chroma' && state.chromaBgType === 'custom'))
+    );
     const hasContinuousRedraw = Boolean(
         isScreenActive ||
         state.bgMode === 'animated' ||
         hasAnimatedChroma ||
+        hasPlayingCustomVideo ||
         hasAnimatedBorder ||
         isMultiCamActive()
     );
@@ -3258,12 +3514,16 @@ function renderMasterLoop(forceSensorSync = false) {
     }
 
     ctx.save();
-    // Apply digital transformations (Center-anchored) to main camera / virtual studio scene
+    // Apply digital transformations & Center Stage framing (Center-anchored) to main camera / virtual studio scene
+    const canvasFraming = getEffectiveMainFraming();
     ctx.translate(w / 2, h / 2);
-    ctx.scale(state.zoom, state.zoom);
+    ctx.scale(canvasFraming.zoom, canvasFraming.zoom);
     if (state.flipH) ctx.scale(-1, 1);
     if (state.flipV) ctx.scale(1, -1);
     if (state.rotation !== 0) ctx.rotate((state.rotation * Math.PI) / 180);
+    if (canvasFraming.panX !== 0 || canvasFraming.panY !== 0) {
+        ctx.translate(canvasFraming.panX * w, canvasFraming.panY * h);
+    }
     ctx.translate(-w / 2, -h / 2);
 
     if (!isScreenActive) {
@@ -4405,12 +4665,50 @@ function updateRecordingCanvasFrame(isCameraOnly) {
 }
 
 // ==================== RECORDING & CAPTURES ====================
+let recCountdownTimer = null;
+
+function cancelRecordingCountdown() {
+    if (recCountdownTimer) {
+        clearTimeout(recCountdownTimer);
+        recCountdownTimer = null;
+    }
+    state.isRecCountingDown = false;
+    if (DOM.countdownOverlay) DOM.countdownOverlay.style.display = 'none';
+    if (!state.isRecording && DOM.recBtnLabel) DOM.recBtnLabel.textContent = 'GRABAR MP4';
+}
+
 async function toggleMasterRecording() {
     if (state.isRecording) {
         stopRecording();
-    } else {
-        startRecording();
+        return;
     }
+    if (state.isRecCountingDown) {
+        cancelRecordingCountdown();
+        showToast('Cuenta regresiva cancelada');
+        return;
+    }
+    if (!state.recCountdownEnabled) {
+        startRecording();
+        return;
+    }
+
+    state.isRecCountingDown = true;
+    let remaining = 3;
+    const stepCountdown = () => {
+        if (!state.isRecCountingDown) return;
+        if (remaining <= 0) {
+            cancelRecordingCountdown();
+            startRecording();
+            return;
+        }
+        if (DOM.countdownOverlay) DOM.countdownOverlay.style.display = 'flex';
+        if (DOM.countdownNumber) DOM.countdownNumber.textContent = String(remaining);
+        if (DOM.recBtnLabel) DOM.recBtnLabel.textContent = `REC (${remaining}s)`;
+        playStudioAudio('countdown');
+        remaining -= 1;
+        recCountdownTimer = setTimeout(stepCountdown, 950);
+    };
+    stepCountdown();
 }
 
 function pathToFileUrl(filePath) {
@@ -5953,6 +6251,7 @@ function captureCurrentSceneConfig() {
         flipH: Boolean(state.flipH),
         flipV: Boolean(state.flipV),
         rotation: state.rotation,
+        centerStageEnabled: Boolean(state.centerStageEnabled),
         pipZoom: state.pipZoom,
         pipFlipH: Boolean(state.pipFlipH),
         pipFlipV: Boolean(state.pipFlipV),
@@ -5979,6 +6278,14 @@ function captureFullStudioPrefs() {
         resQuality: DOM.resQualitySelect?.value || '720',
         audioDeviceId: DOM.audioDeviceSelect?.value ?? state.preferredAudioDeviceId ?? '',
         noiseCancel: DOM.noiseCancelToggle ? Boolean(DOM.noiseCancelToggle.checked) : true,
+        micGain: Number.isFinite(state.micGain) ? state.micGain : 100,
+        micStudioMode: Boolean(state.micStudioMode),
+        ringLightEnabled: Boolean(state.ringLightEnabled),
+        ringLightColor: state.ringLightColor || '#ffffff',
+        ringLightIntensity: Number.isFinite(state.ringLightIntensity) ? state.ringLightIntensity : 85,
+        ringLightSize: Number.isFinite(state.ringLightSize) ? state.ringLightSize : 90,
+        socialSafeGuide: Boolean(state.socialSafeGuide),
+        recCountdownEnabled: Boolean(state.recCountdownEnabled),
         systemAudioVolume: Number.isFinite(state.systemAudioVolume) ? state.systemAudioVolume : 80,
         ltName: DOM.ltNameInput?.value ?? 'Creador de Contenido',
         ltRole: DOM.ltRoleInput?.value ?? 'Streaming con EdmaCam Pro',
@@ -6190,6 +6497,26 @@ function syncDockControlsFromState() {
     if (DOM.tempVal) DOM.tempVal.textContent = String(state.temperature);
     if (DOM.vignetteSlider) DOM.vignetteSlider.value = String(state.vignette);
     if (DOM.vignetteVal) DOM.vignetteVal.textContent = `${state.vignette}%`;
+
+    if (DOM.ringLightToggle) DOM.ringLightToggle.checked = Boolean(state.ringLightEnabled);
+    if (DOM.ringLightControls) DOM.ringLightControls.style.display = state.ringLightEnabled ? 'flex' : 'none';
+    if (DOM.ringLightColor) DOM.ringLightColor.value = state.ringLightColor || '#ffffff';
+    DOM.ringLightPresetBtns?.forEach((btn) => {
+        btn.classList.toggle('active', (btn.dataset.ringColor || '').toLowerCase() === (state.ringLightColor || '').toLowerCase());
+    });
+    if (DOM.ringLightIntensitySlider) DOM.ringLightIntensitySlider.value = String(state.ringLightIntensity ?? 85);
+    if (DOM.ringLightIntensityBadge) DOM.ringLightIntensityBadge.textContent = `${state.ringLightIntensity ?? 85}%`;
+    if (DOM.ringLightSizeSlider) DOM.ringLightSizeSlider.value = String(state.ringLightSize ?? 90);
+    if (DOM.ringLightSizeBadge) DOM.ringLightSizeBadge.textContent = `${state.ringLightSize ?? 90}px`;
+
+    if (DOM.socialSafeGuideToggle) DOM.socialSafeGuideToggle.checked = Boolean(state.socialSafeGuide);
+    if (DOM.socialSafeGuideOverlay) DOM.socialSafeGuideOverlay.style.display = state.socialSafeGuide ? 'block' : 'none';
+
+    if (DOM.micGainSlider) DOM.micGainSlider.value = String(state.micGain ?? 100);
+    if (DOM.micGainBadge) DOM.micGainBadge.textContent = `${state.micGain ?? 100}%`;
+    if (DOM.micStudioToggle) DOM.micStudioToggle.checked = Boolean(state.micStudioMode);
+    if (DOM.centerStageToggle) DOM.centerStageToggle.checked = Boolean(state.centerStageEnabled);
+    if (DOM.recCountdownToggle) DOM.recCountdownToggle.checked = Boolean(state.recCountdownEnabled);
 
     if (DOM.pipToggle) DOM.pipToggle.checked = Boolean(state.cameraPipActive);
     if (DOM.pipControls) DOM.pipControls.style.display = state.cameraPipActive ? 'flex' : 'none';
@@ -6574,6 +6901,16 @@ async function applySceneConfig(rawCfg, options = {}) {
     state.flipH = Boolean(cfg.flipH);
     state.flipV = Boolean(cfg.flipV);
     state.rotation = cfg.rotation;
+    if ('centerStageEnabled' in (rawCfg || {})) {
+        state.centerStageEnabled = Boolean(rawCfg.centerStageEnabled);
+        if (!state.centerStageEnabled) {
+            state.centerStagePanX = 0;
+            state.centerStagePanY = 0;
+        }
+        if (!skipCameraStart && state.centerStageEnabled && !state.isFaceDetectorReady) {
+            initFaceDetector();
+        }
+    }
     state.pipZoom = cfg.pipZoom;
     state.pipFlipH = Boolean(cfg.pipFlipH);
     state.pipFlipV = Boolean(cfg.pipFlipV);
@@ -6617,6 +6954,20 @@ async function applySceneConfig(rawCfg, options = {}) {
         if ('noiseCancel' in rawCfg && DOM.noiseCancelToggle) {
             DOM.noiseCancelToggle.checked = Boolean(rawCfg.noiseCancel);
         }
+        if ('micGain' in rawCfg && Number.isFinite(rawCfg.micGain)) {
+            state.micGain = rawCfg.micGain;
+        }
+        if ('micStudioMode' in rawCfg) {
+            state.micStudioMode = Boolean(rawCfg.micStudioMode);
+        }
+        applyMicProcessingSettings();
+        if ('ringLightEnabled' in rawCfg) state.ringLightEnabled = Boolean(rawCfg.ringLightEnabled);
+        if ('ringLightColor' in rawCfg && rawCfg.ringLightColor) state.ringLightColor = rawCfg.ringLightColor;
+        if ('ringLightIntensity' in rawCfg && Number.isFinite(rawCfg.ringLightIntensity)) state.ringLightIntensity = rawCfg.ringLightIntensity;
+        if ('ringLightSize' in rawCfg && Number.isFinite(rawCfg.ringLightSize)) state.ringLightSize = rawCfg.ringLightSize;
+        if ('socialSafeGuide' in rawCfg) state.socialSafeGuide = Boolean(rawCfg.socialSafeGuide);
+        if ('recCountdownEnabled' in rawCfg) state.recCountdownEnabled = Boolean(rawCfg.recCountdownEnabled);
+        if (typeof syncRingLightOverlay === 'function') syncRingLightOverlay();
         if ('systemAudioVolume' in rawCfg && Number.isFinite(rawCfg.systemAudioVolume)) {
             state.systemAudioVolume = rawCfg.systemAudioVolume;
         }
@@ -7518,9 +7869,11 @@ function setupEventListeners() {
     });
 
     const updateCustomBgControlsVisibility = () => {
-        if (!DOM.customBgSizeControls) return;
-        const show = (state.bgMode === 'custom') || (state.bgMode === 'chroma' && state.chromaBgType === 'custom');
-        DOM.customBgSizeControls.style.display = show ? 'flex' : 'none';
+        if (DOM.customBgSizeControls) {
+            const show = (state.bgMode === 'custom') || (state.bgMode === 'chroma' && state.chromaBgType === 'custom');
+            DOM.customBgSizeControls.style.display = show ? 'flex' : 'none';
+        }
+        syncCustomBgVideoPlayback();
     };
 
     // Background Mode Selector
@@ -7674,15 +8027,56 @@ function setupEventListeners() {
     DOM.gradColor2?.addEventListener('input', (e) => state.gradientColors[1] = e.target.value);
     DOM.solidBgColor?.addEventListener('input', (e) => state.solidBgColor = e.target.value);
 
-    // Custom background file upload & sizing
+    // Custom background file upload (supports images & looping MP4/WebM videos)
+    const disposeCustomBgVideo = () => {
+        if (state.customBgIsVideo && state.customBgImage && typeof state.customBgImage.pause === 'function') {
+            try {
+                state.customBgImage.pause();
+                state.customBgImage.removeAttribute('src');
+                state.customBgImage.load?.();
+            } catch (_) {}
+        }
+        if (state.customBgObjectUrl) {
+            try { URL.revokeObjectURL(state.customBgObjectUrl); } catch (_) {}
+            state.customBgObjectUrl = null;
+        }
+        state.customBgIsVideo = false;
+    };
+
     DOM.customBgInput?.addEventListener('change', (e) => {
-        const file = e.target.files[0];
-        if (file) {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        if (file.type && file.type.startsWith('video/')) {
+            disposeCustomBgVideo();
+            const objUrl = URL.createObjectURL(file);
+            const video = document.createElement('video');
+            video.loop = true;
+            video.muted = true;
+            video.playsInline = true;
+            video.preload = 'auto';
+            video.onloadeddata = () => {
+                state.customBgImage = video;
+                state.customBgIsVideo = true;
+                state.customBgObjectUrl = objUrl;
+                state.visualStateRev++;
+                syncCustomBgVideoPlayback();
+                showToast('Video en bucle cargado como fondo', 'fa-film');
+            };
+            video.onerror = () => {
+                try { URL.revokeObjectURL(objUrl); } catch (_) {}
+                showToast('No se pudo cargar ese video de fondo', 'fa-circle-exclamation');
+            };
+            video.src = objUrl;
+            video.load();
+        } else {
+            disposeCustomBgVideo();
             const reader = new FileReader();
             reader.onload = (evt) => {
                 const img = new Image();
                 img.onload = () => {
                     state.customBgImage = img;
+                    state.customBgIsVideo = false;
                     state.visualStateRev++;
                     showToast('Fondo personalizado cargado');
                 };
@@ -7780,6 +8174,71 @@ function setupEventListeners() {
     DOM.beautyWarmthSlider?.addEventListener('input', (e) => {
         state.beautyWarmth = parseInt(e.target.value, 10) || 0;
         syncBeautyUIFromValues(state.beautyLevel === 0 && state.beautyGlow === 0 && state.beautyWarmth === 0 ? 'natural' : 'custom');
+    });
+
+    // Hold-to-Compare Original (Before/After Beauty & LUT)
+    const setCompareOriginal = (active) => {
+        if (state.comparingOriginal === Boolean(active)) return;
+        state.comparingOriginal = Boolean(active);
+        DOM.compareOriginalBtn?.classList.toggle('btn-active-primary', state.comparingOriginal);
+        if (DOM.webcamVideo && currentDisplayMode === 'bypass') {
+            applyLiveFilter(DOM.webcamVideo);
+        }
+        state.visualStateRev++;
+    };
+    DOM.compareOriginalBtn?.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        setCompareOriginal(true);
+    });
+    ['pointerup', 'pointerleave', 'pointercancel', 'blur'].forEach((evtName) => {
+        DOM.compareOriginalBtn?.addEventListener(evtName, () => setCompareOriginal(false));
+    });
+
+    // Screen Ring Light (Click-through overlay window)
+    DOM.ringLightToggle?.addEventListener('change', (e) => {
+        state.ringLightEnabled = Boolean(e.target.checked);
+        if (DOM.ringLightControls) DOM.ringLightControls.style.display = state.ringLightEnabled ? 'flex' : 'none';
+        syncRingLightOverlay();
+        scheduleSaveStudioPrefs();
+    });
+    DOM.ringLightPresetBtns?.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const color = btn.dataset.ringColor || '#ffffff';
+            state.ringLightColor = color;
+            if (DOM.ringLightColor) DOM.ringLightColor.value = color;
+            DOM.ringLightPresetBtns?.forEach(b => b.classList.toggle('active', b === btn));
+            if (!state.ringLightEnabled) {
+                state.ringLightEnabled = true;
+                if (DOM.ringLightToggle) DOM.ringLightToggle.checked = true;
+                if (DOM.ringLightControls) DOM.ringLightControls.style.display = 'flex';
+            }
+            syncRingLightOverlay();
+            scheduleSaveStudioPrefs();
+        });
+    });
+    DOM.ringLightColor?.addEventListener('input', (e) => {
+        state.ringLightColor = e.target.value;
+        DOM.ringLightPresetBtns?.forEach(b => b.classList.remove('active'));
+        syncRingLightOverlay();
+    });
+    DOM.ringLightIntensitySlider?.addEventListener('input', (e) => {
+        state.ringLightIntensity = parseInt(e.target.value, 10) || 85;
+        if (DOM.ringLightIntensityBadge) DOM.ringLightIntensityBadge.textContent = `${state.ringLightIntensity}%`;
+        syncRingLightOverlay();
+    });
+    DOM.ringLightSizeSlider?.addEventListener('input', (e) => {
+        state.ringLightSize = parseInt(e.target.value, 10) || 90;
+        if (DOM.ringLightSizeBadge) DOM.ringLightSizeBadge.textContent = `${state.ringLightSize}px`;
+        syncRingLightOverlay();
+    });
+
+    // Social Safe Guides (TikTok / Reels / Shorts - UI overlay only)
+    DOM.socialSafeGuideToggle?.addEventListener('change', (e) => {
+        state.socialSafeGuide = Boolean(e.target.checked);
+        if (DOM.socialSafeGuideOverlay) {
+            DOM.socialSafeGuideOverlay.style.display = state.socialSafeGuide ? 'block' : 'none';
+        }
+        scheduleSaveStudioPrefs();
     });
 
     // LUT preset buttons
@@ -8964,6 +9423,48 @@ function setupEventListeners() {
         await setupMicrophone(DOM.audioDeviceSelect?.value);
     });
 
+    DOM.micGainSlider?.addEventListener('input', (e) => {
+        state.micGain = parseInt(e.target.value, 10);
+        if (!Number.isFinite(state.micGain)) state.micGain = 100;
+        if (DOM.micGainBadge) DOM.micGainBadge.textContent = `${state.micGain}%`;
+        applyMicProcessingSettings();
+    });
+
+    DOM.micStudioToggle?.addEventListener('change', (e) => {
+        state.micStudioMode = Boolean(e.target.checked);
+        applyMicProcessingSettings();
+        showToast(
+            state.micStudioMode ? '🎙️ Modo Voz Estudio activado (85Hz + Compresor)' : 'Modo Voz Estudio desactivado',
+            'fa-podcast'
+        );
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.centerStageToggle?.addEventListener('change', (e) => {
+        state.centerStageEnabled = Boolean(e.target.checked);
+        if (state.centerStageEnabled) {
+            if (!state.isFaceDetectorReady && !isFaceDetectorInitializing) {
+                initFaceDetector();
+            }
+            showToast('🎯 Auto-Encuadre IA (Center Stage) activado', 'fa-crosshairs');
+        } else {
+            state.centerStagePanX = 0;
+            state.centerStagePanY = 0;
+            showToast('Auto-Encuadre IA desactivado');
+        }
+        applyTransformToElements();
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.recCountdownToggle?.addEventListener('change', (e) => {
+        state.recCountdownEnabled = Boolean(e.target.checked);
+        showToast(
+            state.recCountdownEnabled ? '⏱️ Cuenta regresiva 3-2-1 activada al grabar' : 'Grabación instantánea (sin cuenta regresiva)',
+            'fa-stopwatch'
+        );
+        scheduleSaveStudioPrefs();
+    });
+
     DOM.refreshAudioDevicesBtn?.addEventListener('click', async () => {
         showToast('Buscando micrófonos...', 'fa-rotate');
         await populateDevices();
@@ -9065,6 +9566,21 @@ function setupEventListeners() {
     DOM.quickPrompterBtn?.addEventListener('click', () => {
         setPrompterActive(!state.prompterActive);
     });
+
+    const toggleScreenDrawOverlay = async () => {
+        if (!window.electronAPI?.toggleScreenDraw) {
+            showToast('La pizarra sobre pantalla solo funciona en la app de escritorio', 'fa-pen-nib');
+            return;
+        }
+        const res = await window.electronAPI.toggleScreenDraw();
+        state.screenDrawActive = Boolean(res?.active);
+        DOM.quickScreenDrawBtn?.classList.toggle('btn-active-primary', state.screenDrawActive);
+        showToast(
+            state.screenDrawActive ? '✏️ Pizarra activada (dibuja sobre cualquier app, ESC para salir)' : 'Pizarra cerrada',
+            'fa-pen-nib'
+        );
+    };
+    DOM.quickScreenDrawBtn?.addEventListener('click', toggleScreenDrawOverlay);
 
     // Gallery Drawer Open/Close & Refresh
     const toggleGallery = () => {
@@ -9199,6 +9715,10 @@ function setupEventListeners() {
                 e.preventDefault();
                 DOM.themeToggleBtn?.click();
                 break;
+            case 'd':
+                e.preventDefault();
+                DOM.quickScreenDrawBtn?.click();
+                break;
         }
     });
 
@@ -9308,6 +9828,11 @@ function setupEventListeners() {
             }
         });
 
+        window.electronAPI.onScreenDrawClosed?.(() => {
+            state.screenDrawActive = false;
+            DOM.quickScreenDrawBtn?.classList.remove('btn-active-primary');
+        });
+
         window.electronAPI.onWindowHiddenChanged?.((hidden) => {
             state.isMainWindowHidden = Boolean(hidden);
             refreshRenderTimersForVisibility();
@@ -9384,7 +9909,7 @@ async function initApp() {
     if (state.bgMode !== 'none' && state.bgMode !== 'chroma') {
         initMediaPipeSegmentation();
     }
-    if (state.emojiMaskActive) {
+    if (state.emojiMaskActive || state.centerStageEnabled) {
         initFaceDetector();
     }
 

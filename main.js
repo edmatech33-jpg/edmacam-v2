@@ -50,6 +50,10 @@ let floatingPrompterState = {
 };
 let screenCropWindow = null;
 let lastCapturedDisplayId = null;
+let ringLightWindow = null;
+let ringLightReady = false;
+let ringLightState = { enabled: false, color: '#ffffff', intensity: 75, size: 68 };
+let screenDrawWindow = null;
 let screenCropInitPayload = {
     crop: { enabled: false, x: 0, y: 0, w: 1, h: 1 },
     workAreaNorm: { x: 0, y: 0, w: 1, h: 0.955 },
@@ -405,6 +409,14 @@ function createWindow() {
         if (prompterWindow && !prompterWindow.isDestroyed()) {
             try { prompterWindow.destroy(); } catch (_) { }
             prompterWindow = null;
+        }
+        if (ringLightWindow && !ringLightWindow.isDestroyed()) {
+            try { ringLightWindow.destroy(); } catch (_) { }
+            ringLightWindow = null;
+        }
+        if (screenDrawWindow && !screenDrawWindow.isDestroyed()) {
+            try { screenDrawWindow.destroy(); } catch (_) { }
+            screenDrawWindow = null;
         }
     });
 
@@ -1507,6 +1519,166 @@ ipcMain.on('screenCrop:close', () => {
     }
 });
 
+// ==================== SCREEN RING LIGHT OVERLAY (CLICK-THROUGH, HIDDEN FROM RECORDING) ====================
+function ensureRingLightWindow() {
+    if (ringLightWindow && !ringLightWindow.isDestroyed()) return ringLightWindow;
+    const display = (mainWindow && !mainWindow.isDestroyed())
+        ? screen.getDisplayMatching(mainWindow.getBounds())
+        : screen.getPrimaryDisplay();
+    const b = display.workArea || display.bounds;
+    ringLightReady = false;
+    ringLightWindow = new BrowserWindow({
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        height: b.height,
+        icon: getAppIconPath(),
+        frame: false,
+        transparent: true,
+        backgroundColor: '#00000000',
+        hasShadow: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        resizable: false,
+        movable: false,
+        focusable: false,
+        enableLargerThanScreen: true,
+        fullscreenable: true,
+        show: false,
+        webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: false,
+            preload: path.join(__dirname, 'preload.js')
+        }
+    });
+    try { ringLightWindow.setIgnoreMouseEvents(true, { forward: true }); } catch (_) { }
+    try { ringLightWindow.setContentProtection(true); } catch (_) { }
+    try { ringLightWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    try { ringLightWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (_) { }
+    ringLightWindow.loadFile(path.join(__dirname, 'ringlight.html')).catch((err) => {
+        console.error('Failed to load ringlight.html:', err);
+    });
+    ringLightWindow.on('closed', () => {
+        ringLightWindow = null;
+        ringLightReady = false;
+    });
+    return ringLightWindow;
+}
+
+function syncRingLightWindow() {
+    if (isQuitting || !ringLightState.enabled) {
+        if (ringLightWindow && !ringLightWindow.isDestroyed() && ringLightWindow.isVisible()) {
+            ringLightWindow.hide();
+        }
+        return;
+    }
+    const win = ensureRingLightWindow();
+    const display = (mainWindow && !mainWindow.isDestroyed())
+        ? screen.getDisplayMatching(mainWindow.getBounds())
+        : screen.getPrimaryDisplay();
+    const b = display.workArea || display.bounds;
+    win.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+    if (!win.isVisible()) {
+        win.showInactive();
+        win.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+        try { win.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    }
+    try { win.setIgnoreMouseEvents(true, { forward: true }); } catch (_) { }
+    try { win.setContentProtection(true); } catch (_) { }
+    if (ringLightReady) {
+        win.webContents.send('ringLight:updateState', ringLightState);
+    }
+}
+
+ipcMain.on('ringLight:ready', () => {
+    ringLightReady = true;
+    if (ringLightWindow && !ringLightWindow.isDestroyed()) {
+        try { ringLightWindow.setContentProtection(true); } catch (_) { }
+        ringLightWindow.webContents.send('ringLight:updateState', ringLightState);
+    }
+});
+
+ipcMain.on('ringLight:updateState', (event, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    ringLightState = { ...ringLightState, ...payload };
+    syncRingLightWindow();
+});
+
+// ==================== SCREEN ANNOTATION / WHITEBOARD OVERLAY (VISIBLE IN RECORDING) ====================
+function openScreenDrawWindow() {
+    const display = getScreenCropTargetDisplay();
+    const b = display.bounds;
+    if (screenDrawWindow && !screenDrawWindow.isDestroyed()) {
+        screenDrawWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+        screenDrawWindow.show();
+        screenDrawWindow.focus();
+        return;
+    }
+    screenDrawWindow = new BrowserWindow({
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        height: b.height,
+        icon: getAppIconPath(),
+        frame: false,
+        transparent: true,
+        backgroundColor: '#00000000',
+        hasShadow: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        resizable: false,
+        movable: false,
+        enableLargerThanScreen: true,
+        fullscreenable: true,
+        show: false,
+        webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: false,
+            preload: path.join(__dirname, 'preload.js')
+        }
+    });
+    // Explicitly keep content protection OFF so drawn arrows/highlights ARE recorded
+    try { screenDrawWindow.setContentProtection(false); } catch (_) { }
+    try { screenDrawWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    try { screenDrawWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (_) { }
+    screenDrawWindow.loadFile(path.join(__dirname, 'screen_draw.html')).catch((err) => {
+        console.error('Failed to load screen_draw.html:', err);
+    });
+    screenDrawWindow.on('closed', () => {
+        screenDrawWindow = null;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('screenDraw:closed');
+        }
+    });
+}
+
+ipcMain.on('screenDraw:ready', () => {
+    if (screenDrawWindow && !screenDrawWindow.isDestroyed()) {
+        const display = getScreenCropTargetDisplay();
+        const b = display.bounds;
+        screenDrawWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+        screenDrawWindow.show();
+        screenDrawWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+        screenDrawWindow.focus();
+    }
+});
+
+ipcMain.on('screenDraw:toggle', (event, active) => {
+    if (active) {
+        openScreenDrawWindow();
+    } else if (screenDrawWindow && !screenDrawWindow.isDestroyed()) {
+        screenDrawWindow.close();
+    }
+});
+
+ipcMain.on('screenDraw:close', () => {
+    if (screenDrawWindow && !screenDrawWindow.isDestroyed()) {
+        screenDrawWindow.close();
+    }
+});
+
 // ==================== SYSTEM TRAY (MINIMIZE-TO-TRAY) ====================
 function createTray() {
     if (appTray) return;
@@ -2417,6 +2589,14 @@ app.on('before-quit', () => {
     if (screenCropWindow && !screenCropWindow.isDestroyed()) {
         try { screenCropWindow.destroy(); } catch (_) { }
         screenCropWindow = null;
+    }
+    if (ringLightWindow && !ringLightWindow.isDestroyed()) {
+        try { ringLightWindow.destroy(); } catch (_) { }
+        ringLightWindow = null;
+    }
+    if (screenDrawWindow && !screenDrawWindow.isDestroyed()) {
+        try { screenDrawWindow.destroy(); } catch (_) { }
+        screenDrawWindow = null;
     }
     if (appTray) {
         try { appTray.destroy(); } catch (_) { }

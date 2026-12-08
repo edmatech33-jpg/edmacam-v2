@@ -59,6 +59,8 @@
       "pip-visualizer.js",
       "scene_menu.html",
       "prompter.html",
+      "ringlight.html",
+      "screen_draw.html",
       "screen_crop.html",
       "styles.css",
       "app.js",
