@@ -2239,6 +2239,8 @@ async function connectIpCamera() {
         renderMasterLoop();
         startRealFpsTracker();
         syncFloatingPipState();
+        state.isIpUsbCamera = Boolean(isUsb);
+        syncHardwareSensorUI();
 
         if (!state.isOutputStreamRunning) {
             startOutputStreamBridge();
@@ -2482,6 +2484,8 @@ async function startCamera() {
         renderMasterLoop();
         startRealFpsTracker();
         syncFloatingPipState();
+        state.isIpUsbCamera = Boolean(isUsb);
+        syncHardwareSensorUI();
         refreshHardwareSensorControls(videoTrack);
 
         if (!state.isOutputStreamRunning) {
@@ -2510,6 +2514,23 @@ const HW_SENSOR_SPEC = [
 function clearHardwareSensorControls(msg = 'Inicia tu cámara para detectar controles reales de exposición, enfoque o balance de blancos soportados por tu lente.') {
     if (DOM.hwSensorHint) DOM.hwSensorHint.textContent = msg;
     if (DOM.hwSensorList) DOM.hwSensorList.innerHTML = '';
+}
+
+function syncHardwareSensorUI() {
+    if (!state.isCameraRunning) {
+        clearHardwareSensorControls();
+        return;
+    }
+    if (state.isIpCamera) {
+        clearHardwareSensorControls(
+            state.isIpUsbCamera
+                ? 'Cámara del móvil conectada por USB: los ajustes físicos de lente/enfoque se controlan desde el teléfono.'
+                : 'Cámara del móvil conectada por Wi-Fi: los ajustes físicos de lente/enfoque se controlan desde el teléfono.'
+        );
+        return;
+    }
+    const activeTrack = state.webcamStream?.getVideoTracks?.()[0] || null;
+    refreshHardwareSensorControls(activeTrack);
 }
 
 function refreshHardwareSensorControls(track) {
@@ -8299,6 +8320,9 @@ function setupEventListeners() {
     function activateDockTab(targetTab) {
         DOM.dockTabBtns.forEach(b => b.classList.toggle('active', b.dataset.tab === targetTab));
         DOM.panelSections.forEach(p => p.classList.toggle('active', p.id === `tab-${targetTab}`));
+        if (targetTab === 'camera') {
+            syncHardwareSensorUI();
+        }
     }
 
     DOM.dockTabBtns.forEach(btn => {
