@@ -16,7 +16,7 @@ if (typeof electron === 'string') {
 const { app, BrowserWindow, session, desktopCapturer, ipcMain, shell, dialog, powerSaveBlocker, Tray, Menu, nativeImage, screen } = electron;
 const path = require('path');
 const fs = require('fs');
-const { spawn, exec, execSync, execFileSync } = require('child_process');
+const { spawn, exec, execFile, execSync, execFileSync } = require('child_process');
 const dgram = require('dgram');
 const { finalizeRecordedVideoFile } = require('./mp4Remuxer');
 
@@ -2194,8 +2194,10 @@ ipcMain.handle('edmacamOutput:installDriver', async () => {
             return;
         }
 
-        const psCommand = `Start-Process -FilePath "${batPath}" -WorkingDirectory "${dir}" -Verb RunAs -Wait`;
-        exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCommand}"`, async (error) => {
+        const psBat = batPath.replace(/'/g, "''");
+        const psDir = dir.replace(/'/g, "''");
+        const psCommand = `Start-Process -FilePath '${psBat}' -WorkingDirectory '${psDir}' -Verb RunAs -Wait`;
+        execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psCommand], async (error) => {
             if (error) {
                 console.error('Driver install error:', error);
                 resolve({ success: false, error: error.message });
