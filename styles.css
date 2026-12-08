@@ -1822,6 +1822,12 @@ input:checked+.slider-switch:before {
     z-index: 2;
 }
 
+.canvas-container.chroma-picking,
+.canvas-container.chroma-picking #outputCanvas,
+.canvas-container.chroma-picking #webcamVideo {
+    cursor: crosshair !important;
+}
+
 #webcamVideo {
     z-index: 1;
 }

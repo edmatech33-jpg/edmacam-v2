@@ -234,17 +234,44 @@
 
                             <!-- Chroma Key Manual Controls -->
                             <div id="chromaControls" class="control-card" style="display: none; background: rgba(0,0,0,0.35);">
-                                <div class="color-picker-row">
-                                    <label class="slider-label"><span>Color Clave:</span></label>
-                                    <input type="color" id="chromaKeyColor" value="#00ff00" class="pro-color-input">
-                                    <span class="card-desc">Verde/Azul estándar</span>
+                                <div class="color-picker-row" style="justify-content: space-between; gap: 6px; flex-wrap: wrap;">
+                                    <div style="display: inline-flex; align-items: center; gap: 6px;">
+                                        <label class="slider-label"><span>Color Clave:</span></label>
+                                        <input type="color" id="chromaKeyColor" value="#00ff00" class="pro-color-input">
+                                    </div>
+                                    <button type="button" id="chromaEyedropperBtn" class="action-btn" style="padding: 4px 10px; font-size: 0.74rem; height: 28px;" title="Haz clic en el video para capturar el color exacto de tu fondo">
+                                        <i class="fas fa-eye-dropper"></i> Tomar del Video
+                                    </button>
+                                </div>
+                                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px;">
+                                    <button type="button" class="preset-chip chroma-preset-btn" data-chroma-color="#00ff00" data-chroma-tol="45" style="justify-content: center; font-size: 0.72rem; padding: 5px 6px;">🟢 Verde</button>
+                                    <button type="button" class="preset-chip chroma-preset-btn" data-chroma-color="#0044ff" data-chroma-tol="45" style="justify-content: center; font-size: 0.72rem; padding: 5px 6px;">🔵 Azul</button>
+                                    <button type="button" class="preset-chip chroma-preset-btn" data-chroma-color="#181a1e" data-chroma-tol="28" style="justify-content: center; font-size: 0.72rem; padding: 5px 6px;">⚫ Negro</button>
+                                </div>
+                                <div class="slider-group" style="margin-top: 8px;">
+                                    <div class="slider-label"><span>Fondo detrás del Croma</span></div>
+                                    <select id="chromaBgSelect" class="pro-select">
+                                        <option value="preset:cyber" selected>🟣 Cyber Neon</option>
+                                        <option value="preset:office">🏢 Oficina Ejecutiva</option>
+                                        <option value="preset:loft">🪵 Modern Loft</option>
+                                        <option value="preset:sunset">🌅 Atardecer Dorado</option>
+                                        <option value="preset:forest">🌲 Bosque Místico</option>
+                                        <option value="animated:cyberpunk">🌧️ Lluvia Cyberpunk (Animado)</option>
+                                        <option value="animated:neon">⚡ Red Neón Grid (Animado)</option>
+                                        <option value="gradient">🎨 Gradiente Dinámico</option>
+                                        <option value="color">⬛ Color Sólido</option>
+                                        <option value="custom">🖼️ Imagen Subida</option>
+                                    </select>
+                                    <button type="button" id="chromaUploadBgBtn" class="action-btn" style="display: none; margin-top: 6px; width: 100%; justify-content: center; font-size: 0.75rem;">
+                                        <i class="fas fa-upload"></i> Elegir Imagen de Fondo...
+                                    </button>
                                 </div>
                                 <div class="slider-group">
                                     <div class="slider-label">
                                         <span>Tolerancia de Color</span>
                                         <span class="slider-val-badge" id="chromaTolBadge">45</span>
                                     </div>
-                                    <input type="range" id="chromaTolerance" min="10" max="100" value="45" class="pro-slider">
+                                    <input type="range" id="chromaTolerance" min="5" max="100" value="45" class="pro-slider">
                                 </div>
                                 <div class="slider-group">
                                     <div class="slider-label">

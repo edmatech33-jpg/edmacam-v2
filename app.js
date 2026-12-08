@@ -111,6 +111,8 @@ const state = {
     chromaKeyColor: '#00ff00',
     chromaTolerance: 45,
     chromaSmoothness: 15,
+    chromaBgType: 'preset:cyber',
+    isPickingChroma: false,
     gradientColors: ['#6366f1', '#a855f7'],
     solidBgColor: '#0f172a',
     customBgImage: null,
@@ -289,6 +291,9 @@ function cacheDOMElements() {
     DOM.presetBgControls = document.getElementById('presetBgControls');
     DOM.chromaControls = document.getElementById('chromaControls');
     DOM.chromaKeyColor = document.getElementById('chromaKeyColor');
+    DOM.chromaEyedropperBtn = document.getElementById('chromaEyedropperBtn');
+    DOM.chromaBgSelect = document.getElementById('chromaBgSelect');
+    DOM.chromaUploadBgBtn = document.getElementById('chromaUploadBgBtn');
     DOM.chromaTolerance = document.getElementById('chromaTolerance');
     DOM.chromaTolBadge = document.getElementById('chromaTolBadge');
     DOM.chromaSmoothness = document.getElementById('chromaSmoothness');
@@ -2405,41 +2410,169 @@ function drawPresetBackground(ctx, w, h, preset) {
     ctx.fillRect(0, 0, w, h);
 }
 
-// ==================== CHROMA KEY (Fast - processes at reduced resolution) ====================
+// ==================== CHROMA KEY (Fast YCbCr + Luma-Adaptive + Despill) ====================
+function drawChromaReplacementBg(targetCtx, w, h) {
+    const mode = String(state.chromaBgType || 'preset:cyber');
+    if (mode.startsWith('preset:')) {
+        drawPresetBackground(targetCtx, w, h, mode.slice(7));
+        return;
+    }
+    if (mode.startsWith('animated:')) {
+        drawProceduralBackground(targetCtx, w, h, mode.slice(9));
+        return;
+    }
+    if (mode === 'gradient') {
+        const grad = targetCtx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, state.gradientColors?.[0] || '#6366f1');
+        grad.addColorStop(1, state.gradientColors?.[1] || '#a855f7');
+        targetCtx.fillStyle = grad;
+        targetCtx.fillRect(0, 0, w, h);
+        return;
+    }
+    if (mode === 'color') {
+        targetCtx.fillStyle = state.solidBgColor || '#0f172a';
+        targetCtx.fillRect(0, 0, w, h);
+        return;
+    }
+    if (mode === 'custom' && state.customBgImage) {
+        drawVideoCover(targetCtx, state.customBgImage, 0, 0, w, h);
+        return;
+    }
+    drawPresetBackground(targetCtx, w, h, 'cyber');
+}
+
+function drawStageBackground(targetCtx, w, h, liveFilter, activeVideoSource, bypassWhenPip = false) {
+    switch (state.bgMode) {
+        case 'none':
+            if (!bypassWhenPip) {
+                targetCtx.save();
+                if (liveFilter !== 'none') targetCtx.filter = liveFilter;
+                if (activeVideoSource) drawVideoCover(targetCtx, activeVideoSource, 0, 0, w, h);
+                targetCtx.restore();
+            } else {
+                const bgGrad = targetCtx.createLinearGradient(0, 0, w, h);
+                bgGrad.addColorStop(0, '#0f172a');
+                bgGrad.addColorStop(1, '#020617');
+                targetCtx.fillStyle = bgGrad;
+                targetCtx.fillRect(0, 0, w, h);
+            }
+            break;
+
+        case 'blur': {
+            updateFastBlurCanvas(liveFilter);
+            const blurBleed = Math.max(24, Math.round((state.blurAmount || 12) * 2.5));
+            targetCtx.drawImage(fastBlurCanvas, -blurBleed, -blurBleed, w + blurBleed * 2, h + blurBleed * 2);
+            break;
+        }
+
+        case 'animated':
+            drawProceduralBackground(targetCtx, w, h, state.animatedBgType);
+            break;
+
+        case 'presets':
+            drawPresetBackground(targetCtx, w, h, state.activeBgPreset);
+            break;
+
+        case 'gradient': {
+            const grad = targetCtx.createLinearGradient(0, 0, w, h);
+            grad.addColorStop(0, state.gradientColors[0]);
+            grad.addColorStop(1, state.gradientColors[1]);
+            targetCtx.fillStyle = grad;
+            targetCtx.fillRect(0, 0, w, h);
+            break;
+        }
+
+        case 'color':
+            targetCtx.fillStyle = state.solidBgColor;
+            targetCtx.fillRect(0, 0, w, h);
+            break;
+
+        case 'custom':
+            if (state.customBgImage) {
+                drawVideoCover(targetCtx, state.customBgImage, 0, 0, w, h);
+            } else {
+                targetCtx.fillStyle = '#0f172a';
+                targetCtx.fillRect(0, 0, w, h);
+            }
+            break;
+
+        case 'chroma':
+            drawChromaReplacementBg(targetCtx, w, h);
+            break;
+    }
+}
+
 function applyChromaKeyPassFast(sourceVideo, outCtx, outWidth, outHeight) {
-    // Work on a small downscaled canvas first to reduce pixel count dramatically
-    const cw = chromaCanvas.width;
-    const ch = chromaCanvas.height;
-    chromaCtx.drawImage(sourceVideo, 0, 0, cw, ch);
+    const aspect = outWidth / Math.max(1, outHeight);
+    const cw = aspect >= 1 ? 480 : Math.max(240, Math.round(480 * aspect));
+    const ch = aspect >= 1 ? Math.max(240, Math.round(480 / aspect)) : 480;
+    if (chromaCanvas.width !== cw || chromaCanvas.height !== ch) {
+        chromaCanvas.width = cw;
+        chromaCanvas.height = ch;
+    }
+
+    chromaCtx.clearRect(0, 0, cw, ch);
+    drawVideoCover(chromaCtx, sourceVideo, 0, 0, cw, ch);
     const imgData = chromaCtx.getImageData(0, 0, cw, ch);
     const data = imgData.data;
 
-    const hex = state.chromaKeyColor.replace('#', '');
-    const keyR = parseInt(hex.substring(0, 2), 16);
-    const keyG = parseInt(hex.substring(2, 4), 16);
-    const keyB = parseInt(hex.substring(4, 6), 16);
+    const hex = String(state.chromaKeyColor || '#00ff00').replace('#', '');
+    const keyR = parseInt(hex.substring(0, 2), 16) || 0;
+    const keyG = parseInt(hex.substring(2, 4), 16) || 0;
+    const keyB = parseInt(hex.substring(4, 6), 16) || 0;
 
-    const tol = state.chromaTolerance * 2.2;
-    const smooth = Math.max(1, state.chromaSmoothness);
+    const keyY = (77 * keyR + 150 * keyG + 29 * keyB) >> 8;
+    const keyCb = (-43 * keyR - 85 * keyG + 128 * keyB) >> 8;
+    const keyCr = (128 * keyR - 107 * keyG - 21 * keyB) >> 8;
+    const isChromaticKey = (keyCb * keyCb + keyCr * keyCr) > 256; // Hue chroma vs dark/gray backdrop
+    const isGreenDominant = isChromaticKey && (keyG > keyR + 18) && (keyG > keyB + 18);
+    const isBlueDominant = isChromaticKey && (keyB > keyR + 18) && (keyB > keyG + 18);
+
+    const tol = isChromaticKey ? (state.chromaTolerance * 1.45) : (state.chromaTolerance * 1.35);
+    const smooth = Math.max(1, state.chromaSmoothness * 1.4);
+    const tolSq = tol * tol;
+    const edgeSq = (tol + smooth) * (tol + smooth);
 
     for (let i = 0; i < data.length; i += 4) {
         const r = data[i];
         const g = data[i + 1];
         const b = data[i + 2];
-        // Fast Euclidean distance without sqrt for speed
-        const distSq = (r - keyR) ** 2 + (g - keyG) ** 2 + (b - keyB) ** 2;
-        const tolSq = tol * tol;
-        const edgeSq = (tol + smooth) * (tol + smooth);
 
-        if (distSq < tolSq) {
+        const y = (77 * r + 150 * g + 29 * b) >> 8;
+        const cb = (-43 * r - 85 * g + 128 * b) >> 8;
+        const cr = (128 * r - 107 * g - 21 * b) >> 8;
+
+        const dCb = cb - keyCb;
+        const dCr = cr - keyCr;
+        const dY = y - keyY;
+        const distSq = isChromaticKey
+            ? (dCb * dCb + dCr * dCr + 0.08 * dY * dY)
+            : (0.85 * dY * dY + 1.8 * (dCb * dCb + dCr * dCr));
+
+        if (distSq <= tolSq) {
             data[i + 3] = 0;
         } else if (distSq < edgeSq) {
             const dist = Math.sqrt(distSq);
-            data[i + 3] = Math.round(((dist - tol) / smooth) * 255);
+            const alphaNorm = Math.min(1, Math.max(0, (dist - tol) / smooth));
+            data[i + 3] = Math.round(alphaNorm * 255);
+            // Gentle spill suppression on edge pixels
+            if (isGreenDominant) {
+                const maxRB = Math.max(r, b);
+                if (g > maxRB) data[i + 1] = Math.round(maxRB + (g - maxRB) * alphaNorm);
+            } else if (isBlueDominant) {
+                const maxRG = Math.max(r, g);
+                if (b > maxRG) data[i + 2] = Math.round(maxRG + (b - maxRG) * alphaNorm);
+            }
         }
     }
     chromaCtx.putImageData(imgData, 0, 0);
-    // Scale up from small canvas to output canvas
+    if (state.glowEnabled) {
+        outCtx.save();
+        outCtx.shadowColor = state.glowColor;
+        outCtx.shadowBlur = Math.min(12, state.glowWidth * 2.2);
+        outCtx.drawImage(chromaCanvas, 0, 0, outWidth, outHeight);
+        outCtx.restore();
+    }
     outCtx.drawImage(chromaCanvas, 0, 0, outWidth, outHeight);
 }
 
@@ -3006,9 +3139,11 @@ function renderMasterLoop(forceSensorSync = false) {
             state.pipVoiceReactive
         )
     );
+    const hasAnimatedChroma = Boolean(state.bgMode === 'chroma' && String(state.chromaBgType || '').startsWith('animated:'));
     const hasContinuousRedraw = Boolean(
         isScreenActive ||
         state.bgMode === 'animated' ||
+        hasAnimatedChroma ||
         hasAnimatedBorder ||
         isMultiCamActive()
     );
@@ -3043,69 +3178,7 @@ function renderMasterLoop(forceSensorSync = false) {
     ctx.translate(-w / 2, -h / 2);
 
     if (!isScreenActive) {
-        switch (state.bgMode) {
-            case 'none':
-                if (!state.cameraPipActive) {
-                    ctx.save();
-                    if (liveFilter !== 'none') ctx.filter = liveFilter;
-                    if (activeVideoSource) drawVideoCover(ctx, activeVideoSource, 0, 0, w, h);
-                    ctx.restore();
-                } else {
-                    const bgGrad = ctx.createLinearGradient(0, 0, w, h);
-                    bgGrad.addColorStop(0, '#0f172a');
-                    bgGrad.addColorStop(1, '#020617');
-                    ctx.fillStyle = bgGrad;
-                    ctx.fillRect(0, 0, w, h);
-                }
-                break;
-
-            case 'blur': {
-                updateFastBlurCanvas(liveFilter);
-                const blurBleed = Math.max(24, Math.round((state.blurAmount || 12) * 2.5));
-                ctx.drawImage(fastBlurCanvas, -blurBleed, -blurBleed, w + blurBleed * 2, h + blurBleed * 2);
-                break;
-            }
-
-            case 'animated':
-                drawProceduralBackground(ctx, w, h, state.animatedBgType);
-                break;
-
-            case 'presets':
-                drawPresetBackground(ctx, w, h, state.activeBgPreset);
-                break;
-
-            case 'gradient': {
-                const grad = ctx.createLinearGradient(0, 0, w, h);
-                grad.addColorStop(0, state.gradientColors[0]);
-                grad.addColorStop(1, state.gradientColors[1]);
-                ctx.fillStyle = grad;
-                ctx.fillRect(0, 0, w, h);
-                break;
-            }
-
-            case 'color':
-                ctx.fillStyle = state.solidBgColor;
-                ctx.fillRect(0, 0, w, h);
-                break;
-
-            case 'custom':
-                if (state.customBgImage) {
-                    drawVideoCover(ctx, state.customBgImage, 0, 0, w, h);
-                } else {
-                    ctx.fillStyle = '#0f172a';
-                    ctx.fillRect(0, 0, w, h);
-                }
-                break;
-
-            case 'chroma': {
-                const bgGrad = ctx.createLinearGradient(0, 0, w, h);
-                bgGrad.addColorStop(0, '#1e293b');
-                bgGrad.addColorStop(1, '#0f172a');
-                ctx.fillStyle = bgGrad;
-                ctx.fillRect(0, 0, w, h);
-                break;
-            }
-        }
+        drawStageBackground(ctx, w, h, liveFilter, activeVideoSource, state.cameraPipActive);
     }
 
     // 2. RENDER FOREGROUND PERSON (When NOT in camera miniature mode and effects are active)
@@ -3340,61 +3413,7 @@ function renderCameraSceneBuffer(targetCanvas, targetCtx, w, h, liveFilter, incl
 
     // Background Layer
     const activeVideoSource = getActiveVideoSource();
-    switch (state.bgMode) {
-        case 'none':
-            targetCtx.save();
-            if (liveFilter !== 'none') targetCtx.filter = liveFilter;
-            if (activeVideoSource) drawVideoCover(targetCtx, activeVideoSource, 0, 0, w, h);
-            targetCtx.restore();
-            break;
-
-        case 'blur': {
-            updateFastBlurCanvas(liveFilter);
-            const blurBleed = Math.max(24, Math.round((state.blurAmount || 12) * 2.5));
-            targetCtx.drawImage(fastBlurCanvas, -blurBleed, -blurBleed, w + blurBleed * 2, h + blurBleed * 2);
-            break;
-        }
-
-        case 'animated':
-            drawProceduralBackground(targetCtx, w, h, state.animatedBgType);
-            break;
-
-        case 'presets':
-            drawPresetBackground(targetCtx, w, h, state.activeBgPreset);
-            break;
-
-        case 'gradient': {
-            const grad = targetCtx.createLinearGradient(0, 0, w, h);
-            grad.addColorStop(0, state.gradientColors[0]);
-            grad.addColorStop(1, state.gradientColors[1]);
-            targetCtx.fillStyle = grad;
-            targetCtx.fillRect(0, 0, w, h);
-            break;
-        }
-
-        case 'color':
-            targetCtx.fillStyle = state.solidBgColor;
-            targetCtx.fillRect(0, 0, w, h);
-            break;
-
-        case 'custom':
-            if (state.customBgImage) {
-                drawVideoCover(targetCtx, state.customBgImage, 0, 0, w, h);
-            } else {
-                targetCtx.fillStyle = '#0f172a';
-                targetCtx.fillRect(0, 0, w, h);
-            }
-            break;
-
-        case 'chroma': {
-            const bgGrad = targetCtx.createLinearGradient(0, 0, w, h);
-            bgGrad.addColorStop(0, '#1e293b');
-            bgGrad.addColorStop(1, '#0f172a');
-            targetCtx.fillStyle = bgGrad;
-            targetCtx.fillRect(0, 0, w, h);
-            break;
-        }
-    }
+    drawStageBackground(targetCtx, w, h, liveFilter, activeVideoSource, false);
 
     // Foreground Person Cutout with Filters
     if (state.bgMode !== 'none') {
@@ -5694,6 +5713,7 @@ function createBaseSceneDefaults() {
         chromaKeyColor: '#00ff00',
         chromaTolerance: 45,
         chromaSmoothness: 15,
+        chromaBgType: 'preset:cyber',
         gradientColors: ['#6366f1', '#a855f7'],
         solidBgColor: '#0f172a',
         glowEnabled: false,
@@ -5802,6 +5822,7 @@ function captureCurrentSceneConfig() {
         chromaKeyColor: state.chromaKeyColor,
         chromaTolerance: state.chromaTolerance,
         chromaSmoothness: state.chromaSmoothness,
+        chromaBgType: state.chromaBgType || 'preset:cyber',
         gradientColors: Array.isArray(state.gradientColors) ? [...state.gradientColors] : ['#6366f1', '#a855f7'],
         solidBgColor: state.solidBgColor,
         glowEnabled: Boolean(state.glowEnabled),
@@ -6025,6 +6046,8 @@ function syncDockControlsFromState() {
     });
 
     if (DOM.chromaKeyColor) DOM.chromaKeyColor.value = state.chromaKeyColor;
+    if (DOM.chromaBgSelect) DOM.chromaBgSelect.value = state.chromaBgType || 'preset:cyber';
+    if (DOM.chromaUploadBgBtn) DOM.chromaUploadBgBtn.style.display = (state.chromaBgType === 'custom') ? 'inline-flex' : 'none';
     if (DOM.chromaTolerance) DOM.chromaTolerance.value = String(state.chromaTolerance);
     if (DOM.chromaTolBadge) DOM.chromaTolBadge.textContent = String(state.chromaTolerance);
     if (DOM.chromaSmoothness) DOM.chromaSmoothness.value = String(state.chromaSmoothness);
@@ -6390,6 +6413,7 @@ async function applySceneConfig(rawCfg, options = {}) {
     state.chromaKeyColor = cfg.chromaKeyColor;
     state.chromaTolerance = cfg.chromaTolerance;
     state.chromaSmoothness = cfg.chromaSmoothness;
+    state.chromaBgType = cfg.chromaBgType || 'preset:cyber';
     state.gradientColors = Array.isArray(cfg.gradientColors) ? [...cfg.gradientColors] : ['#6366f1', '#a855f7'];
     state.solidBgColor = cfg.solidBgColor;
     state.glowEnabled = Boolean(cfg.glowEnabled);
@@ -7411,14 +7435,109 @@ function setupEventListeners() {
     });
 
     // Chroma Key
-    DOM.chromaKeyColor?.addEventListener('input', (e) => state.chromaKeyColor = e.target.value);
+    const setChromaPickingMode = (active) => {
+        state.isPickingChroma = Boolean(active);
+        DOM.canvasContainer?.classList.toggle('chroma-picking', state.isPickingChroma);
+        DOM.chromaEyedropperBtn?.classList.toggle('btn-active-primary', state.isPickingChroma);
+    };
+
+    DOM.chromaKeyColor?.addEventListener('input', (e) => {
+        state.chromaKeyColor = e.target.value;
+        state.visualStateRev++;
+    });
+
+    DOM.chromaEyedropperBtn?.addEventListener('click', () => {
+        if (!state.isCameraRunning) {
+            showToast('Inicia la cámara primero para capturar el color de tu fondo', 'fa-video');
+            return;
+        }
+        const next = !state.isPickingChroma;
+        setChromaPickingMode(next);
+        if (next) {
+            showToast('Haz clic sobre tu fondo en el video para capturar el color', 'fa-eye-dropper');
+        }
+    });
+
+    DOM.canvasContainer?.addEventListener('click', (e) => {
+        if (!state.isPickingChroma) return;
+        const activeSrc = getActiveVideoSource();
+        if (!activeSrc) {
+            setChromaPickingMode(false);
+            return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+
+        const rect = DOM.canvasContainer.getBoundingClientRect();
+        const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+        const normY = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+
+        const sampleCanvas = document.createElement('canvas');
+        sampleCanvas.width = 64;
+        sampleCanvas.height = 64;
+        const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+        drawBypassFrameToCanvas(sCtx, 64, 64, activeSrc, 'none');
+
+        const cx = Math.max(1, Math.min(62, Math.round(normX * 63)));
+        const cy = Math.max(1, Math.min(62, Math.round(normY * 63)));
+        const patch = sCtx.getImageData(cx - 1, cy - 1, 3, 3).data;
+        let sumR = 0, sumG = 0, sumB = 0;
+        const count = patch.length / 4;
+        for (let i = 0; i < patch.length; i += 4) {
+            sumR += patch[i];
+            sumG += patch[i + 1];
+            sumB += patch[i + 2];
+        }
+        const toHex = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+        const hex = `#${toHex(sumR / count)}${toHex(sumG / count)}${toHex(sumB / count)}`;
+
+        state.chromaKeyColor = hex;
+        if (DOM.chromaKeyColor) DOM.chromaKeyColor.value = hex;
+        state.visualStateRev++;
+        setChromaPickingMode(false);
+        scheduleSaveStudioPrefs();
+        showToast(`Color clave capturado: ${hex.toUpperCase()}`, 'fa-eye-dropper');
+    }, true);
+
+    document.querySelectorAll('.chroma-preset-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const col = btn.dataset.chromaColor || '#00ff00';
+            const tol = parseInt(btn.dataset.chromaTol || '45', 10);
+            state.chromaKeyColor = col;
+            state.chromaTolerance = tol;
+            if (DOM.chromaKeyColor) DOM.chromaKeyColor.value = col;
+            if (DOM.chromaTolerance) DOM.chromaTolerance.value = String(tol);
+            if (DOM.chromaTolBadge) DOM.chromaTolBadge.textContent = String(tol);
+            state.visualStateRev++;
+            scheduleSaveStudioPrefs();
+        });
+    });
+
+    DOM.chromaBgSelect?.addEventListener('change', (e) => {
+        state.chromaBgType = e.target.value || 'preset:cyber';
+        if (DOM.chromaUploadBgBtn) {
+            DOM.chromaUploadBgBtn.style.display = state.chromaBgType === 'custom' ? 'inline-flex' : 'none';
+        }
+        if (state.chromaBgType === 'custom' && !state.customBgImage) {
+            DOM.customBgInput?.click();
+        }
+        state.visualStateRev++;
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.chromaUploadBgBtn?.addEventListener('click', () => {
+        DOM.customBgInput?.click();
+    });
+
     DOM.chromaTolerance?.addEventListener('input', (e) => {
         state.chromaTolerance = parseInt(e.target.value);
         DOM.chromaTolBadge.textContent = state.chromaTolerance;
+        state.visualStateRev++;
     });
     DOM.chromaSmoothness?.addEventListener('input', (e) => {
         state.chromaSmoothness = parseInt(e.target.value);
         DOM.chromaSmoothBadge.textContent = state.chromaSmoothness;
+        state.visualStateRev++;
     });
 
     // Gradients & Solid
