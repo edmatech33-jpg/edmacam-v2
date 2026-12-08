@@ -2834,14 +2834,18 @@ async function toggleScreenShare(options = {}) {
             state.isScreenSharing = true;
             state.sceneShowScreen = true;
 
-            // Conectar directamente el audio del escritorio y video compartido al motor de grabación
+            // Conectar audio del escritorio solo si el monitoreo en vivo está apagado o el usuario pidió explícitamente Audio del PC
             const screenAudioTracks = state.screenStream.getAudioTracks();
             if (screenAudioTracks.length > 0) {
-                if (state.systemLoopbackDispStream) {
-                    try { state.systemLoopbackDispStream.getTracks().forEach(t => t.stop()); } catch (_) {}
-                    state.systemLoopbackDispStream = null;
+                if (state.micMonitorEnabled && !state.userEnabledSystemAudio) {
+                    screenAudioTracks.forEach((t) => { try { t.stop(); } catch (_) {} });
+                } else {
+                    if (state.systemLoopbackDispStream) {
+                        try { state.systemLoopbackDispStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+                        state.systemLoopbackDispStream = null;
+                    }
+                    attachSystemAudioTrack(screenAudioTracks[0]);
                 }
-                attachSystemAudioTrack(screenAudioTracks[0]);
             }
 
             state.cameraPipActive = true;
@@ -10398,6 +10402,12 @@ function setupEventListeners() {
     DOM.micMonitorToggle?.addEventListener('change', (e) => {
         state.micMonitorEnabled = Boolean(e.target.checked);
         if (DOM.micMonitorControls) DOM.micMonitorControls.style.display = state.micMonitorEnabled ? 'flex' : 'none';
+        if (state.micMonitorEnabled && state.isSystemAudioActive && !state.userEnabledSystemAudio) {
+            // Al activar monitoreo con pantalla compartida sin audio PC explícito, desconectar el loopback automático para evitar eco doble
+            stopSystemAudioCapture(true);
+            if (DOM.systemAudioToggle) DOM.systemAudioToggle.checked = false;
+            if (DOM.systemAudioControls) DOM.systemAudioControls.style.display = 'none';
+        }
         applyMicProcessingSettings();
         const blockedNow = Boolean(state.isRecording && state.isSystemAudioActive);
         showToast(
@@ -10541,6 +10551,7 @@ function setupEventListeners() {
             }
         } else {
             stopSystemAudioCapture();
+            if (DOM.systemAudioControls) DOM.systemAudioControls.style.display = 'none';
         }
     });
 
