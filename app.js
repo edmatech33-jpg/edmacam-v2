@@ -868,8 +868,11 @@ function applyMicProcessingSettings() {
         }
     }
     if (state.micMonitorGainNode) {
-        const monGain = state.micMonitorEnabled ? Math.max(0, Math.min(1, (Number(state.micMonitorVolume ?? 60) || 0) / 100)) : 0;
-        state.micMonitorGainNode.gain.setTargetAtTime(monGain, now, 0.02);
+        const monitorBlockedByLoopback = Boolean(state.isRecording && (state.isSystemAudioActive || state.isScreenSharing));
+        const monGain = (state.micMonitorEnabled && !monitorBlockedByLoopback)
+            ? Math.max(0, Math.min(1, (Number(state.micMonitorVolume ?? 60) || 0) / 100))
+            : 0;
+        state.micMonitorGainNode.gain.setTargetAtTime(monGain, now, 0.015);
     }
 }
 
@@ -1145,6 +1148,7 @@ function attachSystemAudioTrack(audioTrack) {
         state.isSystemAudioActive = true;
         if (DOM.systemAudioToggle) DOM.systemAudioToggle.checked = true;
         if (DOM.systemAudioControls) DOM.systemAudioControls.style.display = 'flex';
+        applyMicProcessingSettings();
         startVUMeterLoop();
     } catch (e) {
         console.warn('attachSystemAudioTrack error:', e);
@@ -1235,6 +1239,7 @@ function stopSystemAudioCapture(silent = false) {
         state.systemAudioSourceNode = null;
     }
     state.isSystemAudioActive = false;
+    applyMicProcessingSettings();
     if (DOM.systemVuBarFill) DOM.systemVuBarFill.style.width = '0%';
     if (DOM.systemVuLevelText) DOM.systemVuLevelText.textContent = '0%';
     if (!silent) showToast('Audio del sistema desactivado');
@@ -5322,6 +5327,10 @@ async function startRecording() {
         state.isRecording = true;
         state.lastRecordedCamSeq = -1;
         state.lastRecordedVisualRev = -1;
+        applyMicProcessingSettings();
+        if (state.micMonitorEnabled && (state.isSystemAudioActive || state.isScreenSharing)) {
+            showToast('🎧 Monitoreo silenciado al grabar audio PC para evitar voz doble', 'fa-headphones');
+        }
         syncFloatingPipState();
         updateRecordingCanvasFrame(isCameraOnly);
         if (isSeparateTracks) {
@@ -5453,6 +5462,7 @@ async function startRecording() {
     } catch (err) {
         state.isRecording = false;
         document.body.classList.remove('is-recording');
+        applyMicProcessingSettings();
         syncFloatingPipState();
         for (const streamId of activeDiskStreams) {
             try { await window.electronAPI?.abortRecordingStream?.({ streamId }); } catch (_) {}
@@ -5574,6 +5584,7 @@ function stopRecording() {
         state.isRecording = false;
         state.isRecordingPaused = false;
         document.body.classList.remove('is-recording');
+        applyMicProcessingSettings();
         state.recordingAccumulatedTime = 0;
         state.recordingSegmentStartTime = null;
 
@@ -10258,8 +10269,13 @@ function setupEventListeners() {
         state.micMonitorEnabled = Boolean(e.target.checked);
         if (DOM.micMonitorControls) DOM.micMonitorControls.style.display = state.micMonitorEnabled ? 'flex' : 'none';
         applyMicProcessingSettings();
+        const blockedNow = Boolean(state.isRecording && (state.isSystemAudioActive || state.isScreenSharing));
         showToast(
-            state.micMonitorEnabled ? '🎧 Monitoreo en vivo activo (usa audífonos para evitar eco)' : 'Monitoreo en vivo desactivado',
+            state.micMonitorEnabled
+                ? (blockedNow
+                    ? '🎧 Monitoreo en pausa mientras grabas audio PC (evita voz doble en el video)'
+                    : '🎧 Monitoreo en vivo activo (usa audífonos para evitar eco)')
+                : 'Monitoreo en vivo desactivado',
             'fa-headphones'
         );
         scheduleSaveStudioPrefs();
