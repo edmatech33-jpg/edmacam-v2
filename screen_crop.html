@@ -250,6 +250,7 @@
 
             let initialCrop = { enabled: false, x: 0, y: 0, w: 1, h: 1 };
             let workAreaNorm = { x: 0, y: 0, w: 1, h: 0.955 };
+            let displayBounds = null;
             let screenW = window.innerWidth || 1920;
             let screenH = window.innerHeight || 1080;
 
@@ -278,10 +279,15 @@
             }
 
             function getNormalizedCrop(forceEnabled = true) {
-                const x = Math.max(0, Math.min(0.95, rectPx.x / Math.max(1, screenW)));
-                const y = Math.max(0, Math.min(0.95, rectPx.y / Math.max(1, screenH)));
-                const w = Math.max(0.05, Math.min(1 - x, rectPx.w / Math.max(1, screenW)));
-                const h = Math.max(0.05, Math.min(1 - y, rectPx.h / Math.max(1, screenH)));
+                const refW = (displayBounds && displayBounds.width > 0) ? displayBounds.width : Math.max(1, screenW);
+                const refH = (displayBounds && displayBounds.height > 0) ? displayBounds.height : Math.max(1, screenH);
+                const offsetX = displayBounds ? ((window.screenX || 0) - displayBounds.x) : 0;
+                const offsetY = displayBounds ? ((window.screenY || 0) - displayBounds.y) : 0;
+
+                const x = Math.max(0, Math.min(0.95, (offsetX + rectPx.x) / refW));
+                const y = Math.max(0, Math.min(0.95, (offsetY + rectPx.y) / refH));
+                const w = Math.max(0.05, Math.min(1 - x, rectPx.w / refW));
+                const h = Math.max(0.05, Math.min(1 - y, rectPx.h / refH));
                 const isFull = x <= 0.002 && y <= 0.002 && w >= 0.996 && h >= 0.996;
                 return {
                     enabled: forceEnabled ? !isFull : false,
@@ -289,6 +295,19 @@
                     y: Number(y.toFixed(4)),
                     w: Number(w.toFixed(4)),
                     h: Number(h.toFixed(4))
+                };
+            }
+
+            function normToLocalRect(norm) {
+                const refW = (displayBounds && displayBounds.width > 0) ? displayBounds.width : Math.max(1, screenW);
+                const refH = (displayBounds && displayBounds.height > 0) ? displayBounds.height : Math.max(1, screenH);
+                const offsetX = displayBounds ? ((window.screenX || 0) - displayBounds.x) : 0;
+                const offsetY = displayBounds ? ((window.screenY || 0) - displayBounds.y) : 0;
+                return {
+                    x: Math.round(norm.x * refW - offsetX),
+                    y: Math.round(norm.y * refH - offsetY),
+                    w: Math.round(norm.w * refW),
+                    h: Math.round(norm.h * refH)
                 };
             }
 
@@ -403,18 +422,13 @@
 
             hideTaskbarBtn.addEventListener('click', () => {
                 syncViewport();
-                rectPx = {
-                    x: Math.round(workAreaNorm.x * screenW),
-                    y: Math.round(workAreaNorm.y * screenH),
-                    w: Math.round(workAreaNorm.w * screenW),
-                    h: Math.round(workAreaNorm.h * screenH)
-                };
+                rectPx = normToLocalRect(workAreaNorm);
                 renderRect(true);
             });
 
             fullScreenBtn.addEventListener('click', () => {
                 syncViewport();
-                rectPx = { x: 0, y: 0, w: screenW, h: screenH };
+                rectPx = normToLocalRect({ x: 0, y: 0, w: 1, h: 1 });
                 renderRect(true);
             });
 
@@ -445,6 +459,9 @@
                     if (payload?.workAreaNorm) {
                         workAreaNorm = payload.workAreaNorm;
                     }
+                    if (payload?.displayBounds && payload.displayBounds.width > 0 && payload.displayBounds.height > 0) {
+                        displayBounds = payload.displayBounds;
+                    }
                     const c = payload?.crop || { enabled: false, x: 0, y: 0, w: 1, h: 1 };
                     initialCrop = {
                         enabled: Boolean(c.enabled),
@@ -454,14 +471,9 @@
                         h: Number(c.h) || 1
                     };
                     if (initialCrop.enabled) {
-                        rectPx = {
-                            x: Math.round(initialCrop.x * screenW),
-                            y: Math.round(initialCrop.y * screenH),
-                            w: Math.round(initialCrop.w * screenW),
-                            h: Math.round(initialCrop.h * screenH)
-                        };
+                        rectPx = normToLocalRect(initialCrop);
                     } else {
-                        rectPx = { x: 0, y: 0, w: screenW, h: screenH };
+                        rectPx = normToLocalRect({ x: 0, y: 0, w: 1, h: 1 });
                     }
                     renderRect(false);
                 });

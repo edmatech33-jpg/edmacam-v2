@@ -49,9 +49,11 @@ let floatingPrompterState = {
     resetSeq: 0
 };
 let screenCropWindow = null;
+let lastCapturedDisplayId = null;
 let screenCropInitPayload = {
     crop: { enabled: false, x: 0, y: 0, w: 1, h: 1 },
-    workAreaNorm: { x: 0, y: 0, w: 1, h: 0.955 }
+    workAreaNorm: { x: 0, y: 0, w: 1, h: 0.955 },
+    displayBounds: null
 };
 let floatingSceneMenuState = {
     enabled: false,
@@ -315,6 +317,7 @@ function createWindow() {
                 }
                 if (sources && sources.length > 0) {
                     const screenSource = sources.find(s => s.id && s.id.startsWith('screen:')) || sources[0];
+                    lastCapturedDisplayId = screenSource.display_id || null;
                     callback({ video: screenSource, audio: 'loopback' });
                 } else {
                     callback({});
@@ -1357,8 +1360,19 @@ ipcMain.on('prompter:resizeEnd', () => {
 });
 
 // ==================== SCREEN SAFE ZONE CROP OVERLAY ====================
+function getScreenCropTargetDisplay() {
+    if (lastCapturedDisplayId) {
+        const matched = screen.getAllDisplays().find(d => String(d.id) === String(lastCapturedDisplayId));
+        if (matched) return matched;
+    }
+    if (screen.getAllDisplays().length === 1) {
+        return screen.getPrimaryDisplay();
+    }
+    return getPipReferenceDisplay();
+}
+
 function getScreenWorkAreaNormalized() {
-    const display = getPipReferenceDisplay();
+    const display = getScreenCropTargetDisplay();
     const b = display.bounds;
     const wa = display.workArea || b;
     return {
@@ -1369,8 +1383,20 @@ function getScreenWorkAreaNormalized() {
     };
 }
 
+function showAndAlignScreenCropWindow(b) {
+    if (!screenCropWindow || screenCropWindow.isDestroyed()) return;
+    try { screenCropWindow.setContentProtection(true); } catch (_) { }
+    try { screenCropWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    screenCropWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+    screenCropWindow.show();
+    // Re-apply full display bounds after show() so Windows 11 doesn't clamp height to taskbar workArea
+    screenCropWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+    try { screenCropWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    screenCropWindow.focus();
+}
+
 function openScreenCropWindow(currentCrop) {
-    const display = getPipReferenceDisplay();
+    const display = getScreenCropTargetDisplay();
     const b = display.bounds;
     screenCropInitPayload = {
         crop: currentCrop && typeof currentCrop === 'object'
@@ -1382,14 +1408,13 @@ function openScreenCropWindow(currentCrop) {
                 h: Number(currentCrop.h) || 1
             }
             : { enabled: false, x: 0, y: 0, w: 1, h: 1 },
-        workAreaNorm: getScreenWorkAreaNormalized()
+        workAreaNorm: getScreenWorkAreaNormalized(),
+        displayBounds: { x: b.x, y: b.y, width: b.width, height: b.height }
     };
 
     if (screenCropWindow && !screenCropWindow.isDestroyed()) {
-        screenCropWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+        showAndAlignScreenCropWindow(b);
         screenCropWindow.webContents.send('screenCrop:init', screenCropInitPayload);
-        screenCropWindow.show();
-        screenCropWindow.focus();
         return;
     }
 
@@ -1407,7 +1432,8 @@ function openScreenCropWindow(currentCrop) {
         skipTaskbar: true,
         resizable: false,
         movable: false,
-        fullscreenable: false,
+        enableLargerThanScreen: true,
+        fullscreenable: true,
         show: false,
         webPreferences: {
             nodeIntegration: false,
@@ -1448,10 +1474,12 @@ ipcMain.on('screenCrop:requestOpenFromChild', () => {
 
 ipcMain.on('screenCrop:ready', () => {
     if (screenCropWindow && !screenCropWindow.isDestroyed()) {
-        try { screenCropWindow.setContentProtection(true); } catch (_) { }
+        const display = getScreenCropTargetDisplay();
+        const b = display.bounds;
+        screenCropInitPayload.displayBounds = { x: b.x, y: b.y, width: b.width, height: b.height };
+        screenCropInitPayload.workAreaNorm = getScreenWorkAreaNormalized();
+        showAndAlignScreenCropWindow(b);
         screenCropWindow.webContents.send('screenCrop:init', screenCropInitPayload);
-        screenCropWindow.show();
-        screenCropWindow.focus();
     }
 });
 

@@ -4238,10 +4238,10 @@ function drawScreenShareCropped(targetCtx, videoEl, dx, dy, dw, dh) {
         return;
     }
 
-    const sx = Math.max(0, Math.min(vw - 32, Math.round(crop.x * vw)));
-    const sy = Math.max(0, Math.min(vh - 32, Math.round(crop.y * vh)));
-    const sw = Math.max(32, Math.min(vw - sx, Math.round(crop.w * vw)));
-    const sh = Math.max(32, Math.min(vh - sy, Math.round(crop.h * vh)));
+    const sx = Math.max(0, Math.min(vw - 32, Math.ceil(crop.x * vw)));
+    const sy = Math.max(0, Math.min(vh - 32, Math.ceil(crop.y * vh)));
+    const sw = Math.max(32, Math.min(vw - sx, Math.floor(crop.w * vw)));
+    const sh = Math.max(32, Math.min(vh - sy, Math.floor(crop.h * vh)));
 
     const srcRatio = sw / sh;
     const dstRatio = dw / dh;
