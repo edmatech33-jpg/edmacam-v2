@@ -7878,6 +7878,41 @@ function setupEventListeners() {
         });
     }
 
+    function createMaskDeleteBadge(titleText, onDelete) {
+        const del = document.createElement('span');
+        del.setAttribute('role', 'button');
+        del.setAttribute('tabindex', '0');
+        del.className = 'custom-mask-del-btn';
+        del.title = titleText;
+        del.textContent = '×';
+        const triggerDelete = (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            onDelete();
+        };
+        del.addEventListener('click', triggerDelete);
+        del.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') triggerDelete(e);
+        });
+        return del;
+    }
+
+    function fallbackAfterMaskDeleted() {
+        clearActiveMaskSelections();
+        const defaultEmojiBtn = DOM.emojiPickerGrid?.querySelector('.emoji-btn');
+        if (defaultEmojiBtn) {
+            defaultEmojiBtn.classList.add('active');
+            state.emojiMaskType = 'emoji';
+            state.selectedEmoji = defaultEmojiBtn.dataset.emoji || '😎';
+        } else {
+            state.emojiMaskType = 'emoji';
+            state.selectedEmoji = '😎';
+            state.selectedMaskImageSrc = '';
+        }
+        state.visualStateRev++;
+        scheduleSaveStudioPrefs();
+    }
+
     function appendCustomEmojiButton(emojiStr, selectIt = false) {
         if (!DOM.emojiPickerGrid || !emojiStr) return;
         const existing = Array.from(DOM.emojiPickerGrid.querySelectorAll('.emoji-btn')).find(b => b.dataset.emoji === emojiStr);
@@ -7887,29 +7922,73 @@ function setupEventListeners() {
         }
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'emoji-btn';
+        btn.className = 'emoji-btn custom-mask-item';
         btn.dataset.emoji = emojiStr;
         btn.title = `Personalizado: ${emojiStr}`;
         btn.textContent = emojiStr;
+        btn.appendChild(createMaskDeleteBadge('Eliminar emoji personalizado', () => {
+            btn.remove();
+            try {
+                const list = JSON.parse(localStorage.getItem('edmacam-custom-emojis') || '[]');
+                const updated = Array.isArray(list) ? list.filter(item => item !== emojiStr) : [];
+                localStorage.setItem('edmacam-custom-emojis', JSON.stringify(updated));
+            } catch (_) {}
+            if (state.emojiMaskType === 'emoji' && state.selectedEmoji === emojiStr) {
+                fallbackAfterMaskDeleted();
+            }
+            showToast(`🗑️ Emoji eliminado: ${emojiStr}`);
+        }));
         bindEmojiButton(btn);
         DOM.emojiPickerGrid.appendChild(btn);
         if (selectIt) btn.click();
     }
 
-    function appendCustomImageMaskButton(dataUrl, label = 'Máscara personalizada', selectIt = false) {
+    function appendCustomImageMaskButton(dataUrl, label = 'Máscara personalizada', selectIt = false, maskId = '') {
         if (!DOM.imageMaskGrid || !dataUrl) return;
+        const resolvedId = maskId || `mask_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'emoji-btn image-mask-btn';
+        btn.className = 'emoji-btn image-mask-btn custom-mask-item';
         btn.title = label;
         btn.dataset.maskSrc = dataUrl;
+        btn.dataset.customMaskId = resolvedId;
         const img = document.createElement('img');
         img.src = dataUrl;
         img.alt = label;
         btn.appendChild(img);
+        btn.appendChild(createMaskDeleteBadge('Eliminar máscara subida', () => {
+            btn.remove();
+            try {
+                const list = JSON.parse(localStorage.getItem('edmacam-custom-image-masks') || '[]');
+                if (Array.isArray(list)) {
+                    let removed = false;
+                    const updated = list.filter((item) => {
+                        if (!removed && ((item?.id && item.id === resolvedId) || (!item?.id && item?.src === dataUrl))) {
+                            removed = true;
+                            return false;
+                        }
+                        return true;
+                    });
+                    localStorage.setItem('edmacam-custom-image-masks', JSON.stringify(updated));
+                }
+            } catch (_) {}
+            if (state.emojiMaskType === 'image' && state.selectedMaskImageSrc === dataUrl) {
+                const anotherCopy = Array.from(DOM.imageMaskGrid?.querySelectorAll('.image-mask-btn') || [])
+                    .find(b => (b.dataset.maskSrc || b.querySelector('img')?.src) === dataUrl);
+                if (anotherCopy) {
+                    clearActiveMaskSelections();
+                    anotherCopy.classList.add('active');
+                } else {
+                    state.selectedMaskImageSrc = '';
+                    fallbackAfterMaskDeleted();
+                }
+            }
+            showToast(`🗑️ Máscara eliminada: ${label}`);
+        }));
         bindImageMaskButton(btn);
         DOM.imageMaskGrid.appendChild(btn);
         if (selectIt) btn.click();
+        return resolvedId;
     }
 
     // Restore persisted custom emojis and uploaded image masks
@@ -7923,9 +8002,19 @@ function setupEventListeners() {
     try {
         const savedMasks = JSON.parse(localStorage.getItem('edmacam-custom-image-masks') || '[]');
         if (Array.isArray(savedMasks)) {
+            let needsIdMigration = false;
             savedMasks.forEach(m => {
-                if (m && m.src) appendCustomImageMaskButton(m.src, m.name || 'Máscara guardada', false);
+                if (m && m.src) {
+                    if (!m.id) {
+                        m.id = `mask_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+                        needsIdMigration = true;
+                    }
+                    appendCustomImageMaskButton(m.src, m.name || 'Máscara guardada', false, m.id);
+                }
             });
+            if (needsIdMigration) {
+                localStorage.setItem('edmacam-custom-image-masks', JSON.stringify(savedMasks));
+            }
         }
     } catch (_) {}
 
@@ -7993,11 +8082,11 @@ function setupEventListeners() {
         reader.onload = () => {
             const dataUrl = reader.result;
             if (typeof dataUrl !== 'string') return;
-            appendCustomImageMaskButton(dataUrl, file.name || 'Máscara subida', true);
+            const maskId = appendCustomImageMaskButton(dataUrl, file.name || 'Máscara subida', true);
             try {
                 const list = JSON.parse(localStorage.getItem('edmacam-custom-image-masks') || '[]');
                 const updated = Array.isArray(list) ? list : [];
-                updated.push({ name: file.name || 'Máscara', src: dataUrl });
+                updated.push({ id: maskId, name: file.name || 'Máscara', src: dataUrl });
                 // Keep storage within browser quota (~5MB)
                 while (updated.length > 12) updated.shift();
                 localStorage.setItem('edmacam-custom-image-masks', JSON.stringify(updated));
