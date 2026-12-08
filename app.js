@@ -2289,8 +2289,15 @@ async function connectIpCamera() {
         // Stop current stream if running
         stopCamera();
 
+        const initProfile = getSelectedResolutionProfile();
+        await sendMobileQualityCommand(initProfile.key);
+        if (initProfile.key !== '720') {
+            await new Promise(r => setTimeout(r, 220));
+        }
+
         if (mjpegAnimId) {
             cancelAnimationFrame(mjpegAnimId);
+            clearTimeout(mjpegAnimId);
             mjpegAnimId = null;
         }
 
@@ -2300,6 +2307,8 @@ async function connectIpCamera() {
             mjpegCanvas.height = 720;
             mjpegCtx = mjpegCanvas.getContext('2d', { alpha: false });
         }
+        mjpegCtx.imageSmoothingEnabled = true;
+        mjpegCtx.imageSmoothingQuality = 'high';
 
         if (mjpegImg) {
             mjpegImg.src = '';
@@ -2348,9 +2357,10 @@ async function connectIpCamera() {
         [DOM.outputCanvas, DOM.maskCanvas, DOM.bgCanvas].forEach(c => {
             if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
         });
-        [DOM.outputCtx, DOM.bgCtx, DOM.maskCtx].forEach(ctx => {
-            if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'medium'; }
+        [DOM.outputCtx, DOM.bgCtx].forEach(ctx => {
+            if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; }
         });
+        if (DOM.maskCtx) { DOM.maskCtx.imageSmoothingEnabled = true; DOM.maskCtx.imageSmoothingQuality = 'medium'; }
 
         // Adapt AI & feathering offscreen buffers to exact camera aspect ratio
         const subW = 320;
@@ -2366,35 +2376,56 @@ async function connectIpCamera() {
         chromaCanvas.height = chromaH;
 
         let isFetchingFrame = false;
+        let ipFrameCount = 0;
+        let lastIpFpsCheck = performance.now();
+        let lastIpBlitAt = 0;
         const frameUrl = url.replace(/\/video|\/mjpeg/i, '/frame');
 
         async function streamLoop() {
             if (!state.isCameraRunning) return;
-            lastMjpegLoopTime = performance.now();
+            const nowMs = performance.now();
+            lastMjpegLoopTime = nowMs;
 
             // Ultra-Fast Zero-Lag Pipeline:
-            // When mjpegImg receives the hardware-accelerated video stream, blit directly with 0ms delay
+            // Blit hardware-decoded MJPEG directly into mjpegCanvas without redundant captureStream(60) re-encoding
             if (mjpegImg && mjpegImg.naturalWidth > 0) {
-                if (mjpegCanvas.width !== mjpegImg.naturalWidth || mjpegCanvas.height !== mjpegImg.naturalHeight) {
-                    mjpegCanvas.width = mjpegImg.naturalWidth;
-                    mjpegCanvas.height = mjpegImg.naturalHeight;
-                    state.targetWidth = mjpegImg.naturalWidth;
-                    state.targetHeight = mjpegImg.naturalHeight;
-                    [DOM.outputCanvas, DOM.maskCanvas, DOM.bgCanvas].forEach(c => {
-                        if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
-                    });
-                    const subW = 320;
-                    const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 180;
-                    aiInputCanvas.width = subW;
-                    aiInputCanvas.height = subH;
-                    smoothMaskCanvas.width = subW;
-                    smoothMaskCanvas.height = subH;
-                    fastBlurCanvas.width = subW;
-                    fastBlurCanvas.height = subH;
+                if ((nowMs - lastIpBlitAt) >= 14) {
+                    lastIpBlitAt = nowMs;
+                    if (mjpegCanvas.width !== mjpegImg.naturalWidth || mjpegCanvas.height !== mjpegImg.naturalHeight) {
+                        mjpegCanvas.width = mjpegImg.naturalWidth;
+                        mjpegCanvas.height = mjpegImg.naturalHeight;
+                        mjpegCtx.imageSmoothingEnabled = true;
+                        mjpegCtx.imageSmoothingQuality = 'high';
+                        state.targetWidth = mjpegImg.naturalWidth;
+                        state.targetHeight = mjpegImg.naturalHeight;
+                        [DOM.outputCanvas, DOM.maskCanvas, DOM.bgCanvas].forEach(c => {
+                            if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
+                        });
+                        [DOM.outputCtx, DOM.bgCtx].forEach(c => {
+                            if (c) { c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; }
+                        });
+                        const subW = 320;
+                        const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 180;
+                        aiInputCanvas.width = subW;
+                        aiInputCanvas.height = subH;
+                        smoothMaskCanvas.width = subW;
+                        smoothMaskCanvas.height = subH;
+                        fastBlurCanvas.width = subW;
+                        fastBlurCanvas.height = subH;
+                    }
+                    mjpegCtx.drawImage(mjpegImg, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
+                    state.cameraFrameSeq++;
+                    ipFrameCount++;
+                    if (nowMs - lastIpFpsCheck >= 900) {
+                        state.cameraFps = Math.round((ipFrameCount * 1000) / (nowMs - lastIpFpsCheck));
+                        ipFrameCount = 0;
+                        lastIpFpsCheck = nowMs;
+                        updateFpsUI(state.cameraFps);
+                    }
+                    if (!isRenderingMasterFrame) {
+                        renderMasterLoop(true);
+                    }
                 }
-                mjpegCtx.clearRect(0, 0, mjpegCanvas.width, mjpegCanvas.height);
-                mjpegCtx.drawImage(mjpegImg, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
-                state.cameraFrameSeq++;
             } else if (!isFetchingFrame) {
                 // Snapshot polling ONLY as fallback if MJPEG stream hasn't decoded yet
                 isFetchingFrame = true;
@@ -2412,9 +2443,9 @@ async function connectIpCamera() {
                                 if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
                             });
                         }
-                        mjpegCtx.clearRect(0, 0, mjpegCanvas.width, mjpegCanvas.height);
                         mjpegCtx.drawImage(bitmap, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
                         bitmap.close();
+                        state.cameraFrameSeq++;
                     }
                 } catch (_) {
                 } finally {
@@ -2438,16 +2469,11 @@ async function connectIpCamera() {
             mjpegAnimId = requestAnimationFrame(streamLoop);
         }
 
-        // Capture stream at 60 FPS
-        const stream = mjpegCanvas.captureStream(60);
-        state.webcamStream = stream;
-        DOM.webcamVideo.crossOrigin = 'anonymous';
-        DOM.webcamVideo.src = '';
-        DOM.webcamVideo.srcObject = stream;
-        DOM.webcamVideo.muted = true;
-        DOM.webcamVideo.playsInline = true;
-
-        await DOM.webcamVideo.play();
+        state.webcamStream = null;
+        if (DOM.webcamVideo) {
+            DOM.webcamVideo.srcObject = null;
+            DOM.webcamVideo.src = '';
+        }
         state.isIpCamera = true;
         state.isCameraRunning = true;
         state.cameraFrameSeq++;
@@ -2548,9 +2574,10 @@ async function sendMobileQualityCommand(qualityKey) {
     const rawUrl = DOM.ipCamUrlInput?.value?.trim();
     if (!rawUrl) return false;
     const mobileQuality = ['2160', '1080', '720', '480'].includes(qualityKey) ? qualityKey : '720';
+    const jpegQ = (mobileQuality === '2160' || mobileQuality === '1080') ? 85 : 80;
     try {
         const u = new URL(rawUrl.startsWith('http') ? rawUrl : `http://${rawUrl}`);
-        const ctrlUrl = `${u.origin}/control?quality=${mobileQuality}`;
+        const ctrlUrl = `${u.origin}/control?quality=${mobileQuality}&jpeg=${jpegQ}`;
         await fetch(ctrlUrl, { mode: 'no-cors', cache: 'no-store' });
         return true;
     } catch (err) {
@@ -2669,9 +2696,10 @@ async function startCamera() {
         [DOM.outputCanvas, DOM.maskCanvas, DOM.bgCanvas].forEach(c => {
             if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
         });
-        [DOM.outputCtx, DOM.bgCtx, DOM.maskCtx].forEach(ctx => {
-            if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'medium'; }
+        [DOM.outputCtx, DOM.bgCtx].forEach(ctx => {
+            if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; }
         });
+        if (DOM.maskCtx) { DOM.maskCtx.imageSmoothingEnabled = true; DOM.maskCtx.imageSmoothingQuality = 'medium'; }
 
         // Adapt AI & feathering offscreen buffers to exact camera aspect ratio
         const subW = 320;
@@ -3781,7 +3809,7 @@ function startRealFpsTracker() {
     state.cameraFps = 0;
 
     const videoEl = DOM.webcamVideo;
-    if (!videoEl) return;
+    if (!videoEl || state.isIpCamera) return;
 
     if ('requestVideoFrameCallback' in videoEl) {
         const onFrame = (now, metadata) => {
@@ -4244,11 +4272,18 @@ function renderMasterLoop(forceSensorSync = false) {
         renderWatermarkCanvas(ctx, w, h);
     }
 
-    // Update recording frame buffer(s) with exact aspect ratio
+    // Update recording frame buffer(s) synced to MediaRecorder capture cadence (avoids redundant 60fps 1080p copies on 30fps screen recordings)
     if (state.isRecording && !state.isRecordingPaused) {
-        updateRecordingCanvasFrame(isCameraRecordingOnly);
-        if (isSeparateRecording && cameraTrackCanvas && cleanCameraBuffer) {
-            drawSourceCenterCrop(cleanCameraBuffer, cameraTrackCanvas, cameraTrackCtx);
+        const recSeqChanged = (state.lastRecordedCamSeq !== state.cameraFrameSeq || state.lastRecordedVisualRev !== state.visualStateRev);
+        const recCadenceMs = (state.isScreenSharing || state.bgMode !== 'none' || w >= 1920) ? 28 : 14;
+        if (recSeqChanged || (perfNow - (state.lastRecordingCopyAt || 0)) >= recCadenceMs) {
+            state.lastRecordingCopyAt = perfNow;
+            state.lastRecordedCamSeq = state.cameraFrameSeq;
+            state.lastRecordedVisualRev = state.visualStateRev;
+            updateRecordingCanvasFrame(isCameraRecordingOnly);
+            if (isSeparateRecording && cameraTrackCanvas && cleanCameraBuffer) {
+                drawSourceCenterCrop(cleanCameraBuffer, cameraTrackCanvas, cameraTrackCtx);
+            }
         }
     }
 
@@ -4328,6 +4363,8 @@ function renderCameraSceneBuffer(targetCanvas, targetCtx, w, h, liveFilter, incl
     if (targetCanvas.width !== w || targetCanvas.height !== h) {
         targetCanvas.width = w;
         targetCanvas.height = h;
+        targetCtx.imageSmoothingEnabled = true;
+        targetCtx.imageSmoothingQuality = 'high';
     }
 
     const zoom = Number(transform?.zoom ?? state.zoom) || 1.0;
@@ -4407,6 +4444,8 @@ function renderCleanCameraFrame(w, h, liveFilter, includeStageOverlays = true) {
     if (!cleanCameraCanvas) {
         cleanCameraCanvas = document.createElement('canvas');
         cleanCameraCtx = cleanCameraCanvas.getContext('2d', { alpha: false });
+        cleanCameraCtx.imageSmoothingEnabled = true;
+        cleanCameraCtx.imageSmoothingQuality = 'high';
     }
     return renderCameraSceneBuffer(cleanCameraCanvas, cleanCameraCtx, w, h, liveFilter, includeStageOverlays, {
         zoom: state.zoom,
@@ -4421,9 +4460,11 @@ function renderPipCameraBuffer(w, h, liveFilter) {
     if (!pipCleanCanvas) {
         pipCleanCanvas = document.createElement('canvas');
         pipCleanCtx = pipCleanCanvas.getContext('2d', { alpha: false });
+        pipCleanCtx.imageSmoothingEnabled = true;
+        pipCleanCtx.imageSmoothingQuality = 'high';
     }
-    // Cap PiP internal buffer width at 854px (preserving exact aspect) so miniature compositing stays light on CPU/audio thread
-    const maxW = 854;
+    // Keep full 1080p sharpness in mini-camera (only cap 4K>1920) so DOM.bgCanvas never reallocates between clean & PiP
+    const maxW = 1920;
     const pipW = w > maxW ? maxW : w;
     const pipH = w > maxW ? Math.max(1, Math.round((maxW * h) / Math.max(1, w))) : h;
 
@@ -4586,7 +4627,7 @@ function sendFloatingPipFrame(activeVideoSource, liveFilter) {
     const minIntervalMs = state.isRecording ? 50 : 40;
     if (isEncodingPipFrame || (now - lastPipFrameSent < minIntervalMs)) return;
 
-    const baseSize = Math.min(560, Math.max(280, Math.round(1280 * (state.pipSize / 100))));
+    const baseSize = Math.min(960, Math.max(480, Math.round(1280 * (state.pipSize / 100))));
     let pw = baseSize;
     let ph = Math.round((baseSize * 9) / 16);
     if (state.pipShape === 'square' || state.pipShape === 'circle') {
@@ -4613,10 +4654,14 @@ function sendFloatingPipFrame(activeVideoSource, liveFilter) {
     if (!pipFeedCanvas) {
         pipFeedCanvas = document.createElement('canvas');
         pipFeedCtx = pipFeedCanvas.getContext('2d', { alpha: false });
+        pipFeedCtx.imageSmoothingEnabled = true;
+        pipFeedCtx.imageSmoothingQuality = 'high';
     }
     if (pipFeedCanvas.width !== pw || pipFeedCanvas.height !== ph) {
         pipFeedCanvas.width = pw;
         pipFeedCanvas.height = ph;
+        pipFeedCtx.imageSmoothingEnabled = true;
+        pipFeedCtx.imageSmoothingQuality = 'high';
     }
 
     pipFeedCtx.clearRect(0, 0, pw, ph);
@@ -4634,7 +4679,7 @@ function sendFloatingPipFrame(activeVideoSource, liveFilter) {
         } finally {
             isEncodingPipFrame = false;
         }
-    }, 'image/webp', 0.70);
+    }, 'image/webp', 0.85);
 }
 
 const extraPipFeedState = new Map();
@@ -5636,7 +5681,7 @@ async function startRecording(options = {}) {
         recordingCanvas.width = recW;
         recordingCanvas.height = recH;
         recordingCtx.imageSmoothingEnabled = true;
-        recordingCtx.imageSmoothingQuality = 'low';
+        recordingCtx.imageSmoothingQuality = 'medium';
 
         if (isSeparateTracks) {
             if (!cameraTrackCanvas) {
@@ -5646,7 +5691,7 @@ async function startRecording(options = {}) {
             cameraTrackCanvas.width = recW;
             cameraTrackCanvas.height = recH;
             cameraTrackCtx.imageSmoothingEnabled = true;
-            cameraTrackCtx.imageSmoothingQuality = 'low';
+            cameraTrackCtx.imageSmoothingQuality = 'medium';
         }
 
         // 2. Activar bandera de grabación antes de capturar stream para que renderMasterLoop actualice el buffer

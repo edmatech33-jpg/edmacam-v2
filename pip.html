@@ -471,6 +471,8 @@
             const pipFrame = document.getElementById('pipFrame');
             const pipCanvas = document.getElementById('pipCanvas');
             const pipCtx = pipCanvas.getContext('2d', { alpha: false });
+            pipCtx.imageSmoothingEnabled = true;
+            pipCtx.imageSmoothingQuality = 'high';
             const pipRecBadge = document.getElementById('pipRecBadge');
             const pipRecText = document.getElementById('pipRecText');
             const pipFocusMainBtn = document.getElementById('pipFocusMainBtn');
@@ -504,6 +506,8 @@
                 if (pipCanvas.width !== w || pipCanvas.height !== h) {
                     pipCanvas.width = w;
                     pipCanvas.height = h;
+                    pipCtx.imageSmoothingEnabled = true;
+                    pipCtx.imageSmoothingQuality = 'high';
                 }
                 if (pipVizCanvas && pipContainer) {
                     const cRect = pipContainer.getBoundingClientRect();
