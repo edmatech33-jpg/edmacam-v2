@@ -378,6 +378,7 @@ function createWindow() {
         if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('window:hiddenChanged', false);
         }
+        syncMainWindowContentProtection();
         schedulePipVisibilityUpdate(0);
     });
 
@@ -385,6 +386,7 @@ function createWindow() {
         if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('window:hiddenChanged', false);
         }
+        syncMainWindowContentProtection();
         schedulePipVisibilityUpdate(0);
     });
 
@@ -393,6 +395,7 @@ function createWindow() {
     });
 
     mainWindow.on('focus', () => {
+        syncMainWindowContentProtection();
         schedulePipVisibilityUpdate(0);
     });
 
@@ -752,9 +755,18 @@ ipcMain.on('pip:ready', (event, pipId = '') => {
     syncPipBoundsAndConfig();
 });
 
+function syncMainWindowContentProtection() {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const hideMainFromCapture = Boolean(pipState.isRecording || pipState.isScreenSharing);
+    try {
+        mainWindow.setContentProtection(hideMainFromCapture);
+    } catch (_) { }
+}
+
 ipcMain.on('pip:updateState', (event, nextState) => {
     if (!nextState || typeof nextState !== 'object') return;
     pipState = { ...pipState, ...nextState };
+    syncMainWindowContentProtection();
     if (!pipState.active && (!Array.isArray(pipState.extraPips) || pipState.extraPips.length === 0)) {
         schedulePipVisibilityUpdate(0);
         return;

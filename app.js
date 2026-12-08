@@ -5046,6 +5046,7 @@ async function startRecording() {
         state.isRecording = true;
         state.lastRecordedCamSeq = -1;
         state.lastRecordedVisualRev = -1;
+        syncFloatingPipState();
         updateRecordingCanvasFrame(isCameraOnly);
         if (isSeparateTracks) {
             const camBuf = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString());
@@ -5176,6 +5177,7 @@ async function startRecording() {
     } catch (err) {
         state.isRecording = false;
         document.body.classList.remove('is-recording');
+        syncFloatingPipState();
         for (const streamId of activeDiskStreams) {
             try { await window.electronAPI?.abortRecordingStream?.({ streamId }); } catch (_) {}
         }
