@@ -1282,6 +1282,7 @@ async function initMediaPipeSegmentation() {
             state.selfieSegmentation.onResults((results) => {
                 if (results && results.segmentationMask) {
                     state.segmentationMask = results.segmentationMask;
+                    state.visualStateRev++;
                 }
             });
             try {
@@ -6848,28 +6849,67 @@ async function applySceneConfig(rawCfg, options = {}) {
         try { localStorage.setItem('edmacam-pip-rec-mode', state.pipRecMode); } catch (_) {}
     }
 
-    state.bgMode = cfg.bgMode;
-    state.blurAmount = cfg.blurAmount;
-    state.animatedBgType = cfg.animatedBgType;
-    state.activeBgPreset = cfg.activeBgPreset;
-    state.chromaKeyColor = cfg.chromaKeyColor;
-    state.chromaTolerance = cfg.chromaTolerance;
-    state.chromaSmoothness = cfg.chromaSmoothness;
-    state.chromaBgType = cfg.chromaBgType || 'preset:cyber';
-    state.gradientColors = Array.isArray(cfg.gradientColors) ? [...cfg.gradientColors] : ['#6366f1', '#a855f7'];
-    state.solidBgColor = cfg.solidBgColor;
-    state.customBgWidthScale = Number.isFinite(cfg.customBgWidthScale) ? cfg.customBgWidthScale : 1.0;
-    state.customBgHeightScale = Number.isFinite(cfg.customBgHeightScale) ? cfg.customBgHeightScale : 1.0;
-    state.customBgFitMode = cfg.customBgFitMode || 'cover';
-    state.glowEnabled = Boolean(cfg.glowEnabled);
-    state.glowColor = cfg.glowColor;
-    state.glowWidth = cfg.glowWidth;
+    const carryBackgroundEffects = Boolean(
+        !options.skipCarryover &&
+        !skipCameraStart &&
+        cfg.bgMode === 'none' &&
+        state.bgMode !== 'none' &&
+        (cfg.cameraPipActive || (options.prevSceneBgMode || 'none') === 'none')
+    );
 
-    state.beautyLevel = cfg.beautyLevel;
-    state.beautyGlow = Number.isFinite(cfg.beautyGlow) ? cfg.beautyGlow : 0;
-    state.beautyWarmth = Number.isFinite(cfg.beautyWarmth) ? cfg.beautyWarmth : 0;
-    state.beautyPreset = cfg.beautyPreset || 'natural';
-    state.activeLUT = cfg.activeLUT;
+    if (!carryBackgroundEffects) {
+        state.bgMode = cfg.bgMode;
+        state.blurAmount = cfg.blurAmount;
+        state.animatedBgType = cfg.animatedBgType;
+        state.activeBgPreset = cfg.activeBgPreset;
+        state.chromaKeyColor = cfg.chromaKeyColor;
+        state.chromaTolerance = cfg.chromaTolerance;
+        state.chromaSmoothness = cfg.chromaSmoothness;
+        state.chromaBgType = cfg.chromaBgType || 'preset:cyber';
+        state.gradientColors = Array.isArray(cfg.gradientColors) ? [...cfg.gradientColors] : ['#6366f1', '#a855f7'];
+        state.solidBgColor = cfg.solidBgColor;
+        state.customBgWidthScale = Number.isFinite(cfg.customBgWidthScale) ? cfg.customBgWidthScale : 1.0;
+        state.customBgHeightScale = Number.isFinite(cfg.customBgHeightScale) ? cfg.customBgHeightScale : 1.0;
+        state.customBgFitMode = cfg.customBgFitMode || 'cover';
+    }
+
+    const carryGlowEffect = Boolean(
+        !options.skipCarryover &&
+        !skipCameraStart &&
+        !cfg.glowEnabled &&
+        state.glowEnabled &&
+        (cfg.cameraPipActive || (options.prevSceneBgMode || 'none') === 'none')
+    );
+    if (!carryGlowEffect) {
+        state.glowEnabled = Boolean(cfg.glowEnabled);
+        state.glowColor = cfg.glowColor;
+        state.glowWidth = cfg.glowWidth;
+    }
+
+    const targetBeautyNeutral = (
+        (cfg.beautyLevel || 0) === 0 &&
+        (cfg.beautyGlow || 0) === 0 &&
+        (cfg.beautyWarmth || 0) === 0 &&
+        (cfg.activeLUT || 'none') === 'none'
+    );
+    const carryBeautyAndLut = Boolean(
+        !options.skipCarryover &&
+        !skipCameraStart &&
+        targetBeautyNeutral &&
+        (cfg.cameraPipActive || (options.prevSceneBgMode || 'none') === 'none') &&
+        ((state.beautyLevel || 0) > 0 || (state.beautyGlow || 0) > 0 || (state.beautyWarmth || 0) > 0 || (state.activeLUT && state.activeLUT !== 'none'))
+    );
+    if (!carryBeautyAndLut) {
+        state.beautyLevel = cfg.beautyLevel;
+        state.beautyGlow = Number.isFinite(cfg.beautyGlow) ? cfg.beautyGlow : 0;
+        state.beautyWarmth = Number.isFinite(cfg.beautyWarmth) ? cfg.beautyWarmth : 0;
+        state.beautyPreset = cfg.beautyPreset || 'natural';
+        state.activeLUT = cfg.activeLUT;
+    }
+
+    if (!skipCameraStart && state.bgMode !== 'none' && state.bgMode !== 'chroma' && !state.isMediaPipeReady) {
+        initMediaPipeSegmentation();
+    }
     state.brightness = cfg.brightness;
     state.contrast = cfg.contrast;
     state.saturation = cfg.saturation;
@@ -7208,11 +7248,13 @@ let sceneSwitchSeq = 0;
 async function switchToScene(sceneId, options = {}) {
     const scene = state.scenes.find(s => s.id === sceneId);
     if (!scene) return;
+    const prevScene = state.scenes.find(s => s.id === state.activeSceneId);
+    const prevSceneBgMode = prevScene?.config?.bgMode || 'none';
     const switchSeq = ++sceneSwitchSeq;
     state.activeSceneId = scene.id;
     saveScenesToStorage();
     renderSceneControllerUI();
-    await applySceneConfig(scene.config, options);
+    await applySceneConfig(scene.config, { ...options, prevSceneBgMode });
     if (switchSeq !== sceneSwitchSeq) return;
     saveStudioPrefsToStorage();
     if (!options.silent) {
@@ -7567,6 +7609,7 @@ async function initSceneController() {
         await applySceneConfig(startupConfig, {
             allowScreenShareStart: false,
             skipCameraStart: true,
+            skipCarryover: true,
             silent: true
         });
     }
