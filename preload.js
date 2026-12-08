@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onPipTogglePauseRecording: (callback) => ipcRenderer.on('pip:togglePauseRecording', () => callback()),
     onWindowHiddenChanged: (callback) => ipcRenderer.on('window:hiddenChanged', (_, hidden) => callback(hidden)),
     updateFloatingSceneMenu: (payload) => ipcRenderer.send('sceneMenu:updateState', payload),
+    updateFloatingPrompter: (payload) => ipcRenderer.send('prompter:updateState', payload),
+    onFloatingPrompterAction: (callback) => ipcRenderer.on('prompter:action', (_, action) => callback(action)),
     onSceneMenuSelect: (callback) => ipcRenderer.on('sceneMenu:selectScene', (_, sceneId) => callback(sceneId)),
     onSceneMenuClosed: (callback) => ipcRenderer.on('sceneMenu:closed', () => callback()),
     onSceneMenuStartRecording: (callback) => ipcRenderer.on('sceneMenu:startRecording', () => callback()),
@@ -89,4 +91,16 @@ contextBridge.exposeInMainWorld('screenCropAPI', {
     apply: (rect) => ipcRenderer.send('screenCrop:apply', rect),
     close: () => ipcRenderer.send('screenCrop:close'),
     notifyReady: () => ipcRenderer.send('screenCrop:ready')
+});
+
+contextBridge.exposeInMainWorld('prompterAPI', {
+    onState: (callback) => ipcRenderer.on('prompter:state', (_, data) => callback(data)),
+    sendAction: (action) => ipcRenderer.send('prompter:actionFromWindow', action),
+    startDrag: () => ipcRenderer.send('prompter:dragStart'),
+    moveDrag: () => ipcRenderer.send('prompter:dragMove'),
+    endDrag: () => ipcRenderer.send('prompter:dragEnd'),
+    startResize: () => ipcRenderer.send('prompter:resizeStart'),
+    moveResize: () => ipcRenderer.send('prompter:resizeMove'),
+    endResize: () => ipcRenderer.send('prompter:resizeEnd'),
+    notifyReady: () => ipcRenderer.send('prompter:ready')
 });

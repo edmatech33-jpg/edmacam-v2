@@ -33,6 +33,21 @@ let sceneMenuWindow = null;
 let sceneMenuReady = false;
 let sceneMenuDragSession = null;
 let sceneMenuCustomPos = null; // { x, y }
+let prompterWindow = null;
+let prompterWindowReady = false;
+let prompterDragSession = null;
+let prompterResizeSession = null;
+let prompterCustomBounds = null; // { x, y, width, height }
+let floatingPrompterState = {
+    active: false,
+    playing: false,
+    speed: 4,
+    fontSize: 22,
+    mirrored: false,
+    text: '',
+    scrollTop: 0,
+    resetSeq: 0
+};
 let screenCropWindow = null;
 let screenCropInitPayload = {
     crop: { enabled: false, x: 0, y: 0, w: 1, h: 1 },
@@ -375,6 +390,10 @@ function createWindow() {
             try { if (entry.win && !entry.win.isDestroyed()) entry.win.destroy(); } catch (_) { }
             extraPipWindows.delete(id);
         }
+        if (prompterWindow && !prompterWindow.isDestroyed()) {
+            try { prompterWindow.destroy(); } catch (_) { }
+            prompterWindow = null;
+        }
     });
 
     createTray();
@@ -668,6 +687,7 @@ function updateFloatingPipVisibility() {
     }
 
     notifyPipVisibility(shouldShow || anyExtraShown);
+    syncFloatingPrompterWindow();
 }
 
 function entryHasCustomPos(id, cfg) {
@@ -1120,6 +1140,211 @@ ipcMain.on('sceneMenu:dragMove', () => {
 
 ipcMain.on('sceneMenu:dragEnd', () => {
     sceneMenuDragSession = null;
+});
+
+// ==================== FLOATING TELEPROMPTER WINDOW (HIDDEN FROM RECORDING) ====================
+function computePrompterBounds() {
+    const display = (mainWindow && !mainWindow.isDestroyed())
+        ? screen.getDisplayMatching(mainWindow.getBounds())
+        : screen.getPrimaryDisplay();
+    const workArea = display.workArea || display.bounds;
+
+    if (prompterCustomBounds) {
+        const w = Math.max(320, Math.min(workArea.width - 24, Math.round(prompterCustomBounds.width || 560)));
+        const h = Math.max(135, Math.min(workArea.height - 24, Math.round(prompterCustomBounds.height || 210)));
+        const x = Math.max(workArea.x, Math.min(workArea.x + workArea.width - w, Math.round(prompterCustomBounds.x ?? workArea.x)));
+        const y = Math.max(workArea.y, Math.min(workArea.y + workArea.height - h, Math.round(prompterCustomBounds.y ?? workArea.y)));
+        return { x, y, width: w, height: h };
+    }
+
+    const width = Math.min(620, Math.max(360, workArea.width - 48));
+    const height = Math.min(220, Math.max(150, Math.round(workArea.height * 0.24)));
+    const x = workArea.x + Math.round((workArea.width - width) / 2);
+    const y = workArea.y + 72;
+    return { x, y, width, height };
+}
+
+function ensurePrompterWindow() {
+    if (prompterWindow && !prompterWindow.isDestroyed()) return prompterWindow;
+    const bounds = computePrompterBounds();
+    prompterWindowReady = false;
+    prompterWindow = new BrowserWindow({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        icon: getAppIconPath(),
+        frame: false,
+        transparent: true,
+        backgroundColor: '#00000000',
+        hasShadow: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        resizable: false,
+        maximizable: false,
+        minimizable: false,
+        fullscreenable: false,
+        show: false,
+        webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: false,
+            backgroundThrottling: false,
+            preload: path.join(__dirname, 'preload.js')
+        }
+    });
+
+    try { prompterWindow.setContentProtection(true); } catch (_) { }
+    try { prompterWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    try { prompterWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (_) { }
+
+    prompterWindow.loadFile(path.join(__dirname, 'prompter.html')).catch((err) => {
+        console.error('Failed to load prompter.html:', err);
+    });
+
+    prompterWindow.on('closed', () => {
+        prompterWindow = null;
+        prompterWindowReady = false;
+        prompterDragSession = null;
+        prompterResizeSession = null;
+    });
+
+    return prompterWindow;
+}
+
+function syncFloatingPrompterWindow() {
+    const mainIsInForeground = Boolean(
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        mainWindow.isVisible() &&
+        !mainWindow.isMinimized() &&
+        mainWindow.isFocused()
+    );
+    const shouldShow = Boolean(!isQuitting && floatingPrompterState.active && !mainIsInForeground);
+
+    if (!shouldShow) {
+        if (prompterWindow && !prompterWindow.isDestroyed() && prompterWindow.isVisible()) {
+            prompterWindow.hide();
+        }
+        return;
+    }
+
+    const win = ensurePrompterWindow();
+    if (!prompterDragSession && !prompterResizeSession && !prompterCustomBounds) {
+        const bounds = computePrompterBounds();
+        const cur = win.getBounds();
+        if (cur.width !== bounds.width || cur.height !== bounds.height) {
+            win.setBounds(bounds);
+        }
+    }
+    if (!win.isVisible()) {
+        win.showInactive();
+        try { win.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { }
+    }
+    try { win.setContentProtection(true); } catch (_) { }
+    if (prompterWindowReady) {
+        win.webContents.send('prompter:state', floatingPrompterState);
+    }
+}
+
+ipcMain.on('prompter:ready', () => {
+    prompterWindowReady = true;
+    if (prompterWindow && !prompterWindow.isDestroyed()) {
+        try { prompterWindow.setContentProtection(true); } catch (_) { }
+        prompterWindow.webContents.send('prompter:state', floatingPrompterState);
+    }
+});
+
+ipcMain.on('prompter:updateState', (event, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    floatingPrompterState = { ...floatingPrompterState, ...payload };
+    syncFloatingPrompterWindow();
+});
+
+ipcMain.on('prompter:actionFromWindow', (event, action) => {
+    if (!action || typeof action !== 'object') return;
+    if (action.type === 'close') {
+        floatingPrompterState.active = false;
+        syncFloatingPrompterWindow();
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('prompter:action', action);
+    }
+});
+
+ipcMain.on('prompter:dragStart', () => {
+    if (!prompterWindow || prompterWindow.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const bounds = prompterWindow.getBounds();
+    prompterDragSession = {
+        startCursorX: cursor.x,
+        startCursorY: cursor.y,
+        startWinX: bounds.x,
+        startWinY: bounds.y,
+        width: bounds.width,
+        height: bounds.height
+    };
+});
+
+ipcMain.on('prompter:dragMove', () => {
+    if (!prompterDragSession || !prompterWindow || prompterWindow.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const targetX = prompterDragSession.startWinX + (cursor.x - prompterDragSession.startCursorX);
+    const targetY = prompterDragSession.startWinY + (cursor.y - prompterDragSession.startCursorY);
+    const display = screen.getDisplayNearestPoint({ x: cursor.x, y: cursor.y });
+    const dBounds = display.bounds;
+
+    const clampedX = Math.max(dBounds.x, Math.min(dBounds.x + dBounds.width - prompterDragSession.width, targetX));
+    const clampedY = Math.max(dBounds.y, Math.min(dBounds.y + dBounds.height - prompterDragSession.height, targetY));
+
+    prompterCustomBounds = {
+        x: clampedX,
+        y: clampedY,
+        width: prompterDragSession.width,
+        height: prompterDragSession.height
+    };
+    prompterWindow.setBounds(prompterCustomBounds);
+});
+
+ipcMain.on('prompter:dragEnd', () => {
+    prompterDragSession = null;
+});
+
+ipcMain.on('prompter:resizeStart', () => {
+    if (!prompterWindow || prompterWindow.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const bounds = prompterWindow.getBounds();
+    prompterResizeSession = {
+        startCursorX: cursor.x,
+        startCursorY: cursor.y,
+        x: bounds.x,
+        y: bounds.y,
+        startWidth: bounds.width,
+        startHeight: bounds.height
+    };
+});
+
+ipcMain.on('prompter:resizeMove', () => {
+    if (!prompterResizeSession || !prompterWindow || prompterWindow.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint({ x: cursor.x, y: cursor.y });
+    const dBounds = display.workArea || display.bounds;
+    const maxW = Math.max(320, dBounds.x + dBounds.width - prompterResizeSession.x - 8);
+    const maxH = Math.max(135, dBounds.y + dBounds.height - prompterResizeSession.y - 8);
+    const nextW = Math.max(320, Math.min(maxW, prompterResizeSession.startWidth + (cursor.x - prompterResizeSession.startCursorX)));
+    const nextH = Math.max(135, Math.min(maxH, prompterResizeSession.startHeight + (cursor.y - prompterResizeSession.startCursorY)));
+
+    prompterCustomBounds = {
+        x: prompterResizeSession.x,
+        y: prompterResizeSession.y,
+        width: nextW,
+        height: nextH
+    };
+    prompterWindow.setBounds(prompterCustomBounds);
+});
+
+ipcMain.on('prompter:resizeEnd', () => {
+    prompterResizeSession = null;
 });
 
 // ==================== SCREEN SAFE ZONE CROP OVERLAY ====================
@@ -2110,6 +2335,10 @@ app.on('before-quit', () => {
     if (sceneMenuWindow && !sceneMenuWindow.isDestroyed()) {
         try { sceneMenuWindow.destroy(); } catch (_) { }
         sceneMenuWindow = null;
+    }
+    if (prompterWindow && !prompterWindow.isDestroyed()) {
+        try { prompterWindow.destroy(); } catch (_) { }
+        prompterWindow = null;
     }
     if (screenCropWindow && !screenCropWindow.isDestroyed()) {
         try { screenCropWindow.destroy(); } catch (_) { }

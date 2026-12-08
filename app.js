@@ -5398,35 +5398,81 @@ async function clearGallery() {
 // ==================== TELEPROMPTER ====================
 let prompterScrollPos = 0;
 let lastPrompterTime = 0;
+let prompterResetSeq = 0;
+
+function syncFloatingPrompterState() {
+    if (!window.electronAPI?.updateFloatingPrompter) return;
+    window.electronAPI.updateFloatingPrompter({
+        active: Boolean(state.prompterActive),
+        playing: Boolean(state.prompterPlaying),
+        speed: Number.isFinite(state.prompterSpeed) ? state.prompterSpeed : 4,
+        fontSize: Number.isFinite(state.prompterFontSize) ? state.prompterFontSize : 22,
+        mirrored: Boolean(state.prompterMirrored),
+        text: DOM.prompterTextArea ? DOM.prompterTextArea.value : '',
+        scrollTop: DOM.prompterScroller ? DOM.prompterScroller.scrollTop : 0,
+        resetSeq: prompterResetSeq
+    });
+}
+
+function setPrompterActive(enabled) {
+    state.prompterActive = Boolean(enabled);
+    if (DOM.prompterToggle) DOM.prompterToggle.checked = state.prompterActive;
+    DOM.prompterWindow?.classList.toggle('active', state.prompterActive);
+    DOM.quickPrompterBtn?.classList.toggle('btn-active-primary', state.prompterActive);
+    syncFloatingPrompterState();
+}
+
+function setPrompterPlaying(playing, statusOverride = '') {
+    state.prompterPlaying = Boolean(playing);
+    if (DOM.prompterPlayBtn) {
+        DOM.prompterPlayBtn.innerHTML = state.prompterPlaying
+            ? '<i class="fas fa-pause"></i> Pausa'
+            : '<i class="fas fa-play"></i> Play';
+    }
+    if (DOM.prompterStatusBadge) {
+        DOM.prompterStatusBadge.textContent = statusOverride || (state.prompterPlaying ? 'LEYENDO...' : 'PAUSADO');
+    }
+    if (state.prompterPlaying) {
+        startPrompterScroll();
+    } else {
+        cancelAnimationFrame(state.prompterAnimId);
+    }
+    syncFloatingPrompterState();
+}
+
+function restartPrompter() {
+    prompterScrollPos = 0;
+    prompterResetSeq += 1;
+    if (DOM.prompterScroller) DOM.prompterScroller.scrollTop = 0;
+    if (state.prompterPlaying) {
+        lastPrompterTime = performance.now();
+    }
+    syncFloatingPrompterState();
+}
+
+function togglePrompterMirror(silent = false) {
+    state.prompterMirrored = !state.prompterMirrored;
+    DOM.prompterWindow?.classList.toggle('mirrored', state.prompterMirrored);
+    syncFloatingPrompterState();
+    if (!silent) {
+        showToast(state.prompterMirrored ? 'Modo espejo activado' : 'Modo espejo desactivado');
+    }
+}
 
 function initTeleprompter() {
     updatePrompterText();
 
     DOM.prompterToggle?.addEventListener('change', (e) => {
-        state.prompterActive = e.target.checked;
-        DOM.prompterWindow?.classList.toggle('active', state.prompterActive);
+        setPrompterActive(e.target.checked);
     });
 
     DOM.prompterTextArea?.addEventListener('input', updatePrompterText);
 
     DOM.prompterPlayBtn?.addEventListener('click', () => {
-        state.prompterPlaying = !state.prompterPlaying;
-        DOM.prompterPlayBtn.innerHTML = state.prompterPlaying ? '<i class="fas fa-pause"></i> Pausa' : '<i class="fas fa-play"></i> Play';
-        DOM.prompterStatusBadge.textContent = state.prompterPlaying ? 'LEYENDO...' : 'PAUSADO';
-        if (state.prompterPlaying) {
-            startPrompterScroll();
-        } else {
-            cancelAnimationFrame(state.prompterAnimId);
-        }
+        setPrompterPlaying(!state.prompterPlaying);
     });
 
-    DOM.prompterRestartBtn?.addEventListener('click', () => {
-        prompterScrollPos = 0;
-        if (DOM.prompterScroller) DOM.prompterScroller.scrollTop = 0;
-        if (state.prompterPlaying) {
-            lastPrompterTime = performance.now();
-        }
-    });
+    DOM.prompterRestartBtn?.addEventListener('click', restartPrompter);
 
     DOM.prompterScroller?.addEventListener('wheel', () => {
         prompterScrollPos = DOM.prompterScroller.scrollTop;
@@ -5437,20 +5483,20 @@ function initTeleprompter() {
     }, { passive: true });
 
     DOM.prompterMirrorBtn?.addEventListener('click', () => {
-        state.prompterMirrored = !state.prompterMirrored;
-        DOM.prompterWindow?.classList.toggle('mirrored', state.prompterMirrored);
-        showToast(state.prompterMirrored ? 'Modo espejo activado' : 'Modo espejo desactivado');
+        togglePrompterMirror(false);
     });
 
     DOM.prompterSpeedSlider?.addEventListener('input', (e) => {
         state.prompterSpeed = parseInt(e.target.value);
         if (DOM.prompterSpeedBadge) DOM.prompterSpeedBadge.textContent = `${state.prompterSpeed}x`;
+        syncFloatingPrompterState();
     });
 
     DOM.prompterFontSlider?.addEventListener('input', (e) => {
         state.prompterFontSize = parseInt(e.target.value);
         if (DOM.prompterFontBadge) DOM.prompterFontBadge.textContent = `${state.prompterFontSize}px`;
         if (DOM.prompterTextDisplay) DOM.prompterTextDisplay.style.fontSize = `${state.prompterFontSize}px`;
+        syncFloatingPrompterState();
     });
 
     initPrompterDragAndResize();
@@ -5575,6 +5621,7 @@ function updatePrompterText() {
     if (DOM.prompterTextDisplay && DOM.prompterTextArea) {
         DOM.prompterTextDisplay.innerText = DOM.prompterTextArea.value;
     }
+    syncFloatingPrompterState();
 }
 
 function startPrompterScroll() {
@@ -5600,9 +5647,7 @@ function startPrompterScroll() {
 
         const atBottom = (DOM.prompterScroller.scrollTop + DOM.prompterScroller.clientHeight) >= (DOM.prompterScroller.scrollHeight - 2);
         if (atBottom) {
-            state.prompterPlaying = false;
-            if (DOM.prompterPlayBtn) DOM.prompterPlayBtn.innerHTML = '<i class="fas fa-play"></i> Play';
-            if (DOM.prompterStatusBadge) DOM.prompterStatusBadge.textContent = 'FINALIZADO';
+            setPrompterPlaying(false, 'FINALIZADO');
             return;
         }
 
@@ -6092,6 +6137,7 @@ function syncDockControlsFromState() {
     if (DOM.prompterFontSlider) DOM.prompterFontSlider.value = String(state.prompterFontSize || 22);
     if (DOM.prompterFontBadge) DOM.prompterFontBadge.textContent = `${state.prompterFontSize || 22}px`;
     if (DOM.prompterTextDisplay) DOM.prompterTextDisplay.style.fontSize = `${state.prompterFontSize || 22}px`;
+    syncFloatingPrompterState();
 
     if (DOM.systemAudioVolSlider) DOM.systemAudioVolSlider.value = String(state.systemAudioVolume ?? 80);
     if (DOM.systemAudioVolBadge) DOM.systemAudioVolBadge.textContent = `${state.systemAudioVolume ?? 80}%`;
@@ -6375,7 +6421,11 @@ async function applySceneConfig(rawCfg, options = {}) {
     if (!skipCameraStart && state.emojiMaskActive && !state.isFaceDetectorReady) {
         initFaceDetector();
     }
-    state.prompterActive = Boolean(cfg.prompterActive);
+    if (allowScreenShareStart === false) {
+        state.prompterActive = Boolean(cfg.prompterActive);
+    } else if (cfg.prompterActive) {
+        state.prompterActive = true;
+    }
 
     // Full studio preferences (only overwritten when explicitly present in rawCfg)
     if (rawCfg && typeof rawCfg === 'object') {
@@ -8642,9 +8692,7 @@ function setupEventListeners() {
     });
 
     DOM.quickPrompterBtn?.addEventListener('click', () => {
-        state.prompterActive = !state.prompterActive;
-        DOM.prompterToggle.checked = state.prompterActive;
-        DOM.prompterWindow.classList.toggle('active', state.prompterActive);
+        setPrompterActive(!state.prompterActive);
     });
 
     // Gallery Drawer Open/Close & Refresh
@@ -8760,9 +8808,7 @@ function setupEventListeners() {
                 break;
             case 't':
                 e.preventDefault();
-                state.prompterActive = !state.prompterActive;
-                if (DOM.prompterToggle) DOM.prompterToggle.checked = state.prompterActive;
-                DOM.prompterWindow?.classList.toggle('active', state.prompterActive);
+                setPrompterActive(!state.prompterActive);
                 break;
             case 'g':
                 e.preventDefault();
@@ -8872,6 +8918,22 @@ function setupEventListeners() {
 
         window.electronAPI.onScreenCropOpenRequested?.(() => {
             window.electronAPI.openScreenCropOverlay?.(sanitizeScreenCrop(state.screenCrop));
+        });
+
+        window.electronAPI.onFloatingPrompterAction?.((action) => {
+            if (!action || !action.type) return;
+            if (action.type === 'togglePlay') {
+                setPrompterPlaying(!state.prompterPlaying);
+            } else if (action.type === 'restart') {
+                restartPrompter();
+            } else if (action.type === 'toggleMirror') {
+                togglePrompterMirror(true);
+            } else if (action.type === 'close') {
+                setPrompterActive(false);
+                scheduleSaveStudioPrefs();
+            } else if (action.type === 'finished') {
+                setPrompterPlaying(false, 'FINALIZADO');
+            }
         });
 
         window.electronAPI.onWindowHiddenChanged?.((hidden) => {

@@ -267,7 +267,7 @@
     color: var(--text-main);
 }
 
-.teleprompter-stage-window {
+[data-theme="light"] .teleprompter-stage-window {
     background: rgba(255, 255, 255, 0.94);
     border-color: rgba(15, 23, 42, 0.14);
     color: var(--text-main);

@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>EdmaCam Pro - Teleprompter Flotante</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: transparent;
+            user-select: none;
+            -webkit-user-select: none;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+
+        .prompter-shell {
+            width: 100%;
+            height: 100%;
+            padding: 6px;
+        }
+
+        .prompter-card {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            border-radius: 14px;
+            background: rgba(8, 11, 18, 0.90);
+            border: 1px solid rgba(99, 102, 241, 0.45);
+            box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            padding: 10px 14px 12px;
+            color: #f8fafc;
+            overflow: hidden;
+        }
+
+        .prompter-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+            flex-shrink: 0;
+        }
+
+        .drag-area {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            flex: 1;
+            min-width: 0;
+            cursor: grab;
+            touch-action: none;
+        }
+
+        .drag-area.dragging {
+            cursor: grabbing;
+        }
+
+        .grip {
+            color: rgba(165, 180, 252, 0.75);
+            font-size: 12px;
+            letter-spacing: -1px;
+        }
+
+        .title {
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: 0.05em;
+            color: #cbd5e1;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .status-badge {
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            padding: 2px 7px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.08);
+            color: #94a3b8;
+            flex-shrink: 0;
+        }
+
+        .status-badge.playing {
+            background: rgba(16, 185, 129, 0.2);
+            color: #34d399;
+            border: 1px solid rgba(16, 185, 129, 0.35);
+        }
+
+        .controls {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            flex-shrink: 0;
+        }
+
+        .ctrl-btn {
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(255, 255, 255, 0.07);
+            color: #e2e8f0;
+            border-radius: 7px;
+            height: 24px;
+            padding: 0 8px;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            transition: background 0.12s ease, border-color 0.12s ease;
+        }
+
+        .ctrl-btn:hover {
+            background: rgba(99, 102, 241, 0.25);
+            border-color: rgba(99, 102, 241, 0.6);
+            color: #ffffff;
+        }
+
+        .ctrl-btn.active {
+            background: rgba(99, 102, 241, 0.35);
+            border-color: #818cf8;
+            color: #ffffff;
+        }
+
+        .ctrl-btn.close:hover {
+            background: rgba(239, 68, 68, 0.28);
+            border-color: rgba(248, 113, 113, 0.7);
+            color: #fecaca;
+        }
+
+        .scroller {
+            position: relative;
+            flex: 1;
+            overflow-y: scroll;
+            padding: 14px 4px;
+            text-align: center;
+            user-select: text;
+            -webkit-user-select: text;
+        }
+
+        .scroller::-webkit-scrollbar {
+            display: none;
+        }
+
+        .focal-line {
+            position: sticky;
+            top: 50%;
+            height: 1px;
+            margin: 0 12px;
+            background: linear-gradient(90deg, transparent 0%, rgba(99, 102, 241, 0.35) 18%, rgba(6, 182, 212, 0.6) 50%, rgba(99, 102, 241, 0.35) 82%, transparent 100%);
+            pointer-events: none;
+            opacity: 0.75;
+        }
+
+        .text-body {
+            font-size: 22px;
+            line-height: 1.6;
+            font-weight: 600;
+            color: #ffffff;
+            white-space: pre-wrap;
+            word-break: break-word;
+            padding: 8px 6px 28px;
+        }
+
+        .text-body.mirrored {
+            transform: scaleX(-1);
+        }
+
+        .resizer {
+            position: absolute;
+            right: 6px;
+            bottom: 6px;
+            width: 22px;
+            height: 22px;
+            border-radius: 6px;
+            background: rgba(255, 255, 255, 0.08);
+            color: #94a3b8;
+            font-size: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: nwse-resize;
+            touch-action: none;
+            z-index: 10;
+        }
+
+        .resizer:hover {
+            background: rgba(99, 102, 241, 0.35);
+            color: #ffffff;
+        }
+    </style>
+</head>
+<body>
+    <div class="prompter-shell">
+        <div class="prompter-card">
+            <div class="prompter-header">
+                <div class="drag-area" id="dragArea" title="Arrastra para ubicar el teleprompter en pantalla">
+                    <span class="grip">⋮⋮</span>
+                    <span class="title">TELEPROMPTER • MODO FLOTANTE</span>
+                    <span class="status-badge" id="statusBadge">PAUSADO</span>
+                </div>
+                <div class="controls">
+                    <button type="button" class="ctrl-btn" id="playBtn" title="Play / Pausar">▶ Play</button>
+                    <button type="button" class="ctrl-btn" id="restartBtn" title="Volver al inicio">↺</button>
+                    <button type="button" class="ctrl-btn" id="mirrorBtn" title="Modo Espejo">⇄</button>
+                    <button type="button" class="ctrl-btn close" id="closeBtn" title="Ocultar Teleprompter">✕</button>
+                </div>
+            </div>
+            <div class="scroller" id="scroller">
+                <div class="focal-line"></div>
+                <div class="text-body" id="textBody"></div>
+            </div>
+            <div class="resizer" id="resizer" title="Arrastra para ajustar tamaño">◢</div>
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            const dragArea = document.getElementById('dragArea');
+            const resizer = document.getElementById('resizer');
+            const statusBadge = document.getElementById('statusBadge');
+            const playBtn = document.getElementById('playBtn');
+            const restartBtn = document.getElementById('restartBtn');
+            const mirrorBtn = document.getElementById('mirrorBtn');
+            const closeBtn = document.getElementById('closeBtn');
+            const scroller = document.getElementById('scroller');
+            const textBody = document.getElementById('textBody');
+
+            let state = {
+                playing: false,
+                speed: 4,
+                fontSize: 22,
+                mirrored: false,
+                text: '',
+                resetSeq: 0
+            };
+            let scrollPos = 0;
+            let lastTime = 0;
+            let animId = null;
+            let isDragging = false;
+            let isResizing = false;
+
+            function updatePlayUI(playing) {
+                playBtn.textContent = playing ? '⏸ Pausa' : '▶ Play';
+                playBtn.classList.toggle('active', playing);
+                statusBadge.textContent = playing ? 'LEYENDO...' : 'PAUSADO';
+                statusBadge.classList.toggle('playing', playing);
+            }
+
+            function stopScroll() {
+                if (animId) {
+                    cancelAnimationFrame(animId);
+                    animId = null;
+                }
+            }
+
+            function stepScroll(now) {
+                if (!state.playing) {
+                    animId = null;
+                    return;
+                }
+                const dt = Math.min(0.1, (now - lastTime) / 1000);
+                lastTime = now;
+                const speedPxPerSec = 8 + (Number(state.speed || 4) * 18);
+                scrollPos += speedPxPerSec * dt;
+                scroller.scrollTop = Math.round(scrollPos);
+
+                const atBottom = (scroller.scrollTop + scroller.clientHeight) >= (scroller.scrollHeight - 2);
+                if (atBottom && scroller.scrollHeight > scroller.clientHeight) {
+                    state.playing = false;
+                    updatePlayUI(false);
+                    statusBadge.textContent = 'FINALIZADO';
+                    window.prompterAPI?.sendAction({ type: 'finished' });
+                    animId = null;
+                    return;
+                }
+                animId = requestAnimationFrame(stepScroll);
+            }
+
+            function startScroll() {
+                stopScroll();
+                scrollPos = scroller.scrollTop;
+                lastTime = performance.now();
+                animId = requestAnimationFrame(stepScroll);
+            }
+
+            window.prompterAPI?.onState((next) => {
+                if (!next || typeof next !== 'object') return;
+                const wasPlaying = Boolean(state.playing);
+                const prevResetSeq = state.resetSeq;
+                state = { ...state, ...next };
+
+                if (typeof state.text === 'string' && textBody.innerText !== state.text) {
+                    textBody.innerText = state.text;
+                }
+                textBody.style.fontSize = `${Number(state.fontSize || 22)}px`;
+                textBody.classList.toggle('mirrored', Boolean(state.mirrored));
+                mirrorBtn.classList.toggle('active', Boolean(state.mirrored));
+                updatePlayUI(Boolean(state.playing));
+
+                if (state.resetSeq !== prevResetSeq) {
+                    scrollPos = 0;
+                    scroller.scrollTop = 0;
+                    lastTime = performance.now();
+                } else if (!state.playing && typeof next.scrollTop === 'number' && !wasPlaying) {
+                    scroller.scrollTop = next.scrollTop;
+                    scrollPos = next.scrollTop;
+                }
+
+                if (state.playing && !animId) {
+                    startScroll();
+                } else if (!state.playing && animId) {
+                    stopScroll();
+                }
+            });
+
+            playBtn.addEventListener('click', () => {
+                window.prompterAPI?.sendAction({ type: 'togglePlay' });
+            });
+            restartBtn.addEventListener('click', () => {
+                scrollPos = 0;
+                scroller.scrollTop = 0;
+                lastTime = performance.now();
+                window.prompterAPI?.sendAction({ type: 'restart' });
+            });
+            mirrorBtn.addEventListener('click', () => {
+                window.prompterAPI?.sendAction({ type: 'toggleMirror' });
+            });
+            closeBtn.addEventListener('click', () => {
+                window.prompterAPI?.sendAction({ type: 'close' });
+            });
+
+            scroller.addEventListener('wheel', () => {
+                scrollPos = scroller.scrollTop;
+            }, { passive: true });
+            scroller.addEventListener('touchmove', () => {
+                scrollPos = scroller.scrollTop;
+            }, { passive: true });
+
+            dragArea.addEventListener('mousedown', (e) => {
+                if (e.button !== 0) return;
+                isDragging = true;
+                dragArea.classList.add('dragging');
+                window.prompterAPI?.startDrag();
+            });
+
+            resizer.addEventListener('mousedown', (e) => {
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                isResizing = true;
+                window.prompterAPI?.startResize();
+            });
+
+            window.addEventListener('mousemove', () => {
+                if (isDragging) window.prompterAPI?.moveDrag();
+                if (isResizing) window.prompterAPI?.moveResize();
+            });
+
+            window.addEventListener('mouseup', () => {
+                if (isDragging) {
+                    isDragging = false;
+                    dragArea.classList.remove('dragging');
+                    window.prompterAPI?.endDrag();
+                }
+                if (isResizing) {
+                    isResizing = false;
+                    window.prompterAPI?.endResize();
+                }
+            });
+
+            window.prompterAPI?.notifyReady();
+        })();
+    </script>
+</body>
+</html>
