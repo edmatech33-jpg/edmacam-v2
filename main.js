@@ -259,7 +259,7 @@ function createWindow() {
         height: 900,
         minWidth: 1024,
         minHeight: 680,
-        title: 'EdmaCam Pro 3.6.7 - Next-Gen Broadcast & Camera Suite',
+        title: 'EdmaCam Pro 3.6.8 - Next-Gen Broadcast & Camera Suite',
         icon: appIconPath,
         backgroundColor: '#07090e',
         show: true,
@@ -1025,8 +1025,8 @@ function computeSceneMenuBounds() {
     const isCollapsed = Boolean(floatingSceneMenuState.collapsed);
     const count = Math.max(1, (floatingSceneMenuState.scenes || []).length);
     const width = isCollapsed
-        ? Math.min(375, workArea.width - 32)
-        : Math.min(Math.max(660, Math.min(860, count * 145 + 245)), workArea.width - 32);
+        ? Math.min(435, workArea.width - 32)
+        : Math.min(Math.max(720, Math.min(920, count * 145 + 310)), workArea.width - 32);
     const height = isCollapsed ? 52 : (count > 4 ? 124 : 96);
 
     let x = workArea.x + Math.round((workArea.width - width) / 2);
@@ -1111,11 +1111,13 @@ function syncFloatingSceneMenuWindow() {
     }
 }
 
+let lastSceneMicPayload = { level: 0, muted: false, active: false };
 ipcMain.on('sceneMenu:ready', () => {
     sceneMenuReady = true;
     if (sceneMenuWindow && !sceneMenuWindow.isDestroyed()) {
         try { sceneMenuWindow.setContentProtection(true); } catch (_) { }
         sceneMenuWindow.webContents.send('sceneMenu:updateState', floatingSceneMenuState);
+        sceneMenuWindow.webContents.send('sceneMenu:micLevel', lastSceneMicPayload);
     }
 });
 
@@ -1126,10 +1128,13 @@ ipcMain.on('sceneMenu:updateState', (event, payload) => {
 });
 
 ipcMain.on('sceneMenu:micLevel', (event, payload) => {
-    if (!floatingSceneMenuState.enabled || !sceneMenuReady || !sceneMenuWindow || sceneMenuWindow.isDestroyed() || !sceneMenuWindow.isVisible()) {
+    if (payload && typeof payload === 'object') {
+        lastSceneMicPayload = payload;
+    }
+    if (!floatingSceneMenuState.enabled || !sceneMenuReady || !sceneMenuWindow || sceneMenuWindow.isDestroyed()) {
         return;
     }
-    sceneMenuWindow.webContents.send('sceneMenu:micLevel', payload);
+    sceneMenuWindow.webContents.send('sceneMenu:micLevel', lastSceneMicPayload);
 });
 
 ipcMain.on('sceneMenu:toggleMicMute', () => {
@@ -1752,7 +1757,7 @@ function createTray() {
         }
 
         updateTrayMenu();
-        appTray.setToolTip('EdmaCam Pro 3.6.7 - Salida edmacam PRO (30 FPS)');
+        appTray.setToolTip('EdmaCam Pro 3.6.8 - Salida edmacam PRO (30 FPS)');
 
         appTray.on('click', () => {
             focusMainWindow();

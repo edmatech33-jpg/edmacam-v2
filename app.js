@@ -1373,8 +1373,8 @@ function startVUMeterLoop() {
             const micActive = Boolean(state.micStream && state.audioAnalyser);
             const micMuted = Boolean(state.isMicMuted);
             const stateChanged = (micMuted !== lastFloatMicSentMuted || micActive !== lastFloatMicSentActive);
-            const levelChanged = Math.abs(liveMicPercent - lastFloatMicSentLevel) >= 2;
-            if (stateChanged || (levelChanged && (now - lastFloatMicSendAt) >= 60) || ((now - lastFloatMicSendAt) >= 220 && liveMicPercent !== lastFloatMicSentLevel)) {
+            const levelChanged = Math.abs(liveMicPercent - lastFloatMicSentLevel) >= 1;
+            if (stateChanged || (levelChanged && (now - lastFloatMicSendAt) >= 55) || (now - lastFloatMicSendAt) >= 350) {
                 lastFloatMicSendAt = now;
                 lastFloatMicSentLevel = liveMicPercent;
                 lastFloatMicSentMuted = micMuted;

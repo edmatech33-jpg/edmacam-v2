@@ -266,51 +266,89 @@
 
         .mini-btn.mic-meter {
             padding: 3px 8px;
-            gap: 5px;
-            background: rgba(15, 23, 42, 0.85);
+            gap: 6px;
+            background: rgba(15, 23, 42, 0.9);
             border-color: rgba(255, 255, 255, 0.16);
-            color: #cbd5e1;
+            color: #10b981;
         }
 
         .mini-btn.mic-meter.is-active {
-            border-color: rgba(74, 222, 128, 0.45);
-            color: #86efac;
+            border-color: rgba(16, 185, 129, 0.45);
+            color: #10b981;
         }
 
         .mini-btn.mic-meter.is-speaking {
-            background: rgba(16, 185, 129, 0.18);
-            border-color: rgba(74, 222, 128, 0.85);
-            box-shadow: 0 0 10px rgba(34, 197, 94, 0.35);
+            background: rgba(16, 185, 129, 0.14);
+            border-color: rgba(74, 222, 128, 0.8);
+            box-shadow: 0 0 10px rgba(16, 185, 129, 0.3);
         }
 
         .mini-btn.mic-meter.is-muted {
-            background: rgba(220, 38, 38, 0.22);
+            background: rgba(220, 38, 38, 0.2);
             border-color: rgba(248, 113, 113, 0.65);
             color: #fca5a5;
         }
 
         .mini-btn.mic-meter.is-inactive {
-            opacity: 0.62;
+            opacity: 0.65;
+            color: #94a3b8;
         }
 
-        .mic-eq {
-            display: inline-flex;
-            align-items: flex-end;
-            gap: 2px;
-            height: 12px;
+        .mic-vu-track {
+            position: relative;
+            width: 58px;
+            height: 8px;
+            border-radius: 6px;
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            overflow: hidden;
+            flex-shrink: 0;
         }
 
-        .mic-eq-bar {
-            width: 2.5px;
-            height: 22%;
-            border-radius: 2px;
-            background: rgba(148, 163, 184, 0.55);
-            transition: height 65ms linear, background-color 100ms ease;
+        .mic-vu-guide {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: 55%;
+            width: 30%;
+            background: rgba(34, 197, 94, 0.18);
+            border-left: 1px dashed rgba(74, 222, 128, 0.8);
+            border-right: 1px dashed rgba(74, 222, 128, 0.8);
+            pointer-events: none;
+            z-index: 2;
         }
 
-        .mini-btn.mic-meter.is-muted .mic-eq-bar {
-            height: 20% !important;
-            background: rgba(248, 113, 113, 0.65) !important;
+        .mic-vu-fill {
+            position: relative;
+            z-index: 1;
+            height: 100%;
+            width: 0%;
+            border-radius: 6px;
+            background: linear-gradient(90deg, #10b981 0%, #34d399 50%, #f59e0b 80%, #ef4444 100%);
+            box-shadow: 0 0 8px rgba(16, 185, 129, 0.45);
+            transition: width 60ms linear;
+        }
+
+        .mini-btn.mic-meter.is-muted .mic-vu-fill {
+            width: 0% !important;
+        }
+
+        .mic-vu-pct {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 10px;
+            font-weight: 700;
+            min-width: 26px;
+            text-align: right;
+            color: #10b981;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .mini-btn.mic-meter.is-muted .mic-vu-pct {
+            color: #fca5a5;
+        }
+
+        .mini-btn.mic-meter.is-inactive .mic-vu-pct {
+            color: #94a3b8;
         }
 
         .scenes-wrap {
@@ -413,16 +451,15 @@
                             </span>
                         </button>
                     </div>
-                    <button id="micMeterBtn" class="mini-btn mic-meter is-inactive" type="button" title="Micrófono: verificando señal (clic para silenciar)">
+                    <button id="micMeterBtn" class="mini-btn mic-meter is-inactive" type="button" title="Nivel del micrófono en vivo (clic para silenciar/activar)">
                         <span id="micIconWrap" aria-hidden="true">
                             <svg viewBox="0 0 16 16"><path d="M8 1.5a2.5 2.5 0 0 0-2.5 2.5v3.5a2.5 2.5 0 0 0 5 0V4A2.5 2.5 0 0 0 8 1.5Z" fill="currentColor"></path><path d="M3.5 7.5a.7.7 0 0 1 .7.7 3.8 3.8 0 0 0 7.6 0 .7.7 0 0 1 1.4 0 5.2 5.2 0 0 1-4.5 5.15V14.5h1.55a.65.65 0 0 1 0 1.3h-4.5a.65.65 0 0 1 0-1.3H7.3v-1.15A5.2 5.2 0 0 1 2.8 8.2a.7.7 0 0 1 .7-.7Z" fill="currentColor"></path></svg>
                         </span>
-                        <span class="mic-eq" aria-hidden="true">
-                            <span class="mic-eq-bar"></span>
-                            <span class="mic-eq-bar"></span>
-                            <span class="mic-eq-bar"></span>
-                            <span class="mic-eq-bar"></span>
+                        <span class="mic-vu-track" aria-hidden="true">
+                            <span class="mic-vu-guide"></span>
+                            <span id="micVuBarFill" class="mic-vu-fill"></span>
                         </span>
+                        <span id="micVuPctText" class="mic-vu-pct">0%</span>
                     </button>
                     <button id="sceneCropBtn" class="mini-btn optional-action" type="button" title="Ajustar zona segura del escritorio (ocultar barra de tareas o recortar ventana)">
                         <span>✂️ Zona</span>
@@ -457,7 +494,8 @@
             const stopRecBtn = document.getElementById('stopRecBtn');
             const micMeterBtn = document.getElementById('micMeterBtn');
             const micIconWrap = document.getElementById('micIconWrap');
-            const micEqBars = micMeterBtn ? Array.from(micMeterBtn.querySelectorAll('.mic-eq-bar')) : [];
+            const micVuBarFill = document.getElementById('micVuBarFill');
+            const micVuPctText = document.getElementById('micVuPctText');
             const sceneCropBtn = document.getElementById('sceneCropBtn');
             const focusAppBtn = document.getElementById('focusAppBtn');
             const collapseMenuBtn = document.getElementById('collapseMenuBtn');
@@ -667,19 +705,11 @@
                     micMeterBtn.title = `Micrófono activo: ${level}% (clic para silenciar)`;
                 }
 
-                const weights = [0.62, 1.0, 0.84, 0.52];
-                for (let i = 0; i < micEqBars.length; i++) {
-                    const bar = micEqBars[i];
-                    if (!active || muted) {
-                        bar.style.height = '20%';
-                        bar.style.backgroundColor = muted ? 'rgba(248, 113, 113, 0.65)' : 'rgba(148, 163, 184, 0.45)';
-                    } else {
-                        const pct = Math.max(20, Math.min(100, Math.round(20 + level * 0.82 * weights[i % weights.length])));
-                        bar.style.height = `${pct}%`;
-                        bar.style.backgroundColor = level >= 80
-                            ? '#f87171'
-                            : (level >= 48 ? '#fbbf24' : (level >= 4 ? '#4ade80' : '#64748b'));
-                    }
+                if (micVuBarFill) {
+                    micVuBarFill.style.width = (!active || muted) ? '0%' : `${level}%`;
+                }
+                if (micVuPctText) {
+                    micVuPctText.textContent = muted ? 'Mute' : (!active ? '--' : `${level}%`);
                 }
             }
 
