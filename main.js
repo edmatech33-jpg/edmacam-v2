@@ -204,6 +204,9 @@ function getPythonCommand() {
         addFromPythonDir(path.join(programFiles, 'Python'));
     }
 
+    addFromPythonDir('D:\\Dependencias');
+    addCandidate('D:\\Dependencias\\Python312\\python.exe');
+
     for (const ver of ['313', '312', '311', '310', '39']) {
         addCandidate(`C:\\Python${ver}\\python.exe`);
     }
@@ -216,6 +219,12 @@ function getPythonCommand() {
 
     for (const cmd of candidates) {
         if (canRun(cmd, ['-c', 'import pyvirtualcam, websockets, numpy, PIL'])) {
+            return cmd;
+        }
+    }
+
+    for (const cmd of candidates) {
+        if (canRun(cmd, ['-c', 'import websockets, numpy, PIL'])) {
             return cmd;
         }
     }
@@ -2122,20 +2131,58 @@ let streamBridgeProcess = null;
 ipcMain.handle('edmacamOutput:getDriverName', async () => {
     return new Promise((resolve) => {
         if (process.platform !== 'win32') {
-            resolve({ friendlyName: '' });
+            resolve({ friendlyName: '', directShowInstalled: false, mfInstalled: false, universalReady: false });
             return;
         }
-        const regKey = 'HKLM\\SOFTWARE\\Classes\\CLSID\\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\\Instance\\{5C2CD55C-92AD-4999-8666-912BD3E70010}';
-        exec(`reg query "${regKey}" /v FriendlyName`, (error, stdout) => {
-            if (error || !stdout) {
-                resolve({ friendlyName: '' });
-                return;
-            }
-            const m = stdout.match(/FriendlyName\s+REG_SZ\s+(.+)/i);
-            resolve({ friendlyName: m ? m[1].trim() : '' });
+        const dsKey = 'HKLM\\SOFTWARE\\Classes\\CLSID\\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\\Instance\\{5C2CD55C-92AD-4999-8666-912BD3E70010}';
+        const mfKey = 'HKLM\\SOFTWARE\\Classes\\CLSID\\{ED8A0001-5C2C-4999-8666-912BD3E70011}\\InprocServer32';
+        exec(`reg query "${dsKey}" /v FriendlyName`, (dsErr, dsOut) => {
+            const m = (!dsErr && dsOut) ? dsOut.match(/FriendlyName\s+REG_SZ\s+(.+)/i) : null;
+            const friendlyName = m ? m[1].trim() : '';
+            const directShowInstalled = friendlyName === 'edmacam PRO';
+            exec(`reg query "${mfKey}"`, (mfErr, mfOut) => {
+                const mfInstalled = Boolean(!mfErr && mfOut && /EdmaCamMFSource\.dll/i.test(mfOut));
+                resolve({
+                    friendlyName,
+                    directShowInstalled,
+                    mfInstalled,
+                    universalReady: Boolean(directShowInstalled && mfInstalled)
+                });
+            });
         });
     });
 });
+
+function stopStreamBridgeInternal() {
+    const proc = streamBridgeProcess;
+    streamBridgeProcess = null;
+    if (!proc) return Promise.resolve();
+    return new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+            if (done) return;
+            done = true;
+            resolve();
+        };
+        const timer = setTimeout(() => {
+            try { proc.kill(); } catch (_) { }
+            finish();
+        }, 450);
+        proc.once('exit', () => {
+            clearTimeout(timer);
+            finish();
+        });
+        try {
+            if (proc.stdin && proc.stdin.writable) {
+                proc.stdin.write('QUIT\n');
+            } else {
+                proc.kill();
+            }
+        } catch (_) {
+            try { proc.kill(); } catch (__) { }
+        }
+    });
+}
 
 ipcMain.handle('edmacamOutput:installDriver', async () => {
     return new Promise((resolve) => {
@@ -2148,11 +2195,13 @@ ipcMain.handle('edmacamOutput:installDriver', async () => {
         }
 
         const psCommand = `Start-Process -FilePath "${batPath}" -WorkingDirectory "${dir}" -Verb RunAs -Wait`;
-        exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCommand}"`, (error) => {
+        exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCommand}"`, async (error) => {
             if (error) {
                 console.error('Driver install error:', error);
                 resolve({ success: false, error: error.message });
             } else {
+                await stopStreamBridgeInternal();
+                await startStreamBridgeInternal();
                 resolve({ success: true });
             }
         });
@@ -2177,7 +2226,7 @@ function startStreamBridgeInternal() {
         try {
             streamBridgeProcess = spawn(pythonCmd, ['-u', scriptPath], {
                 cwd: path.dirname(scriptPath),
-                stdio: ['ignore', 'pipe', 'pipe']
+                stdio: ['pipe', 'pipe', 'pipe']
             });
 
             streamBridgeProcess.on('error', (err) => {
@@ -2228,12 +2277,7 @@ ipcMain.handle('edmacamOutput:startBridge', async () => {
 });
 
 ipcMain.handle('edmacamOutput:stopBridge', async () => {
-    if (streamBridgeProcess) {
-        try {
-            streamBridgeProcess.kill();
-        } catch (_) { }
-        streamBridgeProcess = null;
-    }
+    await stopStreamBridgeInternal();
     return { success: true };
 });
 
@@ -2354,7 +2398,12 @@ app.on('before-quit', () => {
         discoverySocket = null;
     }
     if (streamBridgeProcess) {
-        try { streamBridgeProcess.kill(); } catch (_) { }
+        try {
+            if (streamBridgeProcess.stdin && streamBridgeProcess.stdin.writable) {
+                streamBridgeProcess.stdin.write('QUIT\n');
+            }
+            streamBridgeProcess.kill();
+        } catch (_) { }
         streamBridgeProcess = null;
     }
 });

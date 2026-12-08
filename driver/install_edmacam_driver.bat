@@ -21,12 +21,19 @@ if exist "%SystemRoot%\SysWOW64\regsvr32.exe" (
 
 if exist "%SystemRoot%\System32\regsvr32.exe" (
     "%SystemRoot%\System32\regsvr32.exe" /s "%~dp0EdmaCamFilter64.dll"
+    if exist "%~dp0EdmaCamMFSource.dll" (
+        "%SystemRoot%\System32\regsvr32.exe" /s "%~dp0EdmaCamMFSource.dll"
+    )
 ) else (
     regsvr32 /s "%~dp0EdmaCamFilter64.dll"
+    if exist "%~dp0EdmaCamMFSource.dll" (
+        regsvr32 /s "%~dp0EdmaCamMFSource.dll"
+    )
 )
 
 echo.
 echo ========================================================
-echo  LISTO: Dispositivo registrado como "edmacam PRO"
+echo  LISTO: Dispositivo universal registrado como "edmacam PRO"
+echo  Compatible con DirectShow y Media Foundation (Win11)
 echo ========================================================
 timeout /t 2 >nul

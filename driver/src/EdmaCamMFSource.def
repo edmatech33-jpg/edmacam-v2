@@ -1,0 +1,10 @@
+LIBRARY EdmaCamMFSource
+EXPORTS
+    DllCanUnloadNow     PRIVATE
+    DllGetClassObject   PRIVATE
+    DllRegisterServer   PRIVATE
+    DllUnregisterServer PRIVATE
+    EdmaCamMF_StartVirtualCamera
+    EdmaCamMF_SendRGB
+    EdmaCamMF_StopVirtualCamera
+    EdmaCamMF_IsRunning

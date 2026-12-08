@@ -15,7 +15,13 @@ if exist "%SystemRoot%\SysWOW64\regsvr32.exe" (
 
 if exist "%SystemRoot%\System32\regsvr32.exe" (
     "%SystemRoot%\System32\regsvr32.exe" /s /u "%~dp0EdmaCamFilter64.dll"
+    if exist "%~dp0EdmaCamMFSource.dll" (
+        "%SystemRoot%\System32\regsvr32.exe" /s /u "%~dp0EdmaCamMFSource.dll"
+    )
 ) else (
     regsvr32 /s /u "%~dp0EdmaCamFilter64.dll"
+    if exist "%~dp0EdmaCamMFSource.dll" (
+        regsvr32 /s /u "%~dp0EdmaCamMFSource.dll"
+    )
 )
 echo Driver de camara edmacam PRO desinstalado.

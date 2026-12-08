@@ -7092,16 +7092,30 @@ function applyScenePreset(sceneName) {
 }
 
 // ==================== EDMACAM PRO OUTPUT DEVICE STREAMING ====================
+async function refreshOutputDriverStatus() {
+    if (!window.electronAPI?.getOutputDriverName) return null;
+    try {
+        const info = await window.electronAPI.getOutputDriverName();
+        state.universalDriverReady = Boolean(info?.universalReady);
+        state.directShowDriverReady = Boolean(info?.directShowInstalled);
+        updateOutputStreamUI(state.isOutputStreamRunning);
+        return info;
+    } catch (_) {
+        return null;
+    }
+}
+
 async function installOutputDriver() {
     if (!window.electronAPI || !window.electronAPI.installOutputDriver) {
         showToast('Disponible en la aplicación de escritorio instalable', 'fa-shield-halved');
         return;
     }
-    showToast('Registrando dispositivo como "edmacam PRO"... Confirma el permiso de Administrador', 'fa-shield-halved');
+    showToast('Registrando cámara universal "edmacam PRO" (Filmora, CapCut, Zoom, OBS, Chrome)... Confirma Administrador', 'fa-shield-halved');
     try {
         const res = await window.electronAPI.installOutputDriver();
         if (res.success) {
-            showToast('✅ Dispositivo registrado como "edmacam PRO". Reinicia la app externa para verlo.', 'fa-circle-check');
+            await refreshOutputDriverStatus();
+            showToast('✅ Cámara universal "edmacam PRO" registrada para cualquier programa.', 'fa-circle-check');
             startOutputStreamBridge();
         } else {
             showToast('Registro cancelado o error: ' + (res.error || 'UAC'), 'fa-triangle-exclamation');
@@ -7135,6 +7149,7 @@ async function startOutputStreamBridge() {
                 state.outputWs = ws;
                 state.isOutputStreamRunning = true;
                 updateOutputStreamUI(true);
+                refreshOutputDriverStatus();
                 updateDisplayMode();
             };
 
@@ -7173,28 +7188,41 @@ async function startOutputStreamBridge() {
 
 function updateOutputStreamUI(isRunning) {
     const enabled = state.outputStreamEnabled !== false;
+    const needsUniversalDriver = Boolean(isRunning && enabled && state.universalDriverReady === false);
     if (DOM.streamOutTopBadge) {
         if (!enabled) {
             DOM.streamOutTopBadge.style.background = 'rgba(148, 163, 184, 0.14)';
             DOM.streamOutTopBadge.style.borderColor = 'rgba(148, 163, 184, 0.38)';
             DOM.streamOutTopBadge.style.color = '#94a3b8';
+            DOM.streamOutTopBadge.title = 'Salida "edmacam PRO" pausada (clic para reanudar)';
+        } else if (needsUniversalDriver) {
+            DOM.streamOutTopBadge.style.background = 'rgba(234, 179, 8, 0.16)';
+            DOM.streamOutTopBadge.style.borderColor = 'rgba(234, 179, 8, 0.5)';
+            DOM.streamOutTopBadge.style.color = '#facc15';
+            DOM.streamOutTopBadge.title = 'Falta registrar el modo Universal (Media Foundation) para CapCut, Zoom, Chrome y Win11. Haz clic aquí para activarlo con 1 clic.';
         } else {
             DOM.streamOutTopBadge.style.background = isRunning ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)';
             DOM.streamOutTopBadge.style.borderColor = isRunning ? 'rgba(34, 197, 94, 0.4)' : 'rgba(234, 179, 8, 0.4)';
             DOM.streamOutTopBadge.style.color = isRunning ? '#22c55e' : '#eab308';
+            DOM.streamOutTopBadge.title = 'Transmitiendo universalmente como "edmacam PRO" para Filmora, CapCut, Zoom, OBS, Chrome y cualquier app (clic para pausar)';
         }
     }
     if (DOM.streamOutTopDot) {
         if (!enabled) {
             DOM.streamOutTopDot.className = 'fas fa-circle-pause';
             DOM.streamOutTopDot.style.color = '#94a3b8';
+        } else if (needsUniversalDriver) {
+            DOM.streamOutTopDot.className = 'fas fa-circle-exclamation';
+            DOM.streamOutTopDot.style.color = '#facc15';
         } else {
             DOM.streamOutTopDot.className = isRunning ? 'fas fa-circle-check' : 'fas fa-circle-notch fa-spin';
             DOM.streamOutTopDot.style.color = isRunning ? '#22c55e' : '#eab308';
         }
     }
     if (DOM.streamOutTopText) {
-        DOM.streamOutTopText.textContent = !enabled ? 'Salida Pausada' : (isRunning ? 'Transmitiendo' : 'Conectando...');
+        DOM.streamOutTopText.textContent = !enabled
+            ? 'Salida Pausada'
+            : (needsUniversalDriver ? 'Activar Universal' : (isRunning ? 'Transmitiendo' : 'Conectando...'));
     }
 }
 
@@ -8767,21 +8795,19 @@ function setupEventListeners() {
     DOM.streamSourceCameraBtn?.addEventListener('click', () => setOutputSource('camera'));
     DOM.streamSourceScreenBtn?.addEventListener('click', () => setOutputSource('screen'));
     DOM.streamOutTopBadge?.addEventListener('click', async () => {
-        if (window.electronAPI?.getOutputDriverName) {
-            const info = await window.electronAPI.getOutputDriverName();
-            if (info?.friendlyName === 'edmacam PRO' && state.isOutputStreamRunning) {
-                state.outputStreamEnabled = !state.outputStreamEnabled;
-                try { localStorage.setItem('edmacam_output_enabled', String(state.outputStreamEnabled)); } catch (_) {}
-                updateOutputStreamUI(state.isOutputStreamRunning);
-                updateDisplayMode();
-                showToast(
-                    state.outputStreamEnabled
-                        ? '🎥 Salida "edmacam PRO" reanudada (30 FPS)'
-                        : '⏸️ Salida "edmacam PRO" pausada (modo bajo consumo CPU)',
-                    state.outputStreamEnabled ? 'fa-circle-check' : 'fa-circle-pause'
-                );
-                return;
-            }
+        const info = await refreshOutputDriverStatus();
+        if (info?.universalReady && state.isOutputStreamRunning) {
+            state.outputStreamEnabled = !state.outputStreamEnabled;
+            try { localStorage.setItem('edmacam_output_enabled', String(state.outputStreamEnabled)); } catch (_) {}
+            updateOutputStreamUI(state.isOutputStreamRunning);
+            updateDisplayMode();
+            showToast(
+                state.outputStreamEnabled
+                    ? '🎥 Salida universal "edmacam PRO" reanudada (30 FPS)'
+                    : '⏸️ Salida "edmacam PRO" pausada (modo bajo consumo CPU)',
+                state.outputStreamEnabled ? 'fa-circle-check' : 'fa-circle-pause'
+            );
+            return;
         }
         await installOutputDriver();
     });
