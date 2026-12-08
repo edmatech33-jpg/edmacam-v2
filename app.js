@@ -69,6 +69,7 @@ const state = {
     selectedMaskImageSrc: '',
     emojiScale: 1.0,
     emojiWidthScale: 1.0,
+    emojiHeightScale: 1.0,
     emojiOffsetY: 0,
     emojiAutoTrack: true,
     emojiLipSync: true,
@@ -381,6 +382,8 @@ function cacheDOMElements() {
     DOM.emojiSizeBadge = document.getElementById('emojiSizeBadge');
     DOM.emojiWidthSlider = document.getElementById('emojiWidthSlider');
     DOM.emojiWidthBadge = document.getElementById('emojiWidthBadge');
+    DOM.emojiHeightSlider = document.getElementById('emojiHeightSlider');
+    DOM.emojiHeightBadge = document.getElementById('emojiHeightBadge');
     DOM.emojiOffsetYSlider = document.getElementById('emojiOffsetYSlider');
     DOM.emojiOffsetYBadge = document.getElementById('emojiOffsetYBadge');
     DOM.emojiAutoTrackToggle = document.getElementById('emojiAutoTrackToggle');
@@ -3977,9 +3980,10 @@ function renderFaceEmojiMask(ctx, w, h, originX = 0, originY = 0, transformOpts 
     }
 
     const widthScale = Math.max(0.4, Math.min(2.2, Number(state.emojiWidthScale) || 1.0));
+    const heightScale = Math.max(0.4, Math.min(2.2, Number(state.emojiHeightScale) || 1.0));
     const lipScaleX = 1 - lipAmt * 0.06;
     const lipScaleY = 1 + lipAmt * 0.26;
-    ctx.scale(widthScale * lipScaleX, lipScaleY);
+    ctx.scale(widthScale * lipScaleX, heightScale * lipScaleY);
 
     // Subtle drop shadow under mask
     ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
@@ -5749,6 +5753,7 @@ function captureFullStudioPrefs() {
             : '',
         emojiScale: Number.isFinite(state.emojiScale) ? state.emojiScale : 1.0,
         emojiWidthScale: Number.isFinite(state.emojiWidthScale) ? state.emojiWidthScale : 1.0,
+        emojiHeightScale: Number.isFinite(state.emojiHeightScale) ? state.emojiHeightScale : 1.0,
         emojiOffsetY: Number.isFinite(state.emojiOffsetY) ? state.emojiOffsetY : 0,
         emojiAutoTrack: Boolean(state.emojiAutoTrack),
         emojiLipSync: Boolean(state.emojiLipSync),
@@ -6008,6 +6013,9 @@ function syncDockControlsFromState() {
     const emWidthPct = Math.round((Number.isFinite(state.emojiWidthScale) ? state.emojiWidthScale : 1.0) * 100);
     if (DOM.emojiWidthSlider) DOM.emojiWidthSlider.value = String(emWidthPct);
     if (DOM.emojiWidthBadge) DOM.emojiWidthBadge.textContent = `${emWidthPct}%`;
+    const emHeightPct = Math.round((Number.isFinite(state.emojiHeightScale) ? state.emojiHeightScale : 1.0) * 100);
+    if (DOM.emojiHeightSlider) DOM.emojiHeightSlider.value = String(emHeightPct);
+    if (DOM.emojiHeightBadge) DOM.emojiHeightBadge.textContent = `${emHeightPct}%`;
     if (DOM.emojiOffsetYSlider) DOM.emojiOffsetYSlider.value = String(state.emojiOffsetY || 0);
     if (DOM.emojiOffsetYBadge) DOM.emojiOffsetYBadge.textContent = `${state.emojiOffsetY || 0}px`;
     if (DOM.emojiAutoTrackToggle) DOM.emojiAutoTrackToggle.checked = Boolean(state.emojiAutoTrack);
@@ -6360,6 +6368,7 @@ async function applySceneConfig(rawCfg, options = {}) {
         }
         if ('emojiScale' in rawCfg && Number.isFinite(rawCfg.emojiScale)) state.emojiScale = rawCfg.emojiScale;
         if ('emojiWidthScale' in rawCfg && Number.isFinite(rawCfg.emojiWidthScale)) state.emojiWidthScale = rawCfg.emojiWidthScale;
+        if ('emojiHeightScale' in rawCfg && Number.isFinite(rawCfg.emojiHeightScale)) state.emojiHeightScale = rawCfg.emojiHeightScale;
         if ('emojiOffsetY' in rawCfg && Number.isFinite(rawCfg.emojiOffsetY)) state.emojiOffsetY = rawCfg.emojiOffsetY;
         if ('emojiAutoTrack' in rawCfg) state.emojiAutoTrack = Boolean(rawCfg.emojiAutoTrack);
         if ('emojiLipSync' in rawCfg) state.emojiLipSync = Boolean(rawCfg.emojiLipSync);
@@ -8007,6 +8016,11 @@ function setupEventListeners() {
     DOM.emojiWidthSlider?.addEventListener('input', (e) => {
         state.emojiWidthScale = parseInt(e.target.value) / 100;
         if (DOM.emojiWidthBadge) DOM.emojiWidthBadge.textContent = `${e.target.value}%`;
+    });
+
+    DOM.emojiHeightSlider?.addEventListener('input', (e) => {
+        state.emojiHeightScale = parseInt(e.target.value) / 100;
+        if (DOM.emojiHeightBadge) DOM.emojiHeightBadge.textContent = `${e.target.value}%`;
     });
 
     DOM.emojiOffsetYSlider?.addEventListener('input', (e) => {
