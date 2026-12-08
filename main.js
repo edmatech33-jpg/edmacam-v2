@@ -401,6 +401,7 @@ function createWindow() {
 
     mainWindow.on('closed', () => {
         mainWindow = null;
+        lastMainContentProtection = null;
         if (pipWindow && !pipWindow.isDestroyed()) {
             try { pipWindow.destroy(); } catch (_) { }
             pipWindow = null;
@@ -755,9 +756,14 @@ ipcMain.on('pip:ready', (event, pipId = '') => {
     syncPipBoundsAndConfig();
 });
 
+let lastMainContentProtection = null;
 function syncMainWindowContentProtection() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const hideMainFromCapture = Boolean(pipState.isRecording || pipState.isScreenSharing);
+    // Only exclude EdmaCam's main window from DWM capture while desktop/screen sharing is active;
+    // setting WDA_EXCLUDEFROMCAPTURE during normal camera-only recording disables Windows 11 hardware flip/MPO!
+    const hideMainFromCapture = Boolean(pipState.isScreenSharing);
+    if (lastMainContentProtection === hideMainFromCapture) return;
+    lastMainContentProtection = hideMainFromCapture;
     try {
         mainWindow.setContentProtection(hideMainFromCapture);
     } catch (_) { }

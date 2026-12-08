@@ -253,6 +253,7 @@ const state = {
     lastRenderedCamSeq: -1,
     lastRecordedCamSeq: -1,
     visualStateRev: 0,
+    segmentationSeq: 0,
     lastRenderedVisualRev: -1,
     lastRecordedVisualRev: -1,
 
@@ -300,6 +301,14 @@ blurBgOnlyCanvas.height = 180;
 const blurBgOnlyCtx = blurBgOnlyCanvas.getContext('2d');
 blurBgOnlyCtx.imageSmoothingEnabled = true;
 blurBgOnlyCtx.imageSmoothingQuality = 'medium';
+
+// Tiny 48x27 fill canvas for instant opaque background inpainting behind erased subject (avoids heavy blur(20px))
+const blurFillCanvas = document.createElement('canvas');
+blurFillCanvas.width = 48;
+blurFillCanvas.height = 27;
+const blurFillCtx = blurFillCanvas.getContext('2d');
+blurFillCtx.imageSmoothingEnabled = true;
+blurFillCtx.imageSmoothingQuality = 'low';
 
 // Downscaled canvas for CPU-based chroma key (much less pixels = much faster)
 const chromaCanvas = document.createElement('canvas');
@@ -587,6 +596,7 @@ function cacheDOMElements() {
     DOM.systemAudioVolBadge = document.getElementById('systemAudioVolBadge');
     DOM.systemVuBarFill = document.getElementById('systemVuBarFill');
     DOM.systemVuLevelText = document.getElementById('systemVuLevelText');
+    DOM.tabAudioSection = document.getElementById('tab-audio');
 
     // Camera Settings
     DOM.cameraDeviceSelect = document.getElementById('cameraDeviceSelect');
@@ -1321,8 +1331,9 @@ function startVUMeterLoop() {
             state.audioCtx.resume().catch(() => {});
         }
 
-        // Keep lipSyncLevel alive even when EdmaCam mainWindow is minimized behind another app (for floating PiP voice border!)
-        if (!state.micStream || state.isMicMuted || !state.audioAnalyser) {
+        // Keep lipSyncLevel alive only when an animated voice feature uses it
+        const needsLipSync = Boolean(state.pipVoiceReactive || state.emojiMaskActive);
+        if (!needsLipSync || !state.micStream || state.isMicMuted || !state.audioAnalyser) {
             state.lipSyncLevel = 0;
         } else {
             state.audioAnalyser.getByteTimeDomainData(micVuTimeBuf);
@@ -1410,6 +1421,13 @@ function startVUMeterLoop() {
 
     function updateVU() {
         const now = performance.now();
+        if ((now - lastDomUpdate) < 65) {
+            state.vuMeterAnimFrame = requestAnimationFrame(updateVU);
+            return;
+        }
+        lastDomUpdate = now;
+
+        const isAudioTabVisible = Boolean(!DOM.tabAudioSection || DOM.tabAudioSection.classList.contains('active'));
 
         // 1. Vumeter del micrófono
         let micText = 'Inactivo';
@@ -1436,12 +1454,15 @@ function startVUMeterLoop() {
             micText = micPercent > 0 ? `${micPercent}%` : '0%';
         }
 
-        if (now - lastDomUpdate >= 40) {
-            lastDomUpdate = now;
-            if (micWidth !== lastMicWidth) {
-                lastMicWidth = micWidth;
-                if (DOM.vuBarFill) DOM.vuBarFill.style.width = micWidth;
-                if (DOM.tabVuBarFill) DOM.tabVuBarFill.style.width = micWidth;
+        if (micWidth !== lastMicWidth) {
+            lastMicWidth = micWidth;
+            if (DOM.vuBarFill) DOM.vuBarFill.style.width = micWidth;
+            if (isAudioTabVisible && DOM.tabVuBarFill) DOM.tabVuBarFill.style.width = micWidth;
+        }
+
+        if (isAudioTabVisible) {
+            if (DOM.tabVuBarFill && DOM.tabVuBarFill.style.width !== micWidth) {
+                DOM.tabVuBarFill.style.width = micWidth;
             }
             if (micText !== lastMicText) {
                 lastMicText = micText;
@@ -1769,6 +1790,7 @@ async function initMediaPipeSegmentation() {
             state.selfieSegmentation.onResults((results) => {
                 if (results && results.segmentationMask) {
                     state.segmentationMask = results.segmentationMask;
+                    state.segmentationSeq++;
                     state.visualStateRev++;
                 }
             });
@@ -3454,11 +3476,17 @@ function needsCanvasRendering() {
 }
 
 // Ultra-fast background-only bokeh blur at 1/4 resolution (excludes subject before blurring so no halo bleeds out)
+let lastFastBlurKey = '';
 function updateFastBlurCanvas(liveFilter) {
     const src = getActiveVideoSource();
     if (!src) return;
     const bw = fastBlurCanvas.width;
     const bh = fastBlurCanvas.height;
+    const frameKey = state.isIpCamera ? Math.floor(performance.now() / 28) : state.cameraFrameSeq;
+    const blurKey = `${frameKey}|${state.segmentationSeq}|${state.segmentationMask ? 1 : 0}|${state.blurAmount}|${liveFilter}|${bw}x${bh}`;
+    if (blurKey === lastFastBlurKey) return;
+    lastFastBlurKey = blurKey;
+
     if (blurBgOnlyCanvas.width !== bw || blurBgOnlyCanvas.height !== bh) {
         blurBgOnlyCanvas.width = bw;
         blurBgOnlyCanvas.height = bh;
@@ -3474,43 +3502,42 @@ function updateFastBlurCanvas(liveFilter) {
     if (state.segmentationMask) {
         blurBgOnlyCtx.save();
         blurBgOnlyCtx.globalCompositeOperation = 'destination-out';
-        blurBgOnlyCtx.filter = 'blur(4px)';
-        blurBgOnlyCtx.drawImage(state.segmentationMask, 0, 0, bw, bh);
+        blurBgOnlyCtx.filter = 'blur(3.5px)';
         blurBgOnlyCtx.drawImage(state.segmentationMask, 0, 0, bw, bh);
         blurBgOnlyCtx.restore();
-    }
 
-    // 2. Build blurred background using ONLY background pixels (inpaint behind erased subject so edges stay clean)
-    fastBlurCtx.clearRect(0, 0, bw, bh);
+        // 2. Tiny 48x27 opaque color-bleed fill behind erased subject (1,296 px vs two heavy blur(20px) passes)
+        const fw = blurFillCanvas.width;
+        const fh = blurFillCanvas.height;
+        blurFillCtx.clearRect(0, 0, fw, fh);
+        blurFillCtx.save();
+        blurFillCtx.filter = 'blur(3px)';
+        blurFillCtx.drawImage(blurBgOnlyCanvas, 0, 0, fw, fh);
+        blurFillCtx.filter = 'none';
+        blurFillCtx.globalCompositeOperation = 'destination-over';
+        blurFillCtx.drawImage(blurFillCanvas, 0, 0, fw, fh);
+        blurFillCtx.drawImage(blurFillCanvas, 0, 0, fw, fh);
+        blurFillCtx.fillStyle = '#0f172a';
+        blurFillCtx.fillRect(0, 0, fw, fh);
+        blurFillCtx.restore();
 
-    if (state.segmentationMask) {
+        // 3. Draw soft fill base + single background blur pass (zero subject halo at ~10x lower GPU cost)
+        fastBlurCtx.clearRect(0, 0, bw, bh);
         fastBlurCtx.save();
-        fastBlurCtx.filter = 'blur(20px)';
+        if (liveFilter !== 'none') fastBlurCtx.filter = liveFilter;
+        fastBlurCtx.drawImage(blurFillCanvas, 0, 0, bw, bh);
+        fastBlurCtx.filter = filterCss;
         fastBlurCtx.drawImage(blurBgOnlyCanvas, 0, 0, bw, bh);
-        fastBlurCtx.drawImage(blurBgOnlyCanvas, 0, 0, bw, bh);
-        fastBlurCtx.restore();
-
-        // Seal any remaining semi-transparent pixels at outer canvas borders / center without darkening
-        fastBlurCtx.save();
-        fastBlurCtx.globalCompositeOperation = 'destination-over';
-        fastBlurCtx.drawImage(fastBlurCanvas, 0, 0, bw, bh);
-        fastBlurCtx.fillStyle = '#0f172a';
-        fastBlurCtx.fillRect(0, 0, bw, bh);
         fastBlurCtx.restore();
     } else {
         // Fallback while MediaPipe finishes initializing: draw full frame slightly edge-extended
         const bleed = scaledBlur * 2;
+        fastBlurCtx.clearRect(0, 0, bw, bh);
         fastBlurCtx.save();
         fastBlurCtx.filter = filterCss;
         fastBlurCtx.drawImage(blurBgOnlyCanvas, -bleed, -bleed, bw + bleed * 2, bh + bleed * 2);
         fastBlurCtx.restore();
-        return;
     }
-
-    fastBlurCtx.save();
-    fastBlurCtx.filter = filterCss;
-    fastBlurCtx.drawImage(blurBgOnlyCanvas, 0, 0, bw, bh);
-    fastBlurCtx.restore();
 }
 
 // Returns the unified CSS filter string for live GPU canvas baking &Passthrough
@@ -3825,12 +3852,19 @@ function stopRealFpsTracker() {
     if (DOM.fpsDot) DOM.fpsDot.classList.remove('fps-warn', 'fps-danger');
 }
 
+let lastCutoutKey = '';
 function updatePersonCutout(w, h, liveFilter, activeVideoSource) {
     if (!state.segmentationMask || !activeVideoSource) return;
     if (DOM.bgCanvas && (DOM.bgCanvas.width !== w || DOM.bgCanvas.height !== h)) {
         DOM.bgCanvas.width = w;
         DOM.bgCanvas.height = h;
+        lastCutoutKey = '';
     }
+    const frameKey = state.isIpCamera ? Math.floor(performance.now() / 28) : state.cameraFrameSeq;
+    const cutoutKey = `${frameKey}|${state.segmentationSeq}|${liveFilter}|${w}x${h}|${activeVideoSource === DOM.webcamVideo ? 'wc' : 'alt'}`;
+    if (cutoutKey === lastCutoutKey) return;
+    lastCutoutKey = cutoutKey;
+
     const smW = smoothMaskCanvas.width;
     const smH = smoothMaskCanvas.height;
     smoothMaskCtx.clearRect(0, 0, smW, smH);
@@ -4382,6 +4416,7 @@ function renderCleanCameraFrame(w, h, liveFilter, includeStageOverlays = true) {
     });
 }
 
+let lastPipCleanCacheKey = '';
 function renderPipCameraBuffer(w, h, liveFilter) {
     if (!pipCleanCanvas) {
         pipCleanCanvas = document.createElement('canvas');
@@ -4391,6 +4426,20 @@ function renderPipCameraBuffer(w, h, liveFilter) {
     const maxW = 854;
     const pipW = w > maxW ? maxW : w;
     const pipH = w > maxW ? Math.max(1, Math.round((maxW * h) / Math.max(1, w))) : h;
+
+    const hasAnimatedStageBg = Boolean(
+        state.bgMode === 'animated' ||
+        (state.bgMode === 'chroma' && String(state.chromaBgType || '').startsWith('animated:')) ||
+        (state.customBgIsVideo && state.customBgImage && (state.bgMode === 'custom' || (state.bgMode === 'chroma' && state.chromaBgType === 'custom')))
+    );
+    if (!state.isIpCamera && !state.emojiMaskActive && !hasAnimatedStageBg && pipCleanCanvas.width === pipW && pipCleanCanvas.height === pipH) {
+        const cacheKey = `${state.cameraFrameSeq}|${state.visualStateRev}|${state.segmentationSeq}|${liveFilter}|${pipW}x${pipH}|${state.pipZoom}|${state.pipFlipH}|${state.pipFlipV}|${state.pipRotation}`;
+        if (cacheKey === lastPipCleanCacheKey) return pipCleanCanvas;
+        lastPipCleanCacheKey = cacheKey;
+    } else {
+        lastPipCleanCacheKey = '';
+    }
+
     return renderCameraSceneBuffer(pipCleanCanvas, pipCleanCtx, pipW, pipH, liveFilter, false, {
         zoom: state.pipZoom,
         flipH: state.pipFlipH,
@@ -4530,12 +4579,14 @@ function syncFloatingPipState() {
     });
 }
 
+let lastFloatingPipSendKey = '';
 function sendFloatingPipFrame(activeVideoSource, liveFilter) {
     if (!state.isFloatingPipVisible || !window.electronAPI?.sendPipFrame || !activeVideoSource) return;
     const now = performance.now();
-    if (isEncodingPipFrame || (now - lastPipFrameSent < 40)) return;
+    const minIntervalMs = state.isRecording ? 50 : 40;
+    if (isEncodingPipFrame || (now - lastPipFrameSent < minIntervalMs)) return;
 
-    const baseSize = Math.min(820, Math.max(360, Math.round(1280 * (state.pipSize / 100))));
+    const baseSize = Math.min(560, Math.max(280, Math.round(1280 * (state.pipSize / 100))));
     let pw = baseSize;
     let ph = Math.round((baseSize * 9) / 16);
     if (state.pipShape === 'square' || state.pipShape === 'circle') {
@@ -4545,6 +4596,19 @@ function sendFloatingPipFrame(activeVideoSource, liveFilter) {
         pw = Math.round((baseSize * 9) / 16);
         ph = baseSize;
     }
+
+    if (state.pipVoiceReactive && window.electronAPI?.sendPipVoiceData) {
+        window.electronAPI.sendPipVoiceData({
+            phaseDeg: Math.round(((pipVoicePhase * 180) / Math.PI) % 360),
+            level: Number(getPipVoiceLevel().toFixed(3)),
+            bins: getPipVoiceSpectrumInts()
+        });
+    }
+
+    const canReuseFloatingFrame = Boolean(!state.isIpCamera && !state.emojiMaskActive && state.bgMode !== 'animated');
+    const floatKey = `${state.cameraFrameSeq}|${state.visualStateRev}|${state.segmentationSeq}|${activeVideoSource === pipCleanCanvas ? 'pbuf' : 'vid'}|${liveFilter}|${pw}x${ph}`;
+    if (canReuseFloatingFrame && floatKey === lastFloatingPipSendKey) return;
+    lastFloatingPipSendKey = floatKey;
 
     if (!pipFeedCanvas) {
         pipFeedCanvas = document.createElement('canvas');
@@ -4560,13 +4624,6 @@ function sendFloatingPipFrame(activeVideoSource, liveFilter) {
 
     isEncodingPipFrame = true;
     lastPipFrameSent = now;
-    if (state.pipVoiceReactive && window.electronAPI?.sendPipVoiceData) {
-        window.electronAPI.sendPipVoiceData({
-            phaseDeg: Math.round(((pipVoicePhase * 180) / Math.PI) % 360),
-            level: Number(getPipVoiceLevel().toFixed(3)),
-            bins: getPipVoiceSpectrumInts()
-        });
-    }
     pipFeedCanvas.toBlob(async (blob) => {
         try {
             if (blob && state.isFloatingPipVisible && window.electronAPI?.sendPipFrame) {
