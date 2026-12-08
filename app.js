@@ -2869,18 +2869,14 @@ async function toggleScreenShare(options = {}) {
             state.isScreenSharing = true;
             state.sceneShowScreen = true;
 
-            // Conectar audio del escritorio solo si el monitoreo en vivo está apagado o el usuario pidió explícitamente Audio del PC
+            // Conectar directamente el audio del escritorio/YouTube al motor de grabación
             const screenAudioTracks = state.screenStream.getAudioTracks();
             if (screenAudioTracks.length > 0) {
-                if (state.micMonitorEnabled && !state.userEnabledSystemAudio) {
-                    screenAudioTracks.forEach((t) => { try { t.stop(); } catch (_) {} });
-                } else {
-                    if (state.systemLoopbackDispStream) {
-                        try { state.systemLoopbackDispStream.getTracks().forEach(t => t.stop()); } catch (_) {}
-                        state.systemLoopbackDispStream = null;
-                    }
-                    attachSystemAudioTrack(screenAudioTracks[0]);
+                if (state.systemLoopbackDispStream) {
+                    try { state.systemLoopbackDispStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+                    state.systemLoopbackDispStream = null;
                 }
+                attachSystemAudioTrack(screenAudioTracks[0]);
             }
 
             state.cameraPipActive = true;
@@ -10441,19 +10437,15 @@ function setupEventListeners() {
     DOM.micMonitorToggle?.addEventListener('change', (e) => {
         state.micMonitorEnabled = Boolean(e.target.checked);
         if (DOM.micMonitorControls) DOM.micMonitorControls.style.display = state.micMonitorEnabled ? 'flex' : 'none';
-        if (state.micMonitorEnabled && state.isSystemAudioActive && !state.userEnabledSystemAudio) {
-            // Al activar monitoreo con pantalla compartida sin audio PC explícito, desconectar el loopback automático para evitar eco doble
-            stopSystemAudioCapture(true);
-            if (DOM.systemAudioToggle) DOM.systemAudioToggle.checked = false;
-            if (DOM.systemAudioControls) DOM.systemAudioControls.style.display = 'none';
-        }
         applyMicProcessingSettings();
         const blockedNow = Boolean(state.isRecording && state.isSystemAudioActive);
         showToast(
             state.micMonitorEnabled
                 ? (blockedNow
                     ? '🎧 En pausa mientras grabas con "Audio Externo / PC" activo (evita voz doble)'
-                    : '🎧 Monitoreo en vivo activo (usa audífonos para evitar eco)')
+                    : (state.isSystemAudioActive
+                        ? '🎧 Monitoreo activo (al grabar YouTube/PC se pausará para no duplicar tu voz)'
+                        : '🎧 Monitoreo en vivo activo (usa audífonos para evitar eco)'))
                 : 'Monitoreo en vivo desactivado',
             'fa-headphones'
         );
