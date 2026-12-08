@@ -1323,6 +1323,11 @@ function startVUMeterLoop() {
     let heldSysPeakPct = 0;
     let heldSysPeakAt = 0;
 
+    let lastFloatMicSendAt = 0;
+    let lastFloatMicSentLevel = -1;
+    let lastFloatMicSentMuted = null;
+    let lastFloatMicSentActive = null;
+
     // Background-safe DSP loop (25ms interval): NEVER freezes when main window is minimized/occluded during PiP+Desktop recording
     if (micDspIntervalId) clearInterval(micDspIntervalId);
     micDspIntervalId = setInterval(() => {
@@ -1331,9 +1336,11 @@ function startVUMeterLoop() {
             state.audioCtx.resume().catch(() => {});
         }
 
-        // Keep lipSyncLevel alive only when an animated voice feature uses it
-        const needsLipSync = Boolean(state.pipVoiceReactive || state.emojiMaskActive);
-        if (!needsLipSync || !state.micStream || state.isMicMuted || !state.audioAnalyser) {
+        // Read audio analyser only when an animated voice feature or visible floating scene bar needs it
+        const needsMicTelemetry = Boolean(state.pipVoiceReactive || state.emojiMaskActive || state.floatingSceneMenuEnabled);
+        let liveMicPercent = 0;
+        const hasLiveMic = Boolean(state.micStream && !state.isMicMuted && state.audioAnalyser);
+        if (!needsMicTelemetry || !hasLiveMic) {
             state.lipSyncLevel = 0;
         } else {
             state.audioAnalyser.getByteTimeDomainData(micVuTimeBuf);
@@ -1346,17 +1353,38 @@ function startVUMeterLoop() {
                 sumSquares += sample * sample;
             }
             const rms = Math.sqrt(sumSquares / micVuTimeBuf.length);
-            let percent = 0;
             let rawLip = 0;
             if (peak > 0.005) {
                 const energy = (rms * 0.7) + (peak * 0.3);
-                percent = Math.min(100, Math.round(Math.pow(energy * 3.0, 0.72) * 100));
-                if (percent > 2) {
-                    rawLip = Math.min(1, Math.pow(percent / 48, 0.72));
+                liveMicPercent = Math.min(100, Math.round(Math.pow(energy * 3.0, 0.72) * 100));
+                if (liveMicPercent > 2) {
+                    rawLip = Math.min(1, Math.pow(liveMicPercent / 48, 0.72));
                 }
             }
-            const smoothFactor = rawLip > state.lipSyncLevel ? 0.65 : 0.35;
-            state.lipSyncLevel = state.lipSyncLevel * (1 - smoothFactor) + rawLip * smoothFactor;
+            if (state.pipVoiceReactive || state.emojiMaskActive) {
+                const smoothFactor = rawLip > state.lipSyncLevel ? 0.65 : 0.35;
+                state.lipSyncLevel = state.lipSyncLevel * (1 - smoothFactor) + rawLip * smoothFactor;
+            } else {
+                state.lipSyncLevel = 0;
+            }
+        }
+
+        if (state.floatingSceneMenuEnabled && window.electronAPI?.sendFloatingSceneMicLevel) {
+            const micActive = Boolean(state.micStream && state.audioAnalyser);
+            const micMuted = Boolean(state.isMicMuted);
+            const stateChanged = (micMuted !== lastFloatMicSentMuted || micActive !== lastFloatMicSentActive);
+            const levelChanged = Math.abs(liveMicPercent - lastFloatMicSentLevel) >= 2;
+            if (stateChanged || (levelChanged && (now - lastFloatMicSendAt) >= 60) || ((now - lastFloatMicSendAt) >= 220 && liveMicPercent !== lastFloatMicSentLevel)) {
+                lastFloatMicSendAt = now;
+                lastFloatMicSentLevel = liveMicPercent;
+                lastFloatMicSentMuted = micMuted;
+                lastFloatMicSentActive = micActive;
+                window.electronAPI.sendFloatingSceneMicLevel({
+                    level: micMuted || !micActive ? 0 : liveMicPercent,
+                    muted: micMuted,
+                    active: micActive
+                });
+            }
         }
 
         // Noise Gate & Auto-Ducking driven by pre-gate voice energy (immune to rAF pause)
@@ -11071,6 +11099,13 @@ function setupEventListeners() {
         }
         const tabText = document.getElementById('tabVuLevelText');
         if (tabText && state.isMicMuted) tabText.textContent = 'Mute';
+        if (state.floatingSceneMenuEnabled && window.electronAPI?.sendFloatingSceneMicLevel) {
+            window.electronAPI.sendFloatingSceneMicLevel({
+                level: 0,
+                muted: Boolean(state.isMicMuted),
+                active: Boolean(state.micStream && state.audioAnalyser)
+            });
+        }
         showToast(state.isMicMuted ? 'Micrófono silenciado' : 'Micrófono activado', state.isMicMuted ? 'fa-microphone-slash' : 'fa-microphone');
     }
 
@@ -11334,6 +11369,10 @@ function setupEventListeners() {
 
         window.electronAPI.onSceneMenuStartRecording?.(() => {
             if (!state.isRecording) startRecording();
+        });
+
+        window.electronAPI.onSceneMenuToggleMicMute?.(() => {
+            toggleMicMute();
         });
 
         window.electronAPI.onScreenCropUpdated?.((rect) => {

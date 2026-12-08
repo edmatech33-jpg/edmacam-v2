@@ -259,7 +259,7 @@ function createWindow() {
         height: 900,
         minWidth: 1024,
         minHeight: 680,
-        title: 'EdmaCam Pro 3.6.6 - Next-Gen Broadcast & Camera Suite',
+        title: 'EdmaCam Pro 3.6.7 - Next-Gen Broadcast & Camera Suite',
         icon: appIconPath,
         backgroundColor: '#07090e',
         show: true,
@@ -1025,8 +1025,8 @@ function computeSceneMenuBounds() {
     const isCollapsed = Boolean(floatingSceneMenuState.collapsed);
     const count = Math.max(1, (floatingSceneMenuState.scenes || []).length);
     const width = isCollapsed
-        ? Math.min(310, workArea.width - 32)
-        : Math.min(Math.max(600, Math.min(800, count * 145 + 185)), workArea.width - 32);
+        ? Math.min(375, workArea.width - 32)
+        : Math.min(Math.max(660, Math.min(860, count * 145 + 245)), workArea.width - 32);
     const height = isCollapsed ? 52 : (count > 4 ? 124 : 96);
 
     let x = workArea.x + Math.round((workArea.width - width) / 2);
@@ -1123,6 +1123,19 @@ ipcMain.on('sceneMenu:updateState', (event, payload) => {
     if (!payload || typeof payload !== 'object') return;
     floatingSceneMenuState = { ...floatingSceneMenuState, ...payload };
     syncFloatingSceneMenuWindow();
+});
+
+ipcMain.on('sceneMenu:micLevel', (event, payload) => {
+    if (!floatingSceneMenuState.enabled || !sceneMenuReady || !sceneMenuWindow || sceneMenuWindow.isDestroyed() || !sceneMenuWindow.isVisible()) {
+        return;
+    }
+    sceneMenuWindow.webContents.send('sceneMenu:micLevel', payload);
+});
+
+ipcMain.on('sceneMenu:toggleMicMute', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('sceneMenu:toggleMicMute');
+    }
 });
 
 ipcMain.on('sceneMenu:selectScene', (event, sceneId) => {
@@ -1739,7 +1752,7 @@ function createTray() {
         }
 
         updateTrayMenu();
-        appTray.setToolTip('EdmaCam Pro 3.6.6 - Salida edmacam PRO (30 FPS)');
+        appTray.setToolTip('EdmaCam Pro 3.6.7 - Salida edmacam PRO (30 FPS)');
 
         appTray.on('click', () => {
             focusMainWindow();

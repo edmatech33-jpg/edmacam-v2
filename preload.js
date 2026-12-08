@@ -53,6 +53,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onSceneMenuSelect: (callback) => ipcRenderer.on('sceneMenu:selectScene', (_, sceneId) => callback(sceneId)),
     onSceneMenuClosed: (callback) => ipcRenderer.on('sceneMenu:closed', () => callback()),
     onSceneMenuStartRecording: (callback) => ipcRenderer.on('sceneMenu:startRecording', () => callback()),
+    sendFloatingSceneMicLevel: (payload) => ipcRenderer.send('sceneMenu:micLevel', payload),
+    onSceneMenuToggleMicMute: (callback) => ipcRenderer.on('sceneMenu:toggleMicMute', () => callback()),
     openScreenCropOverlay: (currentCrop) => ipcRenderer.send('screenCrop:open', currentCrop),
     getScreenWorkAreaNorm: () => ipcRenderer.invoke('screenCrop:getWorkAreaNorm'),
     onScreenCropUpdated: (callback) => ipcRenderer.on('screenCrop:updated', (_, rect) => callback(rect)),
@@ -77,8 +79,10 @@ contextBridge.exposeInMainWorld('pipAPI', {
 
 contextBridge.exposeInMainWorld('sceneMenuAPI', {
     onUpdate: (callback) => ipcRenderer.on('sceneMenu:updateState', (_, data) => callback(data)),
+    onMicLevel: (callback) => ipcRenderer.on('sceneMenu:micLevel', (_, data) => callback(data)),
     selectScene: (sceneId) => ipcRenderer.send('sceneMenu:selectScene', sceneId),
     startRecording: () => ipcRenderer.send('sceneMenu:startRecording'),
+    toggleMicMute: () => ipcRenderer.send('sceneMenu:toggleMicMute'),
     openScreenCrop: () => ipcRenderer.send('screenCrop:requestOpenFromChild'),
     toggleCollapse: (collapsed) => ipcRenderer.send('sceneMenu:toggleCollapse', collapsed),
     closeMenu: () => ipcRenderer.send('sceneMenu:close'),
