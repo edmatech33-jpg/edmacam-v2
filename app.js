@@ -1256,11 +1256,19 @@ function stopSystemAudioCapture(silent = false) {
     if (!silent) showToast('Audio del sistema desactivado');
 }
 
+let micDspIntervalId = null;
+let micPreGateBuf = null;
+let micVuTimeBuf = null;
+
 function startVUMeterLoop() {
     if (!state.audioAnalyser && !state.systemAudioAnalyser) return;
     const timeData = new Uint8Array(state.audioAnalyser ? state.audioAnalyser.fftSize : 256);
-    const preGateData = new Uint8Array(state.micPreGateAnalyser ? state.micPreGateAnalyser.fftSize : 256);
     const sysTimeData = new Uint8Array(256);
+    micVuTimeBuf = timeData;
+    if (!micPreGateBuf || micPreGateBuf.length !== (state.micPreGateAnalyser ? state.micPreGateAnalyser.fftSize : 256)) {
+        micPreGateBuf = new Uint8Array(state.micPreGateAnalyser ? state.micPreGateAnalyser.fftSize : 256);
+    }
+
     let lastDomUpdate = 0;
     let lastMicText = '';
     let lastMicWidth = '';
@@ -1271,31 +1279,61 @@ function startVUMeterLoop() {
     let lastVoiceActiveAt = 0;
     let lastDuckActive = null;
 
-    function updateVU() {
+    // Background-safe DSP loop (25ms interval): NEVER freezes when main window is minimized/occluded during PiP+Desktop recording
+    if (micDspIntervalId) clearInterval(micDspIntervalId);
+    micDspIntervalId = setInterval(() => {
         const now = performance.now();
         if (state.audioCtx && state.audioCtx.state === 'suspended') {
             state.audioCtx.resume().catch(() => {});
         }
 
-        // 0. Noise Gate & Auto-Ducking driven by pre-gate voice energy
+        // Keep lipSyncLevel alive even when EdmaCam mainWindow is minimized behind another app (for floating PiP voice border!)
+        if (!state.micStream || state.isMicMuted || !state.audioAnalyser) {
+            state.lipSyncLevel = 0;
+        } else {
+            state.audioAnalyser.getByteTimeDomainData(micVuTimeBuf);
+            let sumSquares = 0;
+            let peak = 0;
+            for (let i = 0; i < micVuTimeBuf.length; i++) {
+                const sample = (micVuTimeBuf[i] - 128) / 128;
+                const abs = Math.abs(sample);
+                if (abs > peak) peak = abs;
+                sumSquares += sample * sample;
+            }
+            const rms = Math.sqrt(sumSquares / micVuTimeBuf.length);
+            let percent = 0;
+            let rawLip = 0;
+            if (peak > 0.005) {
+                const energy = (rms * 0.7) + (peak * 0.3);
+                percent = Math.min(100, Math.round(Math.pow(energy * 3.0, 0.72) * 100));
+                if (percent > 2) {
+                    rawLip = Math.min(1, Math.pow(percent / 48, 0.72));
+                }
+            }
+            const smoothFactor = rawLip > state.lipSyncLevel ? 0.65 : 0.35;
+            state.lipSyncLevel = state.lipSyncLevel * (1 - smoothFactor) + rawLip * smoothFactor;
+        }
+
+        // Noise Gate & Auto-Ducking driven by pre-gate voice energy (immune to rAF pause)
         if (state.micStream && !state.isMicMuted && state.micPreGateAnalyser && state.audioCtx && (state.micGateEnabled || (state.micDuckingEnabled && state.isSystemAudioActive))) {
-            state.micPreGateAnalyser.getByteTimeDomainData(preGateData);
+            state.micPreGateAnalyser.getByteTimeDomainData(micPreGateBuf);
             let preSum = 0;
-            for (let i = 0; i < preGateData.length; i++) {
-                const s = (preGateData[i] - 128) / 128;
+            for (let i = 0; i < micPreGateBuf.length; i++) {
+                const s = (micPreGateBuf[i] - 128) / 128;
                 preSum += s * s;
             }
-            const preRms = Math.sqrt(preSum / preGateData.length);
+            const preRms = Math.sqrt(preSum / micPreGateBuf.length);
             const preDb = preRms > 0.0001 ? (20 * Math.log10(preRms)) : -90;
             const threshDb = Number(state.micGateThresholdDb ?? -45);
             const audioNow = state.audioCtx.currentTime;
 
             if (state.micGateEnabled && state.micGateGainNode) {
                 if (preDb >= threshDb) gateLastOpenAt = now;
-                const gateOpen = (now - gateLastOpenAt) <= 230;
+                // Smooth 380ms hold + fast 4ms attack prevents cutting off soft syllables or pauses
+                const gateOpen = (now - gateLastOpenAt) <= 380;
                 if (gateOpen !== lastGateOpen) {
                     lastGateOpen = gateOpen;
-                    state.micGateGainNode.gain.setTargetAtTime(gateOpen ? 1.0 : 0.012, audioNow, gateOpen ? 0.008 : 0.055);
+                    state.micGateGainNode.gain.setTargetAtTime(gateOpen ? 1.0 : 0.015, audioNow, gateOpen ? 0.004 : 0.095);
                     if (DOM.micGateStatusDot) {
                         DOM.micGateStatusDot.style.background = gateOpen ? '#22c55e' : '#64748b';
                     }
@@ -1308,13 +1346,13 @@ function startVUMeterLoop() {
             if (state.micDuckingEnabled && state.isSystemAudioActive && state.systemAudioGain) {
                 const voiceThresh = state.micGateEnabled ? threshDb : -46;
                 if (preDb >= voiceThresh) lastVoiceActiveAt = now;
-                const duckActive = (now - lastVoiceActiveAt) <= 320;
+                const duckActive = (now - lastVoiceActiveAt) <= 380;
                 if (duckActive !== lastDuckActive) {
                     lastDuckActive = duckActive;
                     const baseGain = (Number(state.systemAudioVolume ?? 80) || 0) / 100;
                     const duckPct = Math.max(0.2, Math.min(0.9, (Number(state.micDuckingAmount ?? 65) || 65) / 100));
                     const targetSysGain = duckActive ? (baseGain * (1 - duckPct)) : baseGain;
-                    state.systemAudioGain.gain.setTargetAtTime(targetSysGain, audioNow, duckActive ? 0.06 : 0.32);
+                    state.systemAudioGain.gain.setTargetAtTime(targetSysGain, audioNow, duckActive ? 0.06 : 0.35);
                 }
             } else if (lastDuckActive) {
                 lastDuckActive = false;
@@ -1334,12 +1372,15 @@ function startVUMeterLoop() {
                 }
             }
         }
+    }, 25);
+
+    function updateVU() {
+        const now = performance.now();
 
         // 1. Vumeter del micrófono
         let micText = 'Inactivo';
         let micWidth = '0%';
         if (!state.micStream || state.isMicMuted || !state.audioAnalyser) {
-            state.lipSyncLevel = 0;
             micText = state.isMicMuted ? 'Mute' : 'Inactivo';
         } else {
             state.audioAnalyser.getByteTimeDomainData(timeData);
@@ -1353,16 +1394,10 @@ function startVUMeterLoop() {
             }
             const rms = Math.sqrt(sumSquares / timeData.length);
             let percent = 0;
-            let rawLip = 0;
             if (peak > 0.005) {
                 const energy = (rms * 0.7) + (peak * 0.3);
                 percent = Math.min(100, Math.round(Math.pow(energy * 3.0, 0.72) * 100));
-                if (percent > 2) {
-                    rawLip = Math.min(1, Math.pow(percent / 48, 0.72));
-                }
             }
-            const smoothFactor = rawLip > state.lipSyncLevel ? 0.65 : 0.35;
-            state.lipSyncLevel = state.lipSyncLevel * (1 - smoothFactor) + rawLip * smoothFactor;
             micWidth = `${percent}%`;
             micText = percent > 0 ? `${percent}%` : '0%';
         }
@@ -4250,7 +4285,11 @@ function renderPipCameraBuffer(w, h, liveFilter) {
         pipCleanCanvas = document.createElement('canvas');
         pipCleanCtx = pipCleanCanvas.getContext('2d', { alpha: false });
     }
-    return renderCameraSceneBuffer(pipCleanCanvas, pipCleanCtx, w, h, liveFilter, false, {
+    // Cap PiP internal buffer width at 854px (preserving exact aspect) so miniature compositing stays light on CPU/audio thread
+    const maxW = 854;
+    const pipW = w > maxW ? maxW : w;
+    const pipH = w > maxW ? Math.max(1, Math.round((maxW * h) / Math.max(1, w))) : h;
+    return renderCameraSceneBuffer(pipCleanCanvas, pipCleanCtx, pipW, pipH, liveFilter, false, {
         zoom: state.pipZoom,
         flipH: state.pipFlipH,
         flipV: state.pipFlipV,
