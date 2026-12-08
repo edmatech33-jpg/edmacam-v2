@@ -539,7 +539,7 @@
                             <div class="toggle-switch-wrapper">
                                 <div class="toggle-switch-label">
                                     <span class="toggle-title">Logo / Marca de Agua</span>
-                                    <span class="toggle-subtitle">Inserta tu logo en la esquina</span>
+                                    <span class="toggle-subtitle">Inserta tu logo con fondo transparente en pantalla</span>
                                 </div>
                                 <label class="switch">
                                     <input type="checkbox" id="watermarkToggle">
@@ -549,9 +549,58 @@
 
                             <div id="watermarkInputs" style="display: none; flex-direction: column; gap: 12px; margin-top: 6px;">
                                 <input type="file" id="watermarkFileInput" accept="image/*" class="pro-input">
+
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Tamaño del Logo</span>
+                                        <span class="slider-val-badge" id="wmSizeBadge">15%</span>
+                                    </div>
+                                    <input type="range" id="wmSizeSlider" min="5" max="60" value="15" class="pro-slider">
+                                </div>
+
                                 <div class="slider-group">
                                     <div class="slider-label"><span>Opacidad</span><span class="slider-val-badge" id="wmOpacityBadge">85%</span></div>
-                                    <input type="range" id="wmOpacitySlider" min="20" max="100" value="85" class="pro-slider">
+                                    <input type="range" id="wmOpacitySlider" min="15" max="100" value="85" class="pro-slider">
+                                </div>
+
+                                <div class="slider-group">
+                                    <div class="slider-label"><span>Ubicación en Pantalla</span></div>
+                                    <select id="wmPositionSelect" class="pro-select">
+                                        <option value="top-right" selected>Superior Derecha</option>
+                                        <option value="top-left">Superior Izquierda</option>
+                                        <option value="bottom-right">Inferior Derecha</option>
+                                        <option value="bottom-left">Inferior Izquierda</option>
+                                        <option value="center">Centro de Pantalla</option>
+                                        <option value="custom">Posición Libre (X / Y)</option>
+                                    </select>
+                                </div>
+
+                                <div id="wmCustomPosControls" style="display: none; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.08);">
+                                    <div class="slider-group">
+                                        <div class="slider-label">
+                                            <span>Posición Horizontal (X)</span>
+                                            <span class="slider-val-badge" id="wmPosXBadge">90%</span>
+                                        </div>
+                                        <input type="range" id="wmPosXSlider" min="0" max="100" value="90" class="pro-slider">
+                                    </div>
+                                    <div class="slider-group">
+                                        <div class="slider-label">
+                                            <span>Posición Vertical (Y)</span>
+                                            <span class="slider-val-badge" id="wmPosYBadge">12%</span>
+                                        </div>
+                                        <input type="range" id="wmPosYSlider" min="0" max="100" value="12" class="pro-slider">
+                                    </div>
+                                </div>
+
+                                <div class="toggle-switch-wrapper" style="margin-top: 2px;">
+                                    <div class="toggle-switch-label">
+                                        <span class="toggle-title" style="font-size: 0.78rem;">Quitar Fondo Blanco (Solo Logo)</span>
+                                        <span class="toggle-subtitle">Vuelve transparente el fondo blanco si tu imagen no es PNG sin fondo</span>
+                                    </div>
+                                    <label class="switch">
+                                        <input type="checkbox" id="wmRemoveBgToggle" checked>
+                                        <span class="slider-switch"></span>
+                                    </label>
                                 </div>
                             </div>
                         </div>

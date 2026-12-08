@@ -162,6 +162,12 @@ const state = {
     lowerThirdsActive: false,
     watermarkActive: false,
     watermarkOpacity: 0.85,
+    watermarkSize: 15,
+    watermarkPosition: 'top-right',
+    watermarkPosX: 90,
+    watermarkPosY: 12,
+    watermarkRemoveBg: true,
+    watermarkRawImage: null,
     watermarkImage: null,
     cameraPipActive: false, // In-Canvas Camera Miniature
     pipSize: 28,            // 15% to 55%
@@ -393,6 +399,15 @@ function cacheDOMElements() {
     DOM.watermarkFileInput = document.getElementById('watermarkFileInput');
     DOM.wmOpacitySlider = document.getElementById('wmOpacitySlider');
     DOM.wmOpacityBadge = document.getElementById('wmOpacityBadge');
+    DOM.wmSizeSlider = document.getElementById('wmSizeSlider');
+    DOM.wmSizeBadge = document.getElementById('wmSizeBadge');
+    DOM.wmPositionSelect = document.getElementById('wmPositionSelect');
+    DOM.wmCustomPosControls = document.getElementById('wmCustomPosControls');
+    DOM.wmPosXSlider = document.getElementById('wmPosXSlider');
+    DOM.wmPosXBadge = document.getElementById('wmPosXBadge');
+    DOM.wmPosYSlider = document.getElementById('wmPosYSlider');
+    DOM.wmPosYBadge = document.getElementById('wmPosYBadge');
+    DOM.wmRemoveBgToggle = document.getElementById('wmRemoveBgToggle');
 
     // Camera Miniature (PiP) Controls
     DOM.pipToggle = document.getElementById('pipToggle');
@@ -3651,12 +3666,7 @@ function renderMasterLoop(forceSensorSync = false) {
 
     // 7. WATERMARK — only when active
     if (state.watermarkActive && state.watermarkImage) {
-        ctx.save();
-        ctx.globalAlpha = state.watermarkOpacity;
-        const wmWidth = Math.min(180, w * 0.15);
-        const wmHeight = (wmWidth * state.watermarkImage.naturalHeight) / state.watermarkImage.naturalWidth;
-        ctx.drawImage(state.watermarkImage, w - wmWidth - 30, 30, wmWidth, wmHeight);
-        ctx.restore();
+        renderWatermarkCanvas(ctx, w, h);
     }
 
     // Update recording frame buffer(s) with exact aspect ratio
@@ -3810,12 +3820,7 @@ function renderCameraSceneBuffer(targetCanvas, targetCtx, w, h, liveFilter, incl
         }
 
         if (state.watermarkActive && state.watermarkImage) {
-            targetCtx.save();
-            targetCtx.globalAlpha = state.watermarkOpacity;
-            const wmWidth = Math.min(180, w * 0.15);
-            const wmHeight = (wmWidth * state.watermarkImage.naturalHeight) / state.watermarkImage.naturalWidth;
-            targetCtx.drawImage(state.watermarkImage, w - wmWidth - 30, 30, wmWidth, wmHeight);
-            targetCtx.restore();
+            renderWatermarkCanvas(targetCtx, w, h);
         }
     }
 
@@ -4472,6 +4477,57 @@ function renderFaceEmojiMask(ctx, w, h, originX = 0, originY = 0, transformOpts 
 // This stub keeps backward compatibility if called elsewhere.
 function applyColorGradingAndFilters(ctx, w, h) {
     // No-op: logic moved to applyLiveFilter() for both bypass and canvas modes
+}
+
+// Watermark / Logo stamped directly on Canvas (supports PNG alpha, auto white-bg strip, size & position)
+function renderWatermarkCanvas(targetCtx, w, h) {
+    const wm = state.watermarkImage;
+    if (!targetCtx || !wm) return;
+    const natW = wm.naturalWidth || wm.width || 0;
+    const natH = wm.naturalHeight || wm.height || 0;
+    if (!natW || !natH) return;
+
+    const pct = Math.max(5, Math.min(60, Number(state.watermarkSize ?? 15) || 15));
+    const wmWidth = Math.max(24, Math.round(w * (pct / 100)));
+    const wmHeight = Math.max(12, Math.round((wmWidth * natH) / natW));
+    const margin = Math.round(Math.max(18, Math.min(36, Math.min(w, h) * 0.03)));
+
+    let drawX = w - wmWidth - margin;
+    let drawY = margin;
+    switch (state.watermarkPosition || 'top-right') {
+        case 'top-left':
+            drawX = margin;
+            drawY = margin;
+            break;
+        case 'bottom-right':
+            drawX = w - wmWidth - margin;
+            drawY = h - wmHeight - margin;
+            break;
+        case 'bottom-left':
+            drawX = margin;
+            drawY = h - wmHeight - margin;
+            break;
+        case 'center':
+            drawX = Math.round((w - wmWidth) / 2);
+            drawY = Math.round((h - wmHeight) / 2);
+            break;
+        case 'custom': {
+            const nx = Math.max(0, Math.min(1, (Number(state.watermarkPosX ?? 90) || 0) / 100));
+            const ny = Math.max(0, Math.min(1, (Number(state.watermarkPosY ?? 12) || 0) / 100));
+            drawX = Math.round(nx * Math.max(0, w - wmWidth));
+            drawY = Math.round(ny * Math.max(0, h - wmHeight));
+            break;
+        }
+        default: // 'top-right'
+            drawX = w - wmWidth - margin;
+            drawY = margin;
+            break;
+    }
+
+    targetCtx.save();
+    targetCtx.globalAlpha = Number.isFinite(state.watermarkOpacity) ? state.watermarkOpacity : 0.85;
+    targetCtx.drawImage(wm, drawX, drawY, wmWidth, wmHeight);
+    targetCtx.restore();
 }
 
 // Lower Thirds stamped on Canvas
@@ -6293,6 +6349,11 @@ function captureFullStudioPrefs() {
         ltSocial: DOM.ltSocialInput?.value ?? '@edmacampro',
         watermarkActive: Boolean(state.watermarkActive),
         watermarkOpacity: Number.isFinite(state.watermarkOpacity) ? state.watermarkOpacity : 0.85,
+        watermarkSize: Number.isFinite(state.watermarkSize) ? state.watermarkSize : 15,
+        watermarkPosition: state.watermarkPosition || 'top-right',
+        watermarkPosX: Number.isFinite(state.watermarkPosX) ? state.watermarkPosX : 90,
+        watermarkPosY: Number.isFinite(state.watermarkPosY) ? state.watermarkPosY : 12,
+        watermarkRemoveBg: Boolean(state.watermarkRemoveBg),
         emojiMaskType: state.emojiMaskType || 'emoji',
         selectedEmoji: state.selectedEmoji || '😎',
         selectedMaskImageSrc: (state.selectedMaskImageSrc && state.selectedMaskImageSrc.length <= 200000)
@@ -6582,9 +6643,21 @@ function syncDockControlsFromState() {
 
     if (DOM.watermarkToggle) DOM.watermarkToggle.checked = Boolean(state.watermarkActive);
     if (DOM.watermarkInputs) DOM.watermarkInputs.style.display = state.watermarkActive ? 'flex' : 'none';
+    const wmSizePct = Math.round(Number.isFinite(state.watermarkSize) ? state.watermarkSize : 15);
+    if (DOM.wmSizeSlider) DOM.wmSizeSlider.value = String(wmSizePct);
+    if (DOM.wmSizeBadge) DOM.wmSizeBadge.textContent = `${wmSizePct}%`;
     const wmPct = Math.round((Number.isFinite(state.watermarkOpacity) ? state.watermarkOpacity : 0.85) * 100);
     if (DOM.wmOpacitySlider) DOM.wmOpacitySlider.value = String(wmPct);
     if (DOM.wmOpacityBadge) DOM.wmOpacityBadge.textContent = `${wmPct}%`;
+    if (DOM.wmPositionSelect) DOM.wmPositionSelect.value = state.watermarkPosition || 'top-right';
+    if (DOM.wmCustomPosControls) DOM.wmCustomPosControls.style.display = state.watermarkPosition === 'custom' ? 'flex' : 'none';
+    const wmPosXPct = Math.round(Number.isFinite(state.watermarkPosX) ? state.watermarkPosX : 90);
+    const wmPosYPct = Math.round(Number.isFinite(state.watermarkPosY) ? state.watermarkPosY : 12);
+    if (DOM.wmPosXSlider) DOM.wmPosXSlider.value = String(wmPosXPct);
+    if (DOM.wmPosXBadge) DOM.wmPosXBadge.textContent = `${wmPosXPct}%`;
+    if (DOM.wmPosYSlider) DOM.wmPosYSlider.value = String(wmPosYPct);
+    if (DOM.wmPosYBadge) DOM.wmPosYBadge.textContent = `${wmPosYPct}%`;
+    if (DOM.wmRemoveBgToggle) DOM.wmRemoveBgToggle.checked = Boolean(state.watermarkRemoveBg);
     if (DOM.watermarkImg) DOM.watermarkImg.style.opacity = state.watermarkOpacity;
 
     if (DOM.emojiMaskToggle) DOM.emojiMaskToggle.checked = Boolean(state.emojiMaskActive);
@@ -7017,6 +7090,21 @@ async function applySceneConfig(rawCfg, options = {}) {
         if ('watermarkActive' in rawCfg) state.watermarkActive = Boolean(rawCfg.watermarkActive);
         if ('watermarkOpacity' in rawCfg && Number.isFinite(rawCfg.watermarkOpacity)) {
             state.watermarkOpacity = rawCfg.watermarkOpacity;
+        }
+        if ('watermarkSize' in rawCfg && Number.isFinite(rawCfg.watermarkSize)) {
+            state.watermarkSize = rawCfg.watermarkSize;
+        }
+        if ('watermarkPosition' in rawCfg && rawCfg.watermarkPosition) {
+            state.watermarkPosition = rawCfg.watermarkPosition;
+        }
+        if ('watermarkPosX' in rawCfg && Number.isFinite(rawCfg.watermarkPosX)) {
+            state.watermarkPosX = rawCfg.watermarkPosX;
+        }
+        if ('watermarkPosY' in rawCfg && Number.isFinite(rawCfg.watermarkPosY)) {
+            state.watermarkPosY = rawCfg.watermarkPosY;
+        }
+        if ('watermarkRemoveBg' in rawCfg) {
+            state.watermarkRemoveBg = Boolean(rawCfg.watermarkRemoveBg);
         }
         if ('emojiMaskType' in rawCfg) state.emojiMaskType = rawCfg.emojiMaskType === 'image' ? 'image' : 'emoji';
         if ('selectedEmoji' in rawCfg && rawCfg.selectedEmoji) state.selectedEmoji = rawCfg.selectedEmoji;
@@ -8355,7 +8443,140 @@ function setupEventListeners() {
         DOM.ltSocialText.textContent = (e.target.value || 'edmacampro').replace('@', '');
     });
 
-    // Watermark Logo (Rendered directly on Canvas for recording and stream)
+    // Watermark Logo (Rendered directly on Canvas with transparent background, size & position)
+    function processWatermarkImage() {
+        const rawImg = state.watermarkRawImage;
+        if (!rawImg) {
+            state.watermarkImage = null;
+            return;
+        }
+        if (!state.watermarkRemoveBg) {
+            state.watermarkImage = rawImg;
+            state.visualStateRev++;
+            return;
+        }
+
+        const origW = rawImg.naturalWidth || rawImg.width || 0;
+        const origH = rawImg.naturalHeight || rawImg.height || 0;
+        if (!origW || !origH) {
+            state.watermarkImage = rawImg;
+            return;
+        }
+
+        const maxDim = 900;
+        const scale = Math.min(1, maxDim / Math.max(origW, origH));
+        const cw = Math.max(1, Math.round(origW * scale));
+        const ch = Math.max(1, Math.round(origH * scale));
+
+        const off = document.createElement('canvas');
+        off.width = cw;
+        off.height = ch;
+        const octx = off.getContext('2d', { willReadFrequently: true });
+        octx.clearRect(0, 0, cw, ch);
+        octx.drawImage(rawImg, 0, 0, cw, ch);
+
+        const imgData = octx.getImageData(0, 0, cw, ch);
+        const data = imgData.data;
+
+        // If the image already has real alpha transparency anywhere, leave it 100% intact
+        let hasNativeAlpha = false;
+        for (let i = 3; i < data.length; i += 8) {
+            if (data[i] < 245) {
+                hasNativeAlpha = true;
+                break;
+            }
+        }
+        if (hasNativeAlpha) {
+            state.watermarkImage = rawImg;
+            state.visualStateRev++;
+            return;
+        }
+
+        // Check corner pixels to detect an opaque white/near-white background box
+        const cornerCoords = [0, cw - 1, (ch - 1) * cw, (ch - 1) * cw + (cw - 1)];
+        let sumR = 0, sumG = 0, sumB = 0, lightCorners = 0;
+        for (const pIdx of cornerCoords) {
+            const off4 = pIdx * 4;
+            const r = data[off4], g = data[off4 + 1], b = data[off4 + 2];
+            const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+            if (r >= 205 && g >= 205 && b >= 205 && chroma <= 36) {
+                sumR += r; sumG += g; sumB += b;
+                lightCorners++;
+            }
+        }
+
+        if (lightCorners < 2) {
+            state.watermarkImage = rawImg;
+            state.visualStateRev++;
+            return;
+        }
+
+        const bgR = sumR / lightCorners;
+        const bgG = sumG / lightCorners;
+        const bgB = sumB / lightCorners;
+
+        // Edge flood-fill removes only connected outer white background so interior white details stay crisp
+        const visited = new Uint8Array(cw * ch);
+        const queue = new Int32Array(cw * ch);
+        let qHead = 0, qTail = 0;
+
+        const isBgPixel = (pIdx) => {
+            const o = pIdx * 4;
+            const r = data[o], g = data[o + 1], b = data[o + 2];
+            const dr = r - bgR, dg = g - bgG, db = b - bgB;
+            const distSq = dr * dr + dg * dg + db * db;
+            const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+            return distSq <= 3000 && chroma <= 42;
+        };
+
+        const pushEdge = (pIdx) => {
+            if (!visited[pIdx] && isBgPixel(pIdx)) {
+                visited[pIdx] = 1;
+                data[pIdx * 4 + 3] = 0;
+                queue[qTail++] = pIdx;
+            }
+        };
+
+        for (let x = 0; x < cw; x++) {
+            pushEdge(x);
+            pushEdge((ch - 1) * cw + x);
+        }
+        for (let y = 1; y < ch - 1; y++) {
+            pushEdge(y * cw);
+            pushEdge(y * cw + (cw - 1));
+        }
+
+        while (qHead < qTail) {
+            const cur = queue[qHead++];
+            const cx = cur % cw;
+            const cy = (cur - cx) / cw;
+            if (cx > 0) pushEdge(cur - 1);
+            if (cx < cw - 1) pushEdge(cur + 1);
+            if (cy > 0) pushEdge(cur - cw);
+            if (cy < ch - 1) pushEdge(cur + cw);
+        }
+
+        // Anti-aliased halo softening for opaque pixels touching the removed background
+        for (let y = 1; y < ch - 1; y++) {
+            for (let x = 1; x < cw - 1; x++) {
+                const idx = y * cw + x;
+                if (visited[idx]) continue;
+                if (visited[idx - 1] || visited[idx + 1] || visited[idx - cw] || visited[idx + cw]) {
+                    const o = idx * 4;
+                    const r = data[o], g = data[o + 1], b = data[o + 2];
+                    const dist = Math.hypot(r - bgR, g - bgG, b - bgB);
+                    if (dist < 85) {
+                        data[o + 3] = Math.min(data[o + 3], Math.round(Math.max(0, (dist - 42) / 43) * 255));
+                    }
+                }
+            }
+        }
+
+        octx.putImageData(imgData, 0, 0);
+        state.watermarkImage = off;
+        state.visualStateRev++;
+    }
+
     DOM.watermarkToggle?.addEventListener('change', (e) => {
         state.watermarkActive = e.target.checked;
         DOM.watermarkInputs.style.display = state.watermarkActive ? 'flex' : 'none';
@@ -8363,14 +8584,17 @@ function setupEventListeners() {
     });
 
     DOM.watermarkFileInput?.addEventListener('change', (e) => {
-        const file = e.target.files[0];
+        const file = e.target.files?.[0];
         if (file) {
             const reader = new FileReader();
             reader.onload = (evt) => {
                 const img = new Image();
                 img.onload = () => {
-                    state.watermarkImage = img;
+                    state.watermarkRawImage = img;
+                    processWatermarkImage();
                     DOM.watermarkImg.src = img.src;
+                    updateDisplayMode();
+                    showToast('Logo cargado sin fondo blanco', 'fa-image');
                 };
                 img.src = evt.target.result;
             };
@@ -8378,10 +8602,45 @@ function setupEventListeners() {
         }
     });
 
+    DOM.wmSizeSlider?.addEventListener('input', (e) => {
+        state.watermarkSize = parseInt(e.target.value, 10) || 15;
+        if (DOM.wmSizeBadge) DOM.wmSizeBadge.textContent = `${state.watermarkSize}%`;
+        state.visualStateRev++;
+        scheduleSaveStudioPrefs();
+    });
+
     DOM.wmOpacitySlider?.addEventListener('input', (e) => {
         state.watermarkOpacity = parseInt(e.target.value) / 100;
         DOM.wmOpacityBadge.textContent = `${e.target.value}%`;
         DOM.watermarkImg.style.opacity = state.watermarkOpacity;
+        state.visualStateRev++;
+    });
+
+    DOM.wmPositionSelect?.addEventListener('change', (e) => {
+        state.watermarkPosition = e.target.value || 'top-right';
+        if (DOM.wmCustomPosControls) {
+            DOM.wmCustomPosControls.style.display = state.watermarkPosition === 'custom' ? 'flex' : 'none';
+        }
+        state.visualStateRev++;
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.wmPosXSlider?.addEventListener('input', (e) => {
+        state.watermarkPosX = parseInt(e.target.value, 10) || 0;
+        if (DOM.wmPosXBadge) DOM.wmPosXBadge.textContent = `${state.watermarkPosX}%`;
+        state.visualStateRev++;
+    });
+
+    DOM.wmPosYSlider?.addEventListener('input', (e) => {
+        state.watermarkPosY = parseInt(e.target.value, 10) || 0;
+        if (DOM.wmPosYBadge) DOM.wmPosYBadge.textContent = `${state.watermarkPosY}%`;
+        state.visualStateRev++;
+    });
+
+    DOM.wmRemoveBgToggle?.addEventListener('change', (e) => {
+        state.watermarkRemoveBg = Boolean(e.target.checked);
+        processWatermarkImage();
+        scheduleSaveStudioPrefs();
     });
 
     // ==================== CAMERA MINIATURE (PIP) LISTENERS ====================
