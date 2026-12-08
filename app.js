@@ -876,7 +876,7 @@ function applyMicProcessingSettings() {
         }
     }
     if (state.micMonitorGainNode) {
-        const monitorBlockedByLoopback = Boolean(state.isRecording && (state.isSystemAudioActive || state.isScreenSharing));
+        const monitorBlockedByLoopback = Boolean(state.isRecording && state.isSystemAudioActive);
         const monGain = (state.micMonitorEnabled && !monitorBlockedByLoopback)
             ? Math.max(0, Math.min(1, (Number(state.micMonitorVolume ?? 60) || 0) / 100))
             : 0;
@@ -5380,8 +5380,8 @@ async function startRecording() {
         state.lastRecordedCamSeq = -1;
         state.lastRecordedVisualRev = -1;
         applyMicProcessingSettings();
-        if (state.micMonitorEnabled && (state.isSystemAudioActive || state.isScreenSharing)) {
-            showToast('🎧 Monitoreo silenciado al grabar audio PC para evitar voz doble', 'fa-headphones');
+        if (state.micMonitorEnabled && state.isSystemAudioActive) {
+            showToast('🎧 Monitoreo silenciado al grabar audio PC para evitar voz doble (apaga "Audio Externo/PC" si quieres escucharte)', 'fa-headphones');
         }
         syncFloatingPipState();
         updateRecordingCanvasFrame(isCameraOnly);
@@ -10321,11 +10321,11 @@ function setupEventListeners() {
         state.micMonitorEnabled = Boolean(e.target.checked);
         if (DOM.micMonitorControls) DOM.micMonitorControls.style.display = state.micMonitorEnabled ? 'flex' : 'none';
         applyMicProcessingSettings();
-        const blockedNow = Boolean(state.isRecording && (state.isSystemAudioActive || state.isScreenSharing));
+        const blockedNow = Boolean(state.isRecording && state.isSystemAudioActive);
         showToast(
             state.micMonitorEnabled
                 ? (blockedNow
-                    ? '🎧 Monitoreo en pausa mientras grabas audio PC (evita voz doble en el video)'
+                    ? '🎧 En pausa mientras grabas con "Audio Externo / PC" activo (evita voz doble)'
                     : '🎧 Monitoreo en vivo activo (usa audífonos para evitar eco)')
                 : 'Monitoreo en vivo desactivado',
             'fa-headphones'
