@@ -1244,8 +1244,23 @@ function onFaceDetectionResults(results) {
         return;
     }
 
-    const det = results.detections[0];
-    const box = det.boundingBox;
+    // Pick detection closest to previous tracked face (or first if none) to avoid multi-face jumps
+    let det = results.detections[0];
+    if (results.detections.length > 1 && state.detectedFace) {
+        let bestScore = Infinity;
+        for (const candidate of results.detections) {
+            const b = candidate?.boundingBox;
+            if (!b) continue;
+            const cx = typeof b.xCenter === 'number' ? b.xCenter : ((b.xMin || 0) + (b.width || 0.25) / 2);
+            const cy = typeof b.yCenter === 'number' ? b.yCenter : ((b.yMin || 0) + (b.height || 0.25) / 2);
+            const d = Math.hypot(cx - state.detectedFace.normX, cy - state.detectedFace.normY);
+            if (d < bestScore) {
+                bestScore = d;
+                det = candidate;
+            }
+        }
+    }
+    const box = det?.boundingBox;
     if (!box) return;
 
     const canvasW = DOM.outputCanvas.width || 1280;
@@ -1274,7 +1289,7 @@ function onFaceDetectionResults(results) {
     const faceH = normH * canvasH;
 
     // Head tilt angle calculation (from eye landmarks)
-    let angleRad = 0;
+    let angleRad = state.detectedFace?.angle || 0;
     const landmarks = det.landmarks;
     if (landmarks && landmarks.length >= 2) {
         const rightEye = landmarks[0];
@@ -1282,7 +1297,9 @@ function onFaceDetectionResults(results) {
         if (rightEye && leftEye && typeof rightEye.x === 'number' && typeof leftEye.x === 'number') {
             const dX = (leftEye.x - rightEye.x) * canvasW;
             const dY = (leftEye.y - rightEye.y) * canvasH;
-            angleRad = Math.atan2(dY, dX);
+            if (Math.hypot(dX, dY) > 4) {
+                angleRad = Math.max(-0.85, Math.min(0.85, Math.atan2(dY, dX)));
+            }
         }
     }
 
@@ -3912,53 +3929,90 @@ function getMaskImage(src) {
     return entry.loaded ? entry.img : null;
 }
 
+let lastFaceSmoothAt = 0;
 function renderFaceEmojiMask(ctx, w, h, originX = 0, originY = 0, transformOpts = null) {
+    const now = performance.now();
+    const ageMs = state.detectedFace ? (now - state.detectedFace.lastSeen) : Infinity;
+    const isFreshFace = Boolean(state.emojiAutoTrack && state.detectedFace && ageMs < 650);
+    const isGraceHold = Boolean(state.emojiAutoTrack && state.detectedFace && ageMs >= 650 && ageMs < 1600);
+
     let targetNormX = 0.5;
     let targetNormY = 0.38;
-    let targetNormSize = 0.38 * state.emojiScale;
+    let targetBaseDim = 0.245; // 0.245 * 1.55 ≈ 0.38 default proportion
     let targetAngle = 0;
 
-    const isRecent = state.detectedFace && (performance.now() - state.detectedFace.lastSeen < 650);
-
-    // Use detected face if tracking is active
-    if (state.emojiAutoTrack && isRecent) {
+    if (isFreshFace) {
         targetNormX = (typeof state.detectedFace.normX === 'number')
             ? state.detectedFace.normX
             : (state.detectedFace.x / (DOM.outputCanvas?.width || 1280));
         targetNormY = (typeof state.detectedFace.normY === 'number')
             ? state.detectedFace.normY
             : (state.detectedFace.y / (DOM.outputCanvas?.height || 720));
-        const faceDim = Math.max(state.detectedFace.normW ?? 0.25, state.detectedFace.normH ?? 0.25);
-        targetNormSize = faceDim * 1.55 * state.emojiScale;
+        targetBaseDim = Math.max(state.detectedFace.normW ?? 0.245, state.detectedFace.normH ?? 0.245);
         targetAngle = state.detectedFace.angle || 0;
     }
 
     // Sanitize to prevent NaN corruption
     if (!Number.isFinite(targetNormX)) targetNormX = 0.5;
     if (!Number.isFinite(targetNormY)) targetNormY = 0.38;
-    if (!Number.isFinite(targetNormSize) || targetNormSize <= 0) targetNormSize = 0.38 * state.emojiScale;
+    if (!Number.isFinite(targetBaseDim) || targetBaseDim <= 0.04) targetBaseDim = 0.245;
     if (!Number.isFinite(targetAngle)) targetAngle = 0;
 
-    // High responsiveness lerp for instant, jitter-free facial synchronization in normalized space
-    if (!state.faceCurrent || !Number.isFinite(state.faceCurrent.normX)) {
+    if (!state.faceCurrent || !Number.isFinite(state.faceCurrent.normX) || !Number.isFinite(state.faceCurrent.baseDim)) {
         state.faceCurrent = {
             normX: targetNormX,
             normY: targetNormY,
-            normSize: targetNormSize,
+            baseDim: targetBaseDim,
             angle: targetAngle
         };
-    } else {
-        const lerpFactor = isRecent ? 0.65 : 0.25; // Quick tracking when face seen, smooth return if lost
-        state.faceCurrent.normX += (targetNormX - state.faceCurrent.normX) * lerpFactor;
-        state.faceCurrent.normY += (targetNormY - state.faceCurrent.normY) * lerpFactor;
-        state.faceCurrent.normSize += (targetNormSize - state.faceCurrent.normSize) * lerpFactor;
-        state.faceCurrent.angle += (targetAngle - state.faceCurrent.angle) * lerpFactor;
+        lastFaceSmoothAt = now;
+    } else if (!isGraceHold && (now - lastFaceSmoothAt >= 11)) {
+        const dtScale = Math.min(2.0, Math.max(0.5, (now - lastFaceSmoothAt) / 16.67));
+        lastFaceSmoothAt = now;
+
+        if (isFreshFace) {
+            // 1. Position: deadzone removes BlazeFace 320x180 micro-tremor; speeds up on real head motion
+            const dx = targetNormX - state.faceCurrent.normX;
+            const dy = targetNormY - state.faceCurrent.normY;
+            const dist = Math.hypot(dx, dy);
+            if (dist > 0.0028) {
+                const t = Math.max(0, Math.min(1, (dist - 0.0028) / 0.045));
+                const posAlpha = Math.min(0.75, (0.13 + t * 0.48) * dtScale);
+                state.faceCurrent.normX += dx * posAlpha;
+                state.faceCurrent.normY += dy * posAlpha;
+            }
+
+            // 2. Size: strong deadzone + gentle smoothing eliminates breathing/pulsing ("pálpito")
+            const dDim = targetBaseDim - state.faceCurrent.baseDim;
+            const absDim = Math.abs(dDim);
+            if (absDim > 0.015) {
+                const tDim = Math.max(0, Math.min(1, (absDim - 0.015) / 0.08));
+                const dimAlpha = Math.min(0.32, (0.065 + tDim * 0.16) * dtScale);
+                state.faceCurrent.baseDim += dDim * dimAlpha;
+            }
+
+            // 3. Rotation: deadzone ignores small eye-landmark noise
+            const dAngle = targetAngle - state.faceCurrent.angle;
+            const absAngle = Math.abs(dAngle);
+            if (absAngle > 0.026) {
+                const tAng = Math.max(0, Math.min(1, (absAngle - 0.026) / 0.25));
+                const angAlpha = Math.min(0.45, (0.11 + tAng * 0.24) * dtScale);
+                state.faceCurrent.angle += dAngle * angAlpha;
+            }
+        } else {
+            // Smooth, gentle return to center if tracking disabled or face absent > 1.6s
+            const retAlpha = Math.min(0.22, 0.08 * dtScale);
+            state.faceCurrent.normX += (targetNormX - state.faceCurrent.normX) * retAlpha;
+            state.faceCurrent.normY += (targetNormY - state.faceCurrent.normY) * retAlpha;
+            state.faceCurrent.baseDim += (targetBaseDim - state.faceCurrent.baseDim) * retAlpha;
+            state.faceCurrent.angle += (targetAngle - state.faceCurrent.angle) * retAlpha;
+        }
     }
 
     const lipAmt = (state.emojiLipSync && state.lipSyncLevel > 0.03) ? state.lipSyncLevel : 0;
     const drawX = originX + state.faceCurrent.normX * w;
     const scaledOffsetY = (state.emojiOffsetY / 720) * h;
-    const drawSize = state.faceCurrent.normSize * Math.min(w, h);
+    const drawSize = (state.faceCurrent.baseDim * 1.55 * state.emojiScale) * Math.min(w, h);
     const lipBounceY = lipAmt * drawSize * 0.05;
     const drawY = originY + state.faceCurrent.normY * h + scaledOffsetY + lipBounceY;
 
