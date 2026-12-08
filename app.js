@@ -127,6 +127,9 @@ const state = {
 
     // Beauty & Filters
     beautyLevel: 0, // 0 to 100
+    beautyGlow: 0, // 0 to 100
+    beautyWarmth: 0, // 0 to 100
+    beautyPreset: 'natural',
     activeLUT: 'none',
     brightness: 100,
     contrast: 100,
@@ -325,8 +328,13 @@ function cacheDOMElements() {
     DOM.glowWidthBadge = document.getElementById('glowWidthBadge');
 
     // Filters & Beauty
+    DOM.beautyPresetBtns = document.querySelectorAll('[data-beauty-preset]');
     DOM.beautySlider = document.getElementById('beautySlider');
     DOM.beautyValBadge = document.getElementById('beautyValBadge');
+    DOM.beautyGlowSlider = document.getElementById('beautyGlowSlider');
+    DOM.beautyGlowBadge = document.getElementById('beautyGlowBadge');
+    DOM.beautyWarmthSlider = document.getElementById('beautyWarmthSlider');
+    DOM.beautyWarmthBadge = document.getElementById('beautyWarmthBadge');
     DOM.lutBtns = document.querySelectorAll('[data-lut]');
     DOM.brightSlider = document.getElementById('brightSlider');
     DOM.brightVal = document.getElementById('brightVal');
@@ -2740,13 +2748,30 @@ function getLiveFilterString() {
     if (state.saturation !== 100) filterParts.push(`saturate(${state.saturation}%)`);
     if (state.temperature !== 0) filterParts.push(`hue-rotate(${state.temperature * 0.4}deg)`);
     if (state.beautyLevel > 0) {
-        // High quality skin smoothing blur + gentle illumination
-        const blurPx = Math.max(0.4, (state.beautyLevel * 0.035)).toFixed(1);
-        const brightPct = (100 + state.beautyLevel * 0.05).toFixed(1);
-        filterParts.push(`blur(${blurPx}px) brightness(${brightPct}%)`);
+        // Refined GPU skin smoothing without over-blurring facial features
+        const blurPx = Math.max(0.2, (state.beautyLevel * 0.018)).toFixed(2);
+        const contrastComp = (100 + state.beautyLevel * 0.05).toFixed(1);
+        filterParts.push(`blur(${blurPx}px) contrast(${contrastComp}%)`);
+    }
+    if ((state.beautyGlow || 0) > 0) {
+        const g = state.beautyGlow;
+        const brightPct = (100 + g * 0.18).toFixed(1);
+        const contrastPct = (100 + g * 0.06).toFixed(1);
+        filterParts.push(`brightness(${brightPct}%) contrast(${contrastPct}%)`);
+    }
+    if ((state.beautyWarmth || 0) > 0) {
+        const w = state.beautyWarmth;
+        const sepiaPct = (w * 0.14).toFixed(1);
+        const satPct = (100 + w * 0.22).toFixed(1);
+        const hueDeg = (-w * 0.04).toFixed(1);
+        filterParts.push(`sepia(${sepiaPct}%) saturate(${satPct}%) hue-rotate(${hueDeg}deg)`);
     }
 
     switch (state.activeLUT) {
+        case 'iphone-vivid': filterParts.push('saturate(124%) contrast(108%) brightness(105%)'); break;
+        case 'tiktok-glow': filterParts.push('brightness(108%) contrast(104%) saturate(118%) sepia(8%)'); break;
+        case 'daylight': filterParts.push('brightness(107%) contrast(105%) saturate(112%) hue-rotate(4deg)'); break;
+        case 'moody': filterParts.push('contrast(122%) saturate(92%) brightness(96%)'); break;
         case 'teal-orange': filterParts.push('contrast(120%) saturate(130%) hue-rotate(-12deg)'); break;
         case 'noir': filterParts.push('grayscale(100%) contrast(140%) brightness(95%)'); break;
         case 'golden': filterParts.push('sepia(25%) saturate(140%) brightness(105%) hue-rotate(-8deg)'); break;
@@ -2766,7 +2791,9 @@ function checkHasActiveEffects() {
         state.saturation !== 100 ||
         state.temperature !== 0 ||
         state.activeLUT !== 'none' ||
-        state.beautyLevel > 0
+        state.beautyLevel > 0 ||
+        (state.beautyGlow || 0) > 0 ||
+        (state.beautyWarmth || 0) > 0
     );
     const transformActive = (
         state.zoom !== 1 ||
@@ -5785,6 +5812,9 @@ function createBaseSceneDefaults() {
         glowColor: '#06b6d4',
         glowWidth: 4,
         beautyLevel: 0,
+        beautyGlow: 0,
+        beautyWarmth: 0,
+        beautyPreset: 'natural',
         activeLUT: 'none',
         brightness: 100,
         contrast: 100,
@@ -5897,6 +5927,9 @@ function captureCurrentSceneConfig() {
         glowColor: state.glowColor,
         glowWidth: state.glowWidth,
         beautyLevel: state.beautyLevel,
+        beautyGlow: Number.isFinite(state.beautyGlow) ? state.beautyGlow : 0,
+        beautyWarmth: Number.isFinite(state.beautyWarmth) ? state.beautyWarmth : 0,
+        beautyPreset: state.beautyPreset || 'natural',
         activeLUT: state.activeLUT,
         brightness: state.brightness,
         contrast: state.contrast,
@@ -6141,6 +6174,11 @@ function syncDockControlsFromState() {
 
     if (DOM.beautySlider) DOM.beautySlider.value = String(state.beautyLevel);
     if (DOM.beautyValBadge) DOM.beautyValBadge.textContent = `${state.beautyLevel}%`;
+    if (DOM.beautyGlowSlider) DOM.beautyGlowSlider.value = String(state.beautyGlow || 0);
+    if (DOM.beautyGlowBadge) DOM.beautyGlowBadge.textContent = `${state.beautyGlow || 0}%`;
+    if (DOM.beautyWarmthSlider) DOM.beautyWarmthSlider.value = String(state.beautyWarmth || 0);
+    if (DOM.beautyWarmthBadge) DOM.beautyWarmthBadge.textContent = `${state.beautyWarmth || 0}%`;
+    DOM.beautyPresetBtns?.forEach(b => b.classList.toggle('active', b.dataset.beautyPreset === (state.beautyPreset || 'natural')));
     DOM.lutBtns?.forEach(b => b.classList.toggle('active', b.dataset.lut === state.activeLUT));
     if (DOM.brightSlider) DOM.brightSlider.value = String(state.brightness);
     if (DOM.brightVal) DOM.brightVal.textContent = `${state.brightness}%`;
@@ -6501,6 +6539,9 @@ async function applySceneConfig(rawCfg, options = {}) {
     state.glowWidth = cfg.glowWidth;
 
     state.beautyLevel = cfg.beautyLevel;
+    state.beautyGlow = Number.isFinite(cfg.beautyGlow) ? cfg.beautyGlow : 0;
+    state.beautyWarmth = Number.isFinite(cfg.beautyWarmth) ? cfg.beautyWarmth : 0;
+    state.beautyPreset = cfg.beautyPreset || 'natural';
     state.activeLUT = cfg.activeLUT;
     state.brightness = cfg.brightness;
     state.contrast = cfg.contrast;
@@ -7695,11 +7736,50 @@ function setupEventListeners() {
         DOM.glowWidthBadge.textContent = `${state.glowWidth}px`;
     });
 
-    // Beauty filter
-    DOM.beautySlider?.addEventListener('input', (e) => {
-        state.beautyLevel = parseInt(e.target.value);
-        DOM.beautyValBadge.textContent = `${state.beautyLevel}%`;
+    // Beauty filter (iPhone / TikTok style GPU presets & sliders)
+    const BEAUTY_PRESETS = {
+        natural: { level: 0, glow: 0, warmth: 0, label: 'Natural' },
+        iphone: { level: 22, glow: 28, warmth: 18, label: 'iPhone Retrato' },
+        tiktok: { level: 45, glow: 42, warmth: 35, label: 'TikTok Glow' },
+        ringlight: { level: 28, glow: 65, warmth: 20, label: 'Aro de Luz Studio' }
+    };
+
+    const syncBeautyUIFromValues = (presetId = 'custom') => {
+        state.beautyPreset = presetId;
+        if (DOM.beautySlider) DOM.beautySlider.value = String(state.beautyLevel);
+        if (DOM.beautyValBadge) DOM.beautyValBadge.textContent = `${state.beautyLevel}%`;
+        if (DOM.beautyGlowSlider) DOM.beautyGlowSlider.value = String(state.beautyGlow);
+        if (DOM.beautyGlowBadge) DOM.beautyGlowBadge.textContent = `${state.beautyGlow}%`;
+        if (DOM.beautyWarmthSlider) DOM.beautyWarmthSlider.value = String(state.beautyWarmth);
+        if (DOM.beautyWarmthBadge) DOM.beautyWarmthBadge.textContent = `${state.beautyWarmth}%`;
+        DOM.beautyPresetBtns?.forEach(b => b.classList.toggle('active', b.dataset.beautyPreset === state.beautyPreset));
         updateDisplayMode();
+        scheduleSaveStudioPrefs();
+    };
+
+    DOM.beautyPresetBtns?.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const key = btn.dataset.beautyPreset || 'natural';
+            const preset = BEAUTY_PRESETS[key] || BEAUTY_PRESETS.natural;
+            state.beautyLevel = preset.level;
+            state.beautyGlow = preset.glow;
+            state.beautyWarmth = preset.warmth;
+            syncBeautyUIFromValues(key);
+            showToast(`Modo belleza: ${preset.label}`, 'fa-sparkles');
+        });
+    });
+
+    DOM.beautySlider?.addEventListener('input', (e) => {
+        state.beautyLevel = parseInt(e.target.value, 10) || 0;
+        syncBeautyUIFromValues(state.beautyLevel === 0 && state.beautyGlow === 0 && state.beautyWarmth === 0 ? 'natural' : 'custom');
+    });
+    DOM.beautyGlowSlider?.addEventListener('input', (e) => {
+        state.beautyGlow = parseInt(e.target.value, 10) || 0;
+        syncBeautyUIFromValues(state.beautyLevel === 0 && state.beautyGlow === 0 && state.beautyWarmth === 0 ? 'natural' : 'custom');
+    });
+    DOM.beautyWarmthSlider?.addEventListener('input', (e) => {
+        state.beautyWarmth = parseInt(e.target.value, 10) || 0;
+        syncBeautyUIFromValues(state.beautyLevel === 0 && state.beautyGlow === 0 && state.beautyWarmth === 0 ? 'natural' : 'custom');
     });
 
     // LUT preset buttons
@@ -7746,6 +7826,10 @@ function setupEventListeners() {
         state.saturation = 100; DOM.satSlider.value = 100; DOM.satVal.textContent = '100%';
         state.temperature = 0; DOM.tempSlider.value = 0; DOM.tempVal.textContent = '0';
         state.vignette = 0; DOM.vignetteSlider.value = 0; DOM.vignetteVal.textContent = '0%';
+        state.beautyLevel = 0;
+        state.beautyGlow = 0;
+        state.beautyWarmth = 0;
+        syncBeautyUIFromValues('natural');
         state.activeLUT = 'none';
         DOM.lutBtns.forEach(b => b.classList.toggle('active', b.dataset.lut === 'none'));
         updateDisplayMode();

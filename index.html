@@ -368,16 +368,36 @@
 
                     <!-- ==================== TAB 2: FILTROS & BELLEZA ==================== -->
                     <section class="panel-section" id="tab-filters">
-                        <!-- Beauty & Skin Smoothing -->
+                        <!-- Beauty & Skin Smoothing (iPhone / TikTok Style - Zero-Lag GPU) -->
                         <div class="control-card">
-                            <div class="card-title"><i class="fas fa-sparkles"></i> Filtro de Belleza Facial</div>
-                            <div class="card-desc">Suavizado de piel y resplandor de iluminación cálida en tiempo real</div>
+                            <div class="card-title"><i class="fas fa-sparkles"></i> Embellecedor Facial (iPhone / TikTok)</div>
+                            <div class="card-desc">Suavizado de piel, aro de luz virtual y tono saludable por GPU sin lag</div>
+                            <div class="preset-grid" style="margin-bottom: 10px;">
+                                <button type="button" class="preset-chip active" data-beauty-preset="natural">Natural</button>
+                                <button type="button" class="preset-chip" data-beauty-preset="iphone">📱 iPhone Retrato</button>
+                                <button type="button" class="preset-chip" data-beauty-preset="tiktok">✨ TikTok Glow</button>
+                                <button type="button" class="preset-chip" data-beauty-preset="ringlight">💡 Aro de Luz</button>
+                            </div>
                             <div class="slider-group">
                                 <div class="slider-label">
-                                    <span>Suavizado de Piel (Skin Smooth)</span>
+                                    <span>Suavizado de Piel (Poros / Imperfecciones)</span>
                                     <span class="slider-val-badge" id="beautyValBadge">0%</span>
                                 </div>
                                 <input type="range" id="beautySlider" min="0" max="100" value="0" class="pro-slider">
+                            </div>
+                            <div class="slider-group">
+                                <div class="slider-label">
+                                    <span>Luminosidad / Aro de Luz</span>
+                                    <span class="slider-val-badge" id="beautyGlowBadge">0%</span>
+                                </div>
+                                <input type="range" id="beautyGlowSlider" min="0" max="100" value="0" class="pro-slider">
+                            </div>
+                            <div class="slider-group">
+                                <div class="slider-label">
+                                    <span>Tono Saludable / Calidez Piel</span>
+                                    <span class="slider-val-badge" id="beautyWarmthBadge">0%</span>
+                                </div>
+                                <input type="range" id="beautyWarmthSlider" min="0" max="100" value="0" class="pro-slider">
                             </div>
                         </div>
 
@@ -386,13 +406,17 @@
                             <div class="card-title"><i class="fas fa-film"></i> LUTs de Cine & Filtros</div>
                             <div class="preset-grid">
                                 <button class="preset-chip active" data-lut="none">Original</button>
-                                <button class="preset-chip" data-lut="teal-orange">🎬 Teal & Orange</button>
-                                <button class="preset-chip" data-lut="noir">🎞️ Noir 35mm</button>
+                                <button class="preset-chip" data-lut="iphone-vivid">📱 iPhone Vivid</button>
+                                <button class="preset-chip" data-lut="tiktok-glow">✨ TikTok Beauty</button>
+                                <button class="preset-chip" data-lut="daylight">☀️ Daylight Fresh</button>
+                                <button class="preset-chip" data-lut="clean">💎 Crisp Studio</button>
                                 <button class="preset-chip" data-lut="golden">🌅 Golden Hour</button>
+                                <button class="preset-chip" data-lut="pastel">🌸 Pastel Soft</button>
+                                <button class="preset-chip" data-lut="teal-orange">🎬 Teal & Orange</button>
+                                <button class="preset-chip" data-lut="moody">🌙 Moody Pro</button>
+                                <button class="preset-chip" data-lut="noir">🎞️ Noir 35mm</button>
                                 <button class="preset-chip" data-lut="cyberpunk">🌆 Cyberpunk</button>
                                 <button class="preset-chip" data-lut="vintage">📼 90s Vintage</button>
-                                <button class="preset-chip" data-lut="pastel">🌸 Pastel Soft</button>
-                                <button class="preset-chip" data-lut="clean">💎 Crisp Studio</button>
                             </div>
                         </div>
 
