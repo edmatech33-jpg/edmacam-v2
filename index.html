@@ -531,6 +531,31 @@
                                 <input type="text" id="ltNameInput" placeholder="Nombre completo (ej: Juan Pérez)" value="Creador de Contenido" class="pro-input">
                                 <input type="text" id="ltRoleInput" placeholder="Subtítulo / Rol" value="Streaming con EdmaCam Pro" class="pro-input">
                                 <input type="text" id="ltSocialInput" placeholder="Red social (ej: @miusuario)" value="@edmacampro" class="pro-input">
+
+                                <div class="slider-group" style="margin-top: 2px;">
+                                    <div class="slider-label"><span>Color del Banner</span></div>
+                                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                        <input type="color" id="ltColorInput" value="#6366f1" class="pro-color-input" title="Elegir cualquier color para tu banner">
+                                        <button type="button" class="preset-chip lt-color-swatch active" data-lt-color="#6366f1" style="padding: 4px 8px; font-size: 0.72rem;" title="Índigo Estudio">🟣</button>
+                                        <button type="button" class="preset-chip lt-color-swatch" data-lt-color="#ef4444" style="padding: 4px 8px; font-size: 0.72rem;" title="Rojo Noticias TV">🔴</button>
+                                        <button type="button" class="preset-chip lt-color-swatch" data-lt-color="#06b6d4" style="padding: 4px 8px; font-size: 0.72rem;" title="Cian Cyber">🔵</button>
+                                        <button type="button" class="preset-chip lt-color-swatch" data-lt-color="#10b981" style="padding: 4px 8px; font-size: 0.72rem;" title="Esmeralda">🟢</button>
+                                        <button type="button" class="preset-chip lt-color-swatch" data-lt-color="#f59e0b" style="padding: 4px 8px; font-size: 0.72rem;" title="Ámbar Dorado">🟡</button>
+                                        <button type="button" class="preset-chip lt-color-swatch" data-lt-color="#ec4899" style="padding: 4px 8px; font-size: 0.72rem;" title="Magenta Stream">🩷</button>
+                                    </div>
+                                </div>
+
+                                <div class="slider-group">
+                                    <div class="slider-label"><span>Movimiento en Bucle</span></div>
+                                    <select id="ltAnimSelect" class="pro-select">
+                                        <option value="none" selected>Fijo (Sin animación)</option>
+                                        <option value="slide-cycle">📺 Entrada / Salida TV (Bucle)</option>
+                                        <option value="shimmer">✨ Reflejo Luminoso (Barrido)</option>
+                                        <option value="pulse">💓 Latido / Brillo Neón</option>
+                                        <option value="float">🌊 Flotación Suave</option>
+                                        <option value="marquee">🎞️ Cinta Ticker Deslizante</option>
+                                    </select>
+                                </div>
                             </div>
                         </div>
 

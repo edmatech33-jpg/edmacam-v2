@@ -160,6 +160,8 @@ const state = {
 
     // Overlays & Camera PiP (Miniature)
     lowerThirdsActive: false,
+    ltColor: '#6366f1',
+    ltAnimation: 'none',
     watermarkActive: false,
     watermarkOpacity: 0.85,
     watermarkSize: 15,
@@ -394,6 +396,9 @@ function cacheDOMElements() {
     DOM.ltNameInput = document.getElementById('ltNameInput');
     DOM.ltRoleInput = document.getElementById('ltRoleInput');
     DOM.ltSocialInput = document.getElementById('ltSocialInput');
+    DOM.ltColorInput = document.getElementById('ltColorInput');
+    DOM.ltColorSwatches = document.querySelectorAll('.lt-color-swatch');
+    DOM.ltAnimSelect = document.getElementById('ltAnimSelect');
     DOM.watermarkToggle = document.getElementById('watermarkToggle');
     DOM.watermarkInputs = document.getElementById('watermarkInputs');
     DOM.watermarkFileInput = document.getElementById('watermarkFileInput');
@@ -3500,11 +3505,15 @@ function renderMasterLoop(forceSensorSync = false) {
         state.customBgImage &&
         (state.bgMode === 'custom' || (state.bgMode === 'chroma' && state.chromaBgType === 'custom'))
     );
+    const hasAnimatedLowerThirds = Boolean(
+        state.lowerThirdsActive && state.ltAnimation && state.ltAnimation !== 'none'
+    );
     const hasContinuousRedraw = Boolean(
         isScreenActive ||
         state.bgMode === 'animated' ||
         hasAnimatedChroma ||
         hasPlayingCustomVideo ||
+        hasAnimatedLowerThirds ||
         hasAnimatedBorder ||
         isMultiCamActive()
     );
@@ -4530,45 +4539,156 @@ function renderWatermarkCanvas(targetCtx, w, h) {
     targetCtx.restore();
 }
 
-// Lower Thirds stamped on Canvas
+function parseHexColorRgb(hex) {
+    const clean = String(hex || '#6366f1').replace('#', '').trim();
+    if (clean.length === 3) {
+        return {
+            r: parseInt(clean[0] + clean[0], 16) || 99,
+            g: parseInt(clean[1] + clean[1], 16) || 102,
+            b: parseInt(clean[2] + clean[2], 16) || 241
+        };
+    }
+    return {
+        r: parseInt(clean.substring(0, 2), 16) || 0,
+        g: parseInt(clean.substring(2, 4), 16) || 0,
+        b: parseInt(clean.substring(4, 6), 16) || 0
+    };
+}
+
+function shadeHexColor(hex, factor = 0.72) {
+    const { r, g, b } = parseHexColorRgb(hex);
+    const toHex = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+    return `#${toHex(r * factor)}${toHex(g * factor)}${toHex(b * factor)}`;
+}
+
+// Lower Thirds stamped on Canvas (with custom color & loop animations)
 function renderLowerThirdsCanvas(ctx, w, h) {
     const name = DOM.ltNameInput?.value || 'Creador de Contenido';
     const role = DOM.ltRoleInput?.value || 'Streaming con EdmaCam Pro';
     const social = DOM.ltSocialInput?.value || '@edmacampro';
 
+    const baseColor = state.ltColor || '#6366f1';
+    const darkColor = shadeHexColor(baseColor, 0.68);
+    const { r, g, b } = parseHexColorRgb(baseColor);
+    const relLuma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const titleTextColor = relLuma > 0.72 ? '#0f172a' : '#ffffff';
+
+    const anim = state.ltAnimation || 'none';
+    const nowSec = performance.now() / 1000;
+
+    let offsetX = 0;
+    let offsetY = 0;
+    let animAlpha = 1;
+    let pulseScale = 1;
+    let glowBoost = 18;
+
+    if (anim === 'slide-cycle') {
+        const cycle = nowSec % 7.0;
+        if (cycle < 0.75) {
+            const t = cycle / 0.75;
+            const ease = 1 - Math.pow(1 - t, 3);
+            offsetX = -Math.round((1 - ease) * w * 0.35);
+            animAlpha = ease;
+        } else if (cycle > 6.0 && cycle < 6.65) {
+            const t = (cycle - 6.0) / 0.65;
+            const easeIn = t * t * t;
+            offsetX = -Math.round(easeIn * w * 0.35);
+            animAlpha = Math.max(0, 1 - easeIn);
+        } else if (cycle >= 6.65) {
+            return;
+        }
+    } else if (anim === 'pulse') {
+        const wave = (Math.sin(nowSec * 3.2) + 1) * 0.5;
+        pulseScale = 1 + wave * 0.032;
+        glowBoost = 16 + wave * 20;
+    } else if (anim === 'float') {
+        offsetY = Math.sin(nowSec * 2.4) * 5.5;
+        offsetX = Math.cos(nowSec * 1.3) * 3.5;
+    }
+
     const marginX = w * 0.05;
     const marginY = h * 0.86;
 
     ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.7)';
-    ctx.shadowBlur = 18;
+    ctx.globalAlpha = animAlpha;
+    if (pulseScale !== 1) {
+        ctx.translate(marginX, marginY);
+        ctx.scale(pulseScale, pulseScale);
+        ctx.translate(-marginX, -marginY);
+    }
+    ctx.translate(offsetX, offsetY);
+
+    ctx.shadowColor = anim === 'pulse' ? `rgba(${r}, ${g}, ${b}, 0.85)` : 'rgba(0,0,0,0.7)';
+    ctx.shadowBlur = glowBoost;
 
     // Header badge (Name)
     ctx.font = '800 24px "Outfit", sans-serif';
     const nameWidth = ctx.measureText(name).width + 36;
     const grad = ctx.createLinearGradient(marginX, marginY, marginX + nameWidth, marginY);
-    grad.addColorStop(0, '#6366f1');
-    grad.addColorStop(1, '#4338ca');
+    grad.addColorStop(0, baseColor);
+    grad.addColorStop(1, darkColor);
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.roundRect(marginX, marginY - 38, nameWidth, 42, [8, 12, 0, 0]);
     ctx.fill();
 
-    ctx.fillStyle = '#ffffff';
+    if (anim === 'shimmer') {
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(marginX, marginY - 38, nameWidth, 42, [8, 12, 0, 0]);
+        ctx.clip();
+        const sweepT = (nowSec % 2.8) / 1.4;
+        if (sweepT <= 1) {
+            const sx = marginX - 60 + sweepT * (nameWidth + 140);
+            const sheen = ctx.createLinearGradient(sx, marginY - 38, sx + 55, marginY + 4);
+            sheen.addColorStop(0, 'rgba(255,255,255,0)');
+            sheen.addColorStop(0.5, 'rgba(255,255,255,0.36)');
+            sheen.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = sheen;
+            ctx.fillRect(marginX, marginY - 38, nameWidth, 42);
+        }
+        ctx.restore();
+    }
+
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = titleTextColor;
     ctx.fillText(name, marginX + 18, marginY - 9);
 
     // Sub badge (Role & Social Handle)
     ctx.font = '600 17px "Plus Jakarta Sans", sans-serif';
     const cleanSocial = social.startsWith('@') ? social : `@${social}`;
     const subText = `${role}  •  ${cleanSocial}`;
-    const subWidth = Math.max(nameWidth, ctx.measureText(subText).width + 36);
+    const subTextW = ctx.measureText(subText).width;
+    const subWidth = Math.max(nameWidth, subTextW + 36);
+
+    ctx.shadowColor = 'rgba(0,0,0,0.65)';
+    ctx.shadowBlur = 14;
     ctx.fillStyle = 'rgba(14, 19, 32, 0.94)';
     ctx.beginPath();
     ctx.roundRect(marginX, marginY + 4, subWidth, 36, [0, 8, 8, 8]);
     ctx.fill();
 
+    // Accent bar on left edge of subtitle box matching banner color
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = baseColor;
+    ctx.fillRect(marginX, marginY + 4, 4, 36);
+
     ctx.fillStyle = '#e2e8f0';
-    ctx.fillText(subText, marginX + 18, marginY + 29);
+    if (anim === 'marquee') {
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(marginX + 8, marginY + 4, subWidth - 16, 36, 4);
+        ctx.clip();
+        const gap = 46;
+        const unit = subTextW + gap;
+        const scrollX = (nowSec * 52) % unit;
+        ctx.fillText(subText, marginX + 18 - scrollX, marginY + 29);
+        ctx.fillText(subText, marginX + 18 - scrollX + unit, marginY + 29);
+        ctx.restore();
+    } else {
+        ctx.fillText(subText, marginX + 18, marginY + 29);
+    }
+
     ctx.restore();
 }
 
@@ -6347,6 +6467,8 @@ function captureFullStudioPrefs() {
         ltName: DOM.ltNameInput?.value ?? 'Creador de Contenido',
         ltRole: DOM.ltRoleInput?.value ?? 'Streaming con EdmaCam Pro',
         ltSocial: DOM.ltSocialInput?.value ?? '@edmacampro',
+        ltColor: state.ltColor || '#6366f1',
+        ltAnimation: state.ltAnimation || 'none',
         watermarkActive: Boolean(state.watermarkActive),
         watermarkOpacity: Number.isFinite(state.watermarkOpacity) ? state.watermarkOpacity : 0.85,
         watermarkSize: Number.isFinite(state.watermarkSize) ? state.watermarkSize : 15,
@@ -6631,6 +6753,11 @@ function syncDockControlsFromState() {
     if (DOM.lowerThirdsToggle) DOM.lowerThirdsToggle.checked = Boolean(state.lowerThirdsActive);
     if (DOM.lowerThirdsInputs) DOM.lowerThirdsInputs.style.display = state.lowerThirdsActive ? 'flex' : 'none';
     DOM.lowerThirdsBanner?.classList.toggle('active', Boolean(state.lowerThirdsActive));
+    if (DOM.ltColorInput) DOM.ltColorInput.value = state.ltColor || '#6366f1';
+    DOM.ltColorSwatches?.forEach((btn) => {
+        btn.classList.toggle('active', (btn.dataset.ltColor || '').toLowerCase() === (state.ltColor || '#6366f1').toLowerCase());
+    });
+    if (DOM.ltAnimSelect) DOM.ltAnimSelect.value = state.ltAnimation || 'none';
     if (DOM.ltMainText && DOM.ltNameInput) {
         DOM.ltMainText.textContent = DOM.ltNameInput.value || 'Creador de Contenido';
     }
@@ -7087,6 +7214,8 @@ async function applySceneConfig(rawCfg, options = {}) {
         if ('ltName' in rawCfg && DOM.ltNameInput) DOM.ltNameInput.value = rawCfg.ltName;
         if ('ltRole' in rawCfg && DOM.ltRoleInput) DOM.ltRoleInput.value = rawCfg.ltRole;
         if ('ltSocial' in rawCfg && DOM.ltSocialInput) DOM.ltSocialInput.value = rawCfg.ltSocial;
+        if ('ltColor' in rawCfg && rawCfg.ltColor) state.ltColor = rawCfg.ltColor;
+        if ('ltAnimation' in rawCfg && rawCfg.ltAnimation) state.ltAnimation = rawCfg.ltAnimation;
         if ('watermarkActive' in rawCfg) state.watermarkActive = Boolean(rawCfg.watermarkActive);
         if ('watermarkOpacity' in rawCfg && Number.isFinite(rawCfg.watermarkOpacity)) {
             state.watermarkOpacity = rawCfg.watermarkOpacity;
@@ -8441,6 +8570,27 @@ function setupEventListeners() {
     });
     DOM.ltSocialInput?.addEventListener('input', (e) => {
         DOM.ltSocialText.textContent = (e.target.value || 'edmacampro').replace('@', '');
+        state.visualStateRev++;
+    });
+
+    const applyLowerThirdColor = (hex) => {
+        state.ltColor = hex || '#6366f1';
+        if (DOM.ltColorInput) DOM.ltColorInput.value = state.ltColor;
+        DOM.ltColorSwatches?.forEach((btn) => {
+            btn.classList.toggle('active', (btn.dataset.ltColor || '').toLowerCase() === state.ltColor.toLowerCase());
+        });
+        state.visualStateRev++;
+        scheduleSaveStudioPrefs();
+    };
+    DOM.ltColorInput?.addEventListener('input', (e) => applyLowerThirdColor(e.target.value));
+    DOM.ltColorSwatches?.forEach((btn) => {
+        btn.addEventListener('click', () => applyLowerThirdColor(btn.dataset.ltColor));
+    });
+
+    DOM.ltAnimSelect?.addEventListener('change', (e) => {
+        state.ltAnimation = e.target.value || 'none';
+        state.visualStateRev++;
+        scheduleSaveStudioPrefs();
     });
 
     // Watermark Logo (Rendered directly on Canvas with transparent background, size & position)
