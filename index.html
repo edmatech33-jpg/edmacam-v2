@@ -301,6 +301,40 @@
                                 <label class="slider-label" style="margin-bottom: 6px;"><span>Cargar archivo local:</span></label>
                                 <input type="file" id="customBgInput" accept="image/*,video/*" class="pro-input">
                             </div>
+
+                            <!-- Custom Image Background Size / Aspect Controls -->
+                            <div id="customBgSizeControls" style="display: none; flex-direction: column; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.08);">
+                                <div class="slider-group">
+                                    <div class="slider-label"><span>Ajuste al Video</span></div>
+                                    <select id="customBgFitSelect" class="pro-select">
+                                        <option value="cover" selected>Llenar Marco (Proporcional)</option>
+                                        <option value="contain">Completa (Sin recortar)</option>
+                                        <option value="stretch">Ajustar Exacto (Ancho × Alto)</option>
+                                    </select>
+                                </div>
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Ancho de la Imagen</span>
+                                        <span class="slider-val-badge" id="customBgWidthBadge">100%</span>
+                                    </div>
+                                    <input type="range" id="customBgWidthSlider" min="10" max="200" value="100" class="pro-slider">
+                                </div>
+                                <div class="slider-group">
+                                    <div class="slider-label">
+                                        <span>Alto de la Imagen</span>
+                                        <span class="slider-val-badge" id="customBgHeightBadge">100%</span>
+                                    </div>
+                                    <input type="range" id="customBgHeightSlider" min="10" max="200" value="100" class="pro-slider">
+                                </div>
+                                <div style="display: grid; grid-template-columns: 1fr auto; gap: 6px;">
+                                    <button type="button" id="customBgFitFrameBtn" class="action-btn" style="justify-content: center; font-size: 0.74rem; padding: 6px 8px;" title="Estira la imagen al 100% exacto del tamaño de grabación">
+                                        <i class="fas fa-up-right-and-down-left-from-center"></i> Ajustar al Tamaño Grabado
+                                    </button>
+                                    <button type="button" id="customBgResetBtn" class="preset-chip" style="justify-content: center; font-size: 0.74rem; padding: 6px 10px;" title="Restablecer 100% proporcional">
+                                        100%
+                                    </button>
+                                </div>
+                            </div>
                         </div>
 
                         <!-- Person Glow & Border -->

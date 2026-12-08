@@ -116,6 +116,9 @@ const state = {
     gradientColors: ['#6366f1', '#a855f7'],
     solidBgColor: '#0f172a',
     customBgImage: null,
+    customBgWidthScale: 1.0,
+    customBgHeightScale: 1.0,
+    customBgFitMode: 'cover',
 
     // Person Glow / Border
     glowEnabled: false,
@@ -305,6 +308,14 @@ function cacheDOMElements() {
     DOM.solidBgColor = document.getElementById('solidBgColor');
     DOM.customBgUpload = document.getElementById('customBgUpload');
     DOM.customBgInput = document.getElementById('customBgInput');
+    DOM.customBgSizeControls = document.getElementById('customBgSizeControls');
+    DOM.customBgFitSelect = document.getElementById('customBgFitSelect');
+    DOM.customBgWidthSlider = document.getElementById('customBgWidthSlider');
+    DOM.customBgWidthBadge = document.getElementById('customBgWidthBadge');
+    DOM.customBgHeightSlider = document.getElementById('customBgHeightSlider');
+    DOM.customBgHeightBadge = document.getElementById('customBgHeightBadge');
+    DOM.customBgFitFrameBtn = document.getElementById('customBgFitFrameBtn');
+    DOM.customBgResetBtn = document.getElementById('customBgResetBtn');
 
     // Glow
     DOM.glowToggle = document.getElementById('glowToggle');
@@ -2410,7 +2421,56 @@ function drawPresetBackground(ctx, w, h, preset) {
     ctx.fillRect(0, 0, w, h);
 }
 
-// ==================== CHROMA KEY (Fast YCbCr + Luma-Adaptive + Despill) ====================
+// ==================== CHROMA KEY & CUSTOM BACKGROUND SIZING ====================
+function drawCustomBgImage(targetCtx, img, w, h) {
+    targetCtx.save();
+    targetCtx.fillStyle = '#0f172a';
+    targetCtx.fillRect(0, 0, w, h);
+
+    const iw = img.naturalWidth || img.videoWidth || img.width || 0;
+    const ih = img.naturalHeight || img.videoHeight || img.height || 0;
+    if (!iw || !ih) {
+        targetCtx.restore();
+        return;
+    }
+
+    const scaleW = Math.max(0.1, Math.min(2.0, Number(state.customBgWidthScale) || 1.0));
+    const scaleH = Math.max(0.1, Math.min(2.0, Number(state.customBgHeightScale) || 1.0));
+    const mode = state.customBgFitMode || 'cover';
+
+    let baseW = w;
+    let baseH = h;
+    if (mode !== 'stretch') {
+        const srcRatio = iw / ih;
+        const dstRatio = w / Math.max(1, h);
+        if (mode === 'contain') {
+            if (srcRatio > dstRatio) {
+                baseW = w;
+                baseH = w / srcRatio;
+            } else {
+                baseH = h;
+                baseW = h * srcRatio;
+            }
+        } else {
+            // 'cover': fills frame proportionally, then scales X/Y independently via Width/Height sliders
+            if (srcRatio > dstRatio) {
+                baseH = h;
+                baseW = h * srcRatio;
+            } else {
+                baseW = w;
+                baseH = w / srcRatio;
+            }
+        }
+    }
+
+    const drawW = baseW * scaleW;
+    const drawH = baseH * scaleH;
+    const drawX = (w - drawW) / 2;
+    const drawY = (h - drawH) / 2;
+    targetCtx.drawImage(img, drawX, drawY, drawW, drawH);
+    targetCtx.restore();
+}
+
 function drawChromaReplacementBg(targetCtx, w, h) {
     const mode = String(state.chromaBgType || 'preset:cyber');
     if (mode.startsWith('preset:')) {
@@ -2435,7 +2495,7 @@ function drawChromaReplacementBg(targetCtx, w, h) {
         return;
     }
     if (mode === 'custom' && state.customBgImage) {
-        drawVideoCover(targetCtx, state.customBgImage, 0, 0, w, h);
+        drawCustomBgImage(targetCtx, state.customBgImage, w, h);
         return;
     }
     drawPresetBackground(targetCtx, w, h, 'cyber');
@@ -2489,7 +2549,7 @@ function drawStageBackground(targetCtx, w, h, liveFilter, activeVideoSource, byp
 
         case 'custom':
             if (state.customBgImage) {
-                drawVideoCover(targetCtx, state.customBgImage, 0, 0, w, h);
+                drawCustomBgImage(targetCtx, state.customBgImage, w, h);
             } else {
                 targetCtx.fillStyle = '#0f172a';
                 targetCtx.fillRect(0, 0, w, h);
@@ -5716,6 +5776,9 @@ function createBaseSceneDefaults() {
         chromaBgType: 'preset:cyber',
         gradientColors: ['#6366f1', '#a855f7'],
         solidBgColor: '#0f172a',
+        customBgWidthScale: 1.0,
+        customBgHeightScale: 1.0,
+        customBgFitMode: 'cover',
         glowEnabled: false,
         glowColor: '#06b6d4',
         glowWidth: 4,
@@ -5825,6 +5888,9 @@ function captureCurrentSceneConfig() {
         chromaBgType: state.chromaBgType || 'preset:cyber',
         gradientColors: Array.isArray(state.gradientColors) ? [...state.gradientColors] : ['#6366f1', '#a855f7'],
         solidBgColor: state.solidBgColor,
+        customBgWidthScale: Number.isFinite(state.customBgWidthScale) ? state.customBgWidthScale : 1.0,
+        customBgHeightScale: Number.isFinite(state.customBgHeightScale) ? state.customBgHeightScale : 1.0,
+        customBgFitMode: state.customBgFitMode || 'cover',
         glowEnabled: Boolean(state.glowEnabled),
         glowColor: state.glowColor,
         glowWidth: state.glowWidth,
@@ -6034,6 +6100,15 @@ function syncDockControlsFromState() {
     if (DOM.gradientControls) DOM.gradientControls.style.display = state.bgMode === 'gradient' ? 'flex' : 'none';
     if (DOM.solidColorControls) DOM.solidColorControls.style.display = state.bgMode === 'color' ? 'flex' : 'none';
     if (DOM.customBgUpload) DOM.customBgUpload.style.display = state.bgMode === 'custom' ? 'block' : 'none';
+    if (DOM.customBgSizeControls) {
+        const showCustomSize = (state.bgMode === 'custom') || (state.bgMode === 'chroma' && state.chromaBgType === 'custom');
+        DOM.customBgSizeControls.style.display = showCustomSize ? 'flex' : 'none';
+    }
+    if (DOM.customBgFitSelect) DOM.customBgFitSelect.value = state.customBgFitMode || 'cover';
+    if (DOM.customBgWidthSlider) DOM.customBgWidthSlider.value = String(Math.round((state.customBgWidthScale || 1.0) * 100));
+    if (DOM.customBgWidthBadge) DOM.customBgWidthBadge.textContent = `${Math.round((state.customBgWidthScale || 1.0) * 100)}%`;
+    if (DOM.customBgHeightSlider) DOM.customBgHeightSlider.value = String(Math.round((state.customBgHeightScale || 1.0) * 100));
+    if (DOM.customBgHeightBadge) DOM.customBgHeightBadge.textContent = `${Math.round((state.customBgHeightScale || 1.0) * 100)}%`;
 
     if (DOM.blurSlider) DOM.blurSlider.value = String(state.blurAmount);
     if (DOM.blurValBadge) DOM.blurValBadge.textContent = `${state.blurAmount}px`;
@@ -6416,6 +6491,9 @@ async function applySceneConfig(rawCfg, options = {}) {
     state.chromaBgType = cfg.chromaBgType || 'preset:cyber';
     state.gradientColors = Array.isArray(cfg.gradientColors) ? [...cfg.gradientColors] : ['#6366f1', '#a855f7'];
     state.solidBgColor = cfg.solidBgColor;
+    state.customBgWidthScale = Number.isFinite(cfg.customBgWidthScale) ? cfg.customBgWidthScale : 1.0;
+    state.customBgHeightScale = Number.isFinite(cfg.customBgHeightScale) ? cfg.customBgHeightScale : 1.0;
+    state.customBgFitMode = cfg.customBgFitMode || 'cover';
     state.glowEnabled = Boolean(cfg.glowEnabled);
     state.glowColor = cfg.glowColor;
     state.glowWidth = cfg.glowWidth;
@@ -7396,6 +7474,12 @@ function setupEventListeners() {
         }
     });
 
+    const updateCustomBgControlsVisibility = () => {
+        if (!DOM.customBgSizeControls) return;
+        const show = (state.bgMode === 'custom') || (state.bgMode === 'chroma' && state.chromaBgType === 'custom');
+        DOM.customBgSizeControls.style.display = show ? 'flex' : 'none';
+    };
+
     // Background Mode Selector
     DOM.bgModeSelect?.addEventListener('change', (e) => {
         state.bgMode = e.target.value;
@@ -7406,6 +7490,7 @@ function setupEventListeners() {
         DOM.gradientControls.style.display = state.bgMode === 'gradient' ? 'flex' : 'none';
         DOM.solidColorControls.style.display = state.bgMode === 'color' ? 'flex' : 'none';
         DOM.customBgUpload.style.display = state.bgMode === 'custom' ? 'block' : 'none';
+        updateCustomBgControlsVisibility();
         updateDisplayMode(); // switch canvas/video layers when effects change
     });
 
@@ -7518,6 +7603,7 @@ function setupEventListeners() {
         if (DOM.chromaUploadBgBtn) {
             DOM.chromaUploadBgBtn.style.display = state.chromaBgType === 'custom' ? 'inline-flex' : 'none';
         }
+        updateCustomBgControlsVisibility();
         if (state.chromaBgType === 'custom' && !state.customBgImage) {
             DOM.customBgInput?.click();
         }
@@ -7545,7 +7631,7 @@ function setupEventListeners() {
     DOM.gradColor2?.addEventListener('input', (e) => state.gradientColors[1] = e.target.value);
     DOM.solidBgColor?.addEventListener('input', (e) => state.solidBgColor = e.target.value);
 
-    // Custom background file upload
+    // Custom background file upload & sizing
     DOM.customBgInput?.addEventListener('change', (e) => {
         const file = e.target.files[0];
         if (file) {
@@ -7554,12 +7640,46 @@ function setupEventListeners() {
                 const img = new Image();
                 img.onload = () => {
                     state.customBgImage = img;
+                    state.visualStateRev++;
                     showToast('Fondo personalizado cargado');
                 };
                 img.src = evt.target.result;
             };
             reader.readAsDataURL(file);
         }
+    });
+
+    const applyCustomBgSizing = (fitMode, wPct, hPct) => {
+        if (fitMode) state.customBgFitMode = fitMode;
+        if (Number.isFinite(wPct)) state.customBgWidthScale = Math.max(0.1, Math.min(2.0, wPct / 100));
+        if (Number.isFinite(hPct)) state.customBgHeightScale = Math.max(0.1, Math.min(2.0, hPct / 100));
+        if (DOM.customBgFitSelect) DOM.customBgFitSelect.value = state.customBgFitMode;
+        const wp = Math.round((state.customBgWidthScale || 1.0) * 100);
+        const hp = Math.round((state.customBgHeightScale || 1.0) * 100);
+        if (DOM.customBgWidthSlider) DOM.customBgWidthSlider.value = String(wp);
+        if (DOM.customBgWidthBadge) DOM.customBgWidthBadge.textContent = `${wp}%`;
+        if (DOM.customBgHeightSlider) DOM.customBgHeightSlider.value = String(hp);
+        if (DOM.customBgHeightBadge) DOM.customBgHeightBadge.textContent = `${hp}%`;
+        state.visualStateRev++;
+        scheduleSaveStudioPrefs();
+    };
+
+    DOM.customBgFitSelect?.addEventListener('change', (e) => {
+        applyCustomBgSizing(e.target.value, null, null);
+    });
+    DOM.customBgWidthSlider?.addEventListener('input', (e) => {
+        applyCustomBgSizing(null, parseInt(e.target.value, 10), null);
+    });
+    DOM.customBgHeightSlider?.addEventListener('input', (e) => {
+        applyCustomBgSizing(null, null, parseInt(e.target.value, 10));
+    });
+    DOM.customBgFitFrameBtn?.addEventListener('click', () => {
+        applyCustomBgSizing('stretch', 100, 100);
+        showToast('Imagen ajustada al tamaño exacto de grabación', 'fa-up-right-and-down-left-from-center');
+    });
+    DOM.customBgResetBtn?.addEventListener('click', () => {
+        applyCustomBgSizing('cover', 100, 100);
+        showToast('Tamaño de imagen restablecido al 100%');
     });
 
     // Glow / Border
