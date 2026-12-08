@@ -51,6 +51,10 @@ const state = {
     micVoiceFx: 'none',
     micDuckingEnabled: false,
     micDuckingAmount: 65,
+    activeMixProfileId: 'voice_lead',
+    mixVoiceTargetCenter: 70,
+    mixSysTargetCenter: 28,
+    audioMixProfiles: [],
     micMonoNode: null,
     micGainNode: null,
     micHighPassFilter: null,
@@ -522,6 +526,28 @@ function cacheDOMElements() {
     // Audio & Soundboard
     DOM.audioDeviceSelect = document.getElementById('audioDeviceSelect');
     DOM.refreshAudioDevicesBtn = document.getElementById('refreshAudioDevicesBtn');
+    DOM.mixProfileChips = document.querySelectorAll('.mix-profile-chip');
+    DOM.mixProfileSelect = document.getElementById('mixProfileSelect');
+    DOM.saveMixProfileBtn = document.getElementById('saveMixProfileBtn');
+    DOM.addMixProfileBtn = document.getElementById('addMixProfileBtn');
+    DOM.deleteMixProfileBtn = document.getElementById('deleteMixProfileBtn');
+    DOM.mixBalanceModeTag = document.getElementById('mixBalanceModeTag');
+    DOM.mixVoiceGuideText = document.getElementById('mixVoiceGuideText');
+    DOM.mixVoicePctLabel = document.getElementById('mixVoicePctLabel');
+    DOM.mixVoiceGuideZone = document.getElementById('mixVoiceGuideZone');
+    DOM.mixVoiceBarFill = document.getElementById('mixVoiceBarFill');
+    DOM.mixSysGuideText = document.getElementById('mixSysGuideText');
+    DOM.mixSysPctLabel = document.getElementById('mixSysPctLabel');
+    DOM.mixSysGuideZone = document.getElementById('mixSysGuideZone');
+    DOM.mixSysBarFill = document.getElementById('mixSysBarFill');
+    DOM.mixBalanceStatusBadge = document.getElementById('mixBalanceStatusBadge');
+    DOM.mixVoiceTargetSlider = document.getElementById('mixVoiceTargetSlider');
+    DOM.mixVoiceTargetBadge = document.getElementById('mixVoiceTargetBadge');
+    DOM.mixSysTargetSlider = document.getElementById('mixSysTargetSlider');
+    DOM.mixSysTargetBadge = document.getElementById('mixSysTargetBadge');
+    DOM.tabVuGuideZone = document.getElementById('tabVuGuideZone');
+    DOM.systemVuGuideZone = document.getElementById('systemVuGuideZone');
+
     DOM.micGainSlider = document.getElementById('micGainSlider');
     DOM.micGainBadge = document.getElementById('micGainBadge');
     DOM.micStudioToggle = document.getElementById('micStudioToggle');
@@ -1278,6 +1304,14 @@ function startVUMeterLoop() {
     let gateLastOpenAt = 0;
     let lastVoiceActiveAt = 0;
     let lastDuckActive = null;
+    let lastMixBadgeAt = 0;
+    let lastMixBadgeText = '';
+    let lastMixVoiceW = '';
+    let lastMixSysW = '';
+    let heldMicPeakPct = 0;
+    let heldMicPeakAt = 0;
+    let heldSysPeakPct = 0;
+    let heldSysPeakAt = 0;
 
     // Background-safe DSP loop (25ms interval): NEVER freezes when main window is minimized/occluded during PiP+Desktop recording
     if (micDspIntervalId) clearInterval(micDspIntervalId);
@@ -1380,6 +1414,7 @@ function startVUMeterLoop() {
         // 1. Vumeter del micrófono
         let micText = 'Inactivo';
         let micWidth = '0%';
+        let micPercent = 0;
         if (!state.micStream || state.isMicMuted || !state.audioAnalyser) {
             micText = state.isMicMuted ? 'Mute' : 'Inactivo';
         } else {
@@ -1393,13 +1428,12 @@ function startVUMeterLoop() {
                 sumSquares += sample * sample;
             }
             const rms = Math.sqrt(sumSquares / timeData.length);
-            let percent = 0;
             if (peak > 0.005) {
                 const energy = (rms * 0.7) + (peak * 0.3);
-                percent = Math.min(100, Math.round(Math.pow(energy * 3.0, 0.72) * 100));
+                micPercent = Math.min(100, Math.round(Math.pow(energy * 3.0, 0.72) * 100));
             }
-            micWidth = `${percent}%`;
-            micText = percent > 0 ? `${percent}%` : '0%';
+            micWidth = `${micPercent}%`;
+            micText = micPercent > 0 ? `${micPercent}%` : '0%';
         }
 
         if (now - lastDomUpdate >= 40) {
@@ -1413,10 +1447,16 @@ function startVUMeterLoop() {
                 lastMicText = micText;
                 if (DOM.tabVuLevelText) DOM.tabVuLevelText.textContent = micText;
             }
+            if (micWidth !== lastMixVoiceW) {
+                lastMixVoiceW = micWidth;
+                if (DOM.mixVoiceBarFill) DOM.mixVoiceBarFill.style.width = micWidth;
+                if (DOM.mixVoicePctLabel) DOM.mixVoicePctLabel.textContent = micText;
+            }
 
             // 2. Vumeter del audio del sistema / videos
             let sysWidth = '0%';
             let sysText = '0%';
+            let sysPercent = 0;
             if (state.isSystemAudioActive && state.systemAudioAnalyser) {
                 state.systemAudioAnalyser.getByteTimeDomainData(sysTimeData);
                 let sysSum = 0;
@@ -1428,7 +1468,6 @@ function startVUMeterLoop() {
                     sysSum += sample * sample;
                 }
                 const sysRms = Math.sqrt(sysSum / sysTimeData.length);
-                let sysPercent = 0;
                 if (sysPeak > 0.005) {
                     const energy = (sysRms * 0.7) + (sysPeak * 0.3);
                     sysPercent = Math.min(100, Math.round(Math.pow(energy * 3.0, 0.72) * 100));
@@ -1443,6 +1482,73 @@ function startVUMeterLoop() {
             if (sysText !== lastSysText) {
                 lastSysText = sysText;
                 if (DOM.systemVuLevelText) DOM.systemVuLevelText.textContent = sysText;
+            }
+            if (sysWidth !== lastMixSysW) {
+                lastMixSysW = sysWidth;
+                if (DOM.mixSysBarFill) DOM.mixSysBarFill.style.width = sysWidth;
+                if (DOM.mixSysPctLabel) DOM.mixSysPctLabel.textContent = sysText;
+            }
+
+            if (micPercent >= heldMicPeakPct || (now - heldMicPeakAt) > 450) {
+                heldMicPeakPct = micPercent;
+                heldMicPeakAt = now;
+            }
+            if (sysPercent >= heldSysPeakPct || (now - heldSysPeakAt) > 450) {
+                heldSysPeakPct = sysPercent;
+                heldSysPeakAt = now;
+            }
+
+            if (DOM.mixBalanceStatusBadge && (now - lastMixBadgeAt) >= 160) {
+                lastMixBadgeAt = now;
+                const vc = Math.max(35, Math.min(90, Number(state.mixVoiceTargetCenter ?? 70)));
+                const sc = Math.max(10, Math.min(85, Number(state.mixSysTargetCenter ?? 28)));
+                const vMin = Math.max(15, vc - 15);
+                const vMax = Math.min(98, vc + 15);
+                const sMin = Math.max(5, sc - 14);
+                const sMax = Math.min(95, sc + 14);
+
+                let statusMsg = `🎙️ Guía activa: Voz ${vMin}–${vMax}% • Video PC ${sMin}–${sMax}%`;
+                let statusColor = '#cbd5e1';
+                let statusBg = 'rgba(255,255,255,0.05)';
+
+                if (heldSysPeakPct > 2) {
+                    if (sMax < vMin && heldSysPeakPct > sMax && heldSysPeakPct >= heldMicPeakPct - 5) {
+                        statusMsg = `⚠️ Video PC (${heldSysPeakPct}%) compite con tu voz (${heldMicPeakPct}%): baja el video`;
+                        statusColor = '#fde68a';
+                        statusBg = 'rgba(245, 158, 11, 0.16)';
+                    } else if (heldMicPeakPct >= vMin && heldSysPeakPct <= sMax) {
+                        statusMsg = `✅ Mezcla ideal: tu voz (${heldMicPeakPct}%) destaca sobre el video (${heldSysPeakPct}%)`;
+                        statusColor = '#86efac';
+                        statusBg = 'rgba(34, 197, 94, 0.16)';
+                    } else if (heldSysPeakPct > sMax) {
+                        statusMsg = `🔊 Video PC por encima de tu guía (${heldSysPeakPct}% > ${sMax}%)`;
+                        statusColor = '#fde68a';
+                        statusBg = 'rgba(245, 158, 11, 0.14)';
+                    } else {
+                        statusMsg = `🎛️ Mezcla: Voz ${heldMicPeakPct}% | Video PC ${heldSysPeakPct}%`;
+                        statusColor = '#7dd3fc';
+                        statusBg = 'rgba(56, 189, 248, 0.14)';
+                    }
+                } else if (heldMicPeakPct > vMax) {
+                    statusMsg = `⚠️ Voz muy fuerte (${heldMicPeakPct}% > ${vMax}%): baja ganancia`;
+                    statusColor = '#fde68a';
+                    statusBg = 'rgba(245, 158, 11, 0.16)';
+                } else if (heldMicPeakPct >= vMin) {
+                    statusMsg = `✅ Voz en zona ideal (${heldMicPeakPct}%)`;
+                    statusColor = '#86efac';
+                    statusBg = 'rgba(34, 197, 94, 0.14)';
+                } else if (heldMicPeakPct > 3) {
+                    statusMsg = `🔉 Voz algo baja (${heldMicPeakPct}% < ${vMin}%): sube ganancia del micro`;
+                    statusColor = '#7dd3fc';
+                    statusBg = 'rgba(56, 189, 248, 0.12)';
+                }
+
+                if (statusMsg !== lastMixBadgeText) {
+                    lastMixBadgeText = statusMsg;
+                    DOM.mixBalanceStatusBadge.textContent = statusMsg;
+                    DOM.mixBalanceStatusBadge.style.color = statusColor;
+                    DOM.mixBalanceStatusBadge.style.background = statusBg;
+                }
             }
         }
 
@@ -6720,6 +6826,7 @@ const ACTIVE_SCENE_STORAGE_KEY = 'edmacam_active_scene_id';
 const STUDIO_PREFS_STORAGE_KEY = 'edmacam_studio_prefs_v1';
 let refreshTransformUIFn = null;
 let refreshPipBorderUIFn = null;
+let refreshMixProfileUIFn = null;
 let studioPrefsSaveTimer = null;
 
 function createBaseSceneDefaults() {
@@ -6925,6 +7032,9 @@ function captureFullStudioPrefs() {
         micVoiceFx: state.micVoiceFx || 'none',
         micDuckingEnabled: Boolean(state.micDuckingEnabled),
         micDuckingAmount: Number.isFinite(state.micDuckingAmount) ? state.micDuckingAmount : 65,
+        activeMixProfileId: state.activeMixProfileId || 'voice_lead',
+        mixVoiceTargetCenter: Number.isFinite(state.mixVoiceTargetCenter) ? state.mixVoiceTargetCenter : 70,
+        mixSysTargetCenter: Number.isFinite(state.mixSysTargetCenter) ? state.mixSysTargetCenter : 28,
         ringLightEnabled: Boolean(state.ringLightEnabled),
         ringLightColor: state.ringLightColor || '#ffffff',
         ringLightIntensity: Number.isFinite(state.ringLightIntensity) ? state.ringLightIntensity : 85,
@@ -7193,6 +7303,7 @@ function syncDockControlsFromState() {
     if (DOM.micDuckingControls) DOM.micDuckingControls.style.display = state.micDuckingEnabled ? 'flex' : 'none';
     if (DOM.micDuckingAmountSlider) DOM.micDuckingAmountSlider.value = String(state.micDuckingAmount ?? 65);
     if (DOM.micDuckingAmountBadge) DOM.micDuckingAmountBadge.textContent = `${state.micDuckingAmount ?? 65}%`;
+    refreshMixProfileUIFn?.();
     if (DOM.centerStageToggle) DOM.centerStageToggle.checked = Boolean(state.centerStageEnabled);
     if (DOM.recCountdownToggle) DOM.recCountdownToggle.checked = Boolean(state.recCountdownEnabled);
     if (DOM.studioSoundVolSlider) DOM.studioSoundVolSlider.value = String(state.studioSoundVolume ?? 25);
@@ -7710,6 +7821,9 @@ async function applySceneConfig(rawCfg, options = {}) {
         if ('micVoiceFx' in rawCfg && rawCfg.micVoiceFx) state.micVoiceFx = rawCfg.micVoiceFx;
         if ('micDuckingEnabled' in rawCfg) state.micDuckingEnabled = Boolean(rawCfg.micDuckingEnabled);
         if ('micDuckingAmount' in rawCfg && Number.isFinite(rawCfg.micDuckingAmount)) state.micDuckingAmount = rawCfg.micDuckingAmount;
+        if ('activeMixProfileId' in rawCfg && rawCfg.activeMixProfileId) state.activeMixProfileId = rawCfg.activeMixProfileId;
+        if ('mixVoiceTargetCenter' in rawCfg && Number.isFinite(rawCfg.mixVoiceTargetCenter)) state.mixVoiceTargetCenter = rawCfg.mixVoiceTargetCenter;
+        if ('mixSysTargetCenter' in rawCfg && Number.isFinite(rawCfg.mixSysTargetCenter)) state.mixSysTargetCenter = rawCfg.mixSysTargetCenter;
         applyMicProcessingSettings();
         if ('ringLightEnabled' in rawCfg) state.ringLightEnabled = Boolean(rawCfg.ringLightEnabled);
         if ('ringLightColor' in rawCfg && rawCfg.ringLightColor) state.ringLightColor = rawCfg.ringLightColor;
@@ -10377,6 +10491,225 @@ function setupEventListeners() {
 
     DOM.connectIpCamBtn?.addEventListener('click', () => {
         connectIpCamera();
+    });
+
+    // ==================== AUDIO MIX PROFILES (VOICE VS YOUTUBE/PC EDITABLE GUIDE) ====================
+    const MIX_PROFILES_STORAGE_KEY = 'edmacam_audio_mix_profiles_v1';
+    const getDefaultAudioMixProfiles = () => ([
+        {
+            id: 'voice_lead',
+            name: '🎙️ Voz Domina (YouTube fondo)',
+            builtIn: true,
+            micGain: 115,
+            micStudioMode: true,
+            micLimiterEnabled: true,
+            systemAudioVolume: 32,
+            micDuckingEnabled: true,
+            micDuckingAmount: 60,
+            voiceTargetCenter: 70,
+            sysTargetCenter: 28
+        },
+        {
+            id: 'balanced',
+            name: '⚖️ Equilibrado (Podcast / Video)',
+            builtIn: true,
+            micGain: 105,
+            micStudioMode: true,
+            micLimiterEnabled: true,
+            systemAudioVolume: 65,
+            micDuckingEnabled: true,
+            micDuckingAmount: 25,
+            voiceTargetCenter: 68,
+            sysTargetCenter: 54
+        },
+        {
+            id: 'video_lead',
+            name: '🎬 Video Domina (Clip / Música)',
+            builtIn: true,
+            micGain: 95,
+            micStudioMode: false,
+            micLimiterEnabled: true,
+            systemAudioVolume: 95,
+            micDuckingEnabled: false,
+            micDuckingAmount: 25,
+            voiceTargetCenter: 62,
+            sysTargetCenter: 74
+        }
+    ]);
+
+    const loadAudioMixProfiles = () => {
+        const defaults = getDefaultAudioMixProfiles();
+        try {
+            const raw = localStorage.getItem(MIX_PROFILES_STORAGE_KEY);
+            if (!raw) return defaults;
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        } catch (_) {}
+        return defaults;
+    };
+
+    const saveAudioMixProfiles = () => {
+        try {
+            localStorage.setItem(MIX_PROFILES_STORAGE_KEY, JSON.stringify(state.audioMixProfiles));
+        } catch (_) {}
+    };
+
+    const getMixGuideSpan = (center, halfSpan, minBound, maxBound) => {
+        const minVal = Math.max(minBound, center - halfSpan);
+        const maxVal = Math.min(maxBound, center + halfSpan);
+        return { min: minVal, max: maxVal, label: `${minVal}–${maxVal}%` };
+    };
+
+    const syncMixProfileUI = () => {
+        if (!Array.isArray(state.audioMixProfiles) || state.audioMixProfiles.length === 0) {
+            state.audioMixProfiles = loadAudioMixProfiles();
+        }
+        const active = state.audioMixProfiles.find(p => p.id === state.activeMixProfileId) || state.audioMixProfiles[0];
+        if (active && active.id !== state.activeMixProfileId) {
+            state.activeMixProfileId = active.id;
+        }
+
+        if (DOM.mixProfileSelect) {
+            DOM.mixProfileSelect.innerHTML = '';
+            for (const p of state.audioMixProfiles) {
+                const opt = document.createElement('option');
+                opt.value = p.id;
+                opt.textContent = p.name;
+                DOM.mixProfileSelect.appendChild(opt);
+            }
+            if (active) DOM.mixProfileSelect.value = active.id;
+        }
+
+        DOM.mixProfileChips?.forEach((chip) => {
+            chip.classList.toggle('active', chip.dataset.mixProfile === state.activeMixProfileId);
+        });
+        if (DOM.deleteMixProfileBtn) {
+            DOM.deleteMixProfileBtn.style.display = (active && !active.builtIn) ? 'inline-flex' : 'none';
+        }
+        if (DOM.mixBalanceModeTag && active) {
+            DOM.mixBalanceModeTag.textContent = active.name.replace(/^[^\wÁÉÍÓÚÑáéíóúñ]+/, '').trim().slice(0, 18);
+        }
+
+        const vc = Math.max(35, Math.min(90, Number(state.mixVoiceTargetCenter ?? 70)));
+        const sc = Math.max(10, Math.min(85, Number(state.mixSysTargetCenter ?? 28)));
+        const vSpan = getMixGuideSpan(vc, 15, 15, 98);
+        const sSpan = getMixGuideSpan(sc, 14, 5, 95);
+
+        [DOM.mixVoiceGuideZone, DOM.tabVuGuideZone].forEach((el) => {
+            if (!el) return;
+            el.style.left = `${vSpan.min}%`;
+            el.style.width = `${Math.max(4, vSpan.max - vSpan.min)}%`;
+        });
+        [DOM.mixSysGuideZone, DOM.systemVuGuideZone].forEach((el) => {
+            if (!el) return;
+            el.style.left = `${sSpan.min}%`;
+            el.style.width = `${Math.max(4, sSpan.max - sSpan.min)}%`;
+        });
+        if (DOM.mixVoiceGuideText) DOM.mixVoiceGuideText.textContent = vSpan.label;
+        if (DOM.mixVoiceTargetBadge) DOM.mixVoiceTargetBadge.textContent = vSpan.label;
+        if (DOM.mixVoiceTargetSlider) DOM.mixVoiceTargetSlider.value = String(vc);
+
+        if (DOM.mixSysGuideText) DOM.mixSysGuideText.textContent = sSpan.label;
+        if (DOM.mixSysTargetBadge) DOM.mixSysTargetBadge.textContent = sSpan.label;
+        if (DOM.mixSysTargetSlider) DOM.mixSysTargetSlider.value = String(sc);
+    };
+    refreshMixProfileUIFn = syncMixProfileUI;
+
+    const applyAudioMixProfile = (profileId, silent = false) => {
+        if (!Array.isArray(state.audioMixProfiles) || state.audioMixProfiles.length === 0) {
+            state.audioMixProfiles = loadAudioMixProfiles();
+        }
+        const profile = state.audioMixProfiles.find(p => p.id === profileId);
+        if (!profile) return;
+
+        state.activeMixProfileId = profile.id;
+        state.micGain = Number.isFinite(profile.micGain) ? profile.micGain : 100;
+        state.micStudioMode = Boolean(profile.micStudioMode);
+        state.micLimiterEnabled = profile.micLimiterEnabled !== false;
+        state.systemAudioVolume = Number.isFinite(profile.systemAudioVolume) ? profile.systemAudioVolume : 50;
+        state.micDuckingEnabled = Boolean(profile.micDuckingEnabled);
+        state.micDuckingAmount = Number.isFinite(profile.micDuckingAmount) ? profile.micDuckingAmount : 50;
+        state.mixVoiceTargetCenter = Number.isFinite(profile.voiceTargetCenter) ? profile.voiceTargetCenter : 70;
+        state.mixSysTargetCenter = Number.isFinite(profile.sysTargetCenter) ? profile.sysTargetCenter : 28;
+
+        applyMicProcessingSettings();
+        if (state.systemAudioGain && state.audioCtx) {
+            state.systemAudioGain.gain.setTargetAtTime(state.systemAudioVolume / 100, state.audioCtx.currentTime, 0.02);
+        }
+        syncDockControlsFromState();
+        syncMixProfileUI();
+        scheduleSaveStudioPrefs();
+        if (!silent) {
+            showToast(`🎛️ Perfil aplicado: ${profile.name}`, 'fa-scale-balanced');
+        }
+    };
+
+    state.audioMixProfiles = loadAudioMixProfiles();
+    syncMixProfileUI();
+
+    DOM.mixProfileChips?.forEach((chip) => {
+        chip.addEventListener('click', () => applyAudioMixProfile(chip.dataset.mixProfile));
+    });
+    DOM.mixProfileSelect?.addEventListener('change', (e) => applyAudioMixProfile(e.target.value));
+
+    DOM.mixVoiceTargetSlider?.addEventListener('input', (e) => {
+        state.mixVoiceTargetCenter = parseInt(e.target.value, 10) || 70;
+        syncMixProfileUI();
+    });
+    DOM.mixSysTargetSlider?.addEventListener('input', (e) => {
+        state.mixSysTargetCenter = parseInt(e.target.value, 10) || 28;
+        syncMixProfileUI();
+    });
+
+    DOM.saveMixProfileBtn?.addEventListener('click', () => {
+        const profile = state.audioMixProfiles.find(p => p.id === state.activeMixProfileId);
+        if (!profile) return;
+        profile.micGain = Number(state.micGain ?? 100);
+        profile.micStudioMode = Boolean(state.micStudioMode);
+        profile.micLimiterEnabled = Boolean(state.micLimiterEnabled);
+        profile.systemAudioVolume = Number(state.systemAudioVolume ?? 80);
+        profile.micDuckingEnabled = Boolean(state.micDuckingEnabled);
+        profile.micDuckingAmount = Number(state.micDuckingAmount ?? 60);
+        profile.voiceTargetCenter = Number(state.mixVoiceTargetCenter ?? 70);
+        profile.sysTargetCenter = Number(state.mixSysTargetCenter ?? 28);
+        saveAudioMixProfiles();
+        scheduleSaveStudioPrefs();
+        showToast(`💾 Cambios guardados en "${profile.name}"`, 'fa-floppy-disk');
+    });
+
+    DOM.addMixProfileBtn?.addEventListener('click', () => {
+        const customCount = state.audioMixProfiles.filter(p => !p.builtIn).length + 1;
+        const nextName = `⭐ Mi Perfil ${customCount}`;
+        const nextId = `custom_mix_${Date.now()}`;
+        state.audioMixProfiles.push({
+            id: nextId,
+            name: nextName,
+            builtIn: false,
+            micGain: Number(state.micGain ?? 100),
+            micStudioMode: Boolean(state.micStudioMode),
+            micLimiterEnabled: Boolean(state.micLimiterEnabled),
+            systemAudioVolume: Number(state.systemAudioVolume ?? 80),
+            micDuckingEnabled: Boolean(state.micDuckingEnabled),
+            micDuckingAmount: Number(state.micDuckingAmount ?? 60),
+            voiceTargetCenter: Number(state.mixVoiceTargetCenter ?? 70),
+            sysTargetCenter: Number(state.mixSysTargetCenter ?? 28)
+        });
+        state.activeMixProfileId = nextId;
+        saveAudioMixProfiles();
+        syncMixProfileUI();
+        scheduleSaveStudioPrefs();
+        showToast(`✅ Nuevo perfil creado: "${nextName}"`, 'fa-plus');
+    });
+
+    DOM.deleteMixProfileBtn?.addEventListener('click', () => {
+        const idx = state.audioMixProfiles.findIndex(p => p.id === state.activeMixProfileId);
+        if (idx === -1 || state.audioMixProfiles[idx].builtIn) return;
+        const removed = state.audioMixProfiles.splice(idx, 1)[0];
+        state.activeMixProfileId = state.audioMixProfiles[0]?.id || 'voice_lead';
+        saveAudioMixProfiles();
+        syncMixProfileUI();
+        scheduleSaveStudioPrefs();
+        showToast(`🗑️ Perfil eliminado: "${removed.name}"`);
     });
 
     DOM.audioDeviceSelect?.addEventListener('change', async () => {
