@@ -5156,10 +5156,26 @@ async function repairAllBrokenGalleryVideos() {
     }
 }
 
+function clearGalleryGridMedia() {
+    if (!DOM.galleryGrid) return;
+    DOM.galleryGrid.querySelectorAll('video').forEach((vid) => {
+        try {
+            vid.pause();
+            vid.removeAttribute('src');
+            vid.load();
+        } catch (_) {}
+    });
+    DOM.galleryGrid.innerHTML = '';
+}
+
 function renderGallery() {
     updateGalleryHeaderState();
     if (!DOM.galleryGrid) return;
-    DOM.galleryGrid.innerHTML = '';
+    if (!DOM.galleryDrawer?.classList.contains('active')) {
+        clearGalleryGridMedia();
+        return;
+    }
+    clearGalleryGridMedia();
 
     if (state.mediaItems.length === 0) {
         if (DOM.galleryEmptyState) {
@@ -5178,7 +5194,7 @@ function renderGallery() {
             vid.className = 'gallery-item-media';
             vid.src = item.url;
             vid.controls = true;
-            vid.preload = 'metadata';
+            vid.preload = 'none';
             vid.addEventListener('play', () => {
                 DOM.galleryGrid.querySelectorAll('video').forEach((other) => {
                     if (other !== vid && !other.paused) {
@@ -5200,6 +5216,7 @@ function renderGallery() {
         } else {
             const img = document.createElement('img');
             img.className = 'gallery-item-media is-image';
+            img.loading = 'lazy';
             img.src = item.url;
             img.alt = item.name || 'Captura';
             img.title = 'Clic para ampliar';
@@ -8700,7 +8717,10 @@ function setupEventListeners() {
         const willOpen = !DOM.galleryDrawer?.classList.contains('active');
         DOM.galleryDrawer?.classList.toggle('active');
         if (willOpen) {
+            renderGallery();
             syncGalleryFromDisk({ silent: true });
+        } else {
+            clearGalleryGridMedia();
         }
     };
     DOM.toggleGalleryBtn?.addEventListener('click', toggleGallery);
