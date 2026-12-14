@@ -1,20 +1,41 @@
 """
-EdmaCam Pro - Universal Dual Virtual Camera Stream Bridge (DirectShow + Media Foundation)
-Transmits live processed video frames via WebSocket to the 'edmacam PRO' Windows camera device
-so Filmora, CapCut, OBS, Zoom, Chrome, Edge, Teams, Discord, and Windows Camera can receive
-the signal in real time at any moment.
+EdmaCam Pro - Universal Virtual Camera Stream Bridge (DirectShow + Media Foundation)
+Receives live video frames via local TCP (127.0.0.1:9877) or WebSocket (127.0.0.1:9876),
+drops stale packets (latest-wins), decodes on a dedicated worker thread, and outputs at 30 FPS 
+to DirectShow + Media Foundation as 'edmacam PRO' camera device.
+
+COMPATIBLE WITH: OBS Studio, CapCut, Filmora, Zoom, Microsoft Teams, Discord, 
+                 Google Chrome, Microsoft Edge, Windows Camera, and ANY app that uses webcams.
+
+NO FILMORA DEPENDENCY - Works universally with any video software.
 """
 
 import asyncio
 import ctypes
+import hmac
 import io
 import json
 import os
+import socket
+import struct
 import sys
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
+
+if sys.platform == 'win32' and hasattr(os, 'add_dll_directory'):
+    for _dll_dir in {os.path.dirname(os.path.abspath(sys.executable)), os.path.dirname(os.path.abspath(__file__))}:
+        if _dll_dir and os.path.isdir(_dll_dir):
+            try:
+                os.add_dll_directory(_dll_dir)
+            except OSError:
+                pass
+
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
+
+Image.MAX_IMAGE_PIXELS = 4096 * 4096
+BRIDGE_TOKEN = os.environ.get('EDMACAM_BRIDGE_TOKEN', '').strip()
 
 try:
     import pyvirtualcam
@@ -28,9 +49,14 @@ except ImportError:
     sys.exit(1)
 
 PORT = 9876
+TCP_PORT = 9877
 WIDTH = 1280
 HEIGHT = 720
 FPS = 30
+
+FMT_JPEG = 0
+FMT_RGB24 = 1
+FMT_RGBA32 = 2
 
 running = True
 output_ready = False
@@ -41,6 +67,10 @@ mf_dll = None
 mf_ready = False
 mf_retry_at = 0.0
 mf_warned = False
+
+pending_lock = threading.Lock()
+decode_event = threading.Event()
+pending_packet = None  # (payload_bytes, fmt, rot_steps, mirror, fit_cover)
 
 frame_lock = threading.Lock()
 dshow_event = threading.Event()
@@ -151,6 +181,86 @@ def init_camera_output():
     output_ready = bool(dshow_ok or mf_ok)
 
 
+def enqueue_latest_packet(payload, fmt=FMT_JPEG, rot_steps=0, mirror=0, fit_cover=1):
+    global pending_packet
+    with pending_lock:
+        pending_packet = (payload, fmt, rot_steps, mirror, fit_cover)
+    decode_event.set()
+
+
+def fit_image_to_canvas(img, fit_cover):
+    if img.size == (WIDTH, HEIGHT):
+        return img
+    src_w, src_h = img.size
+    if fit_cover:
+        return ImageOps.fit(img, (WIDTH, HEIGHT), method=Image.Resampling.BILINEAR)
+    scale = min(WIDTH / max(1, src_w), HEIGHT / max(1, src_h))
+    new_w = max(1, int(round(src_w * scale)))
+    new_h = max(1, int(round(src_h * scale)))
+    resized = img.resize((new_w, new_h), Image.Resampling.BILINEAR)
+    canvas = Image.new('RGB', (WIDTH, HEIGHT), (0, 0, 0))
+    canvas.paste(resized, ((WIDTH - new_w) // 2, (HEIGHT - new_h) // 2))
+    return canvas
+
+
+def decode_packet_to_rgb(payload, fmt, rot_steps, mirror, fit_cover):
+    if fmt == FMT_RGB24 and len(payload) == WIDTH * HEIGHT * 3:
+        return np.ascontiguousarray(
+            np.frombuffer(payload, dtype=np.uint8).reshape((HEIGHT, WIDTH, 3))
+        )
+
+    if fmt == FMT_RGBA32 and len(payload) == WIDTH * HEIGHT * 4:
+        rgba = np.frombuffer(payload, dtype=np.uint8).reshape((HEIGHT, WIDTH, 4))
+        return np.ascontiguousarray(rgba[:, :, :3])
+
+    img = Image.open(io.BytesIO(payload))
+    if rot_steps == 0:
+        img.draft('RGB', (WIDTH, HEIGHT))
+    if img.mode != 'RGB':
+        img = img.convert('RGB')
+
+    rot_mod = rot_steps % 4
+    if rot_mod == 1:
+        img = img.transpose(Image.Transpose.ROTATE_270)
+    elif rot_mod == 2:
+        img = img.transpose(Image.Transpose.ROTATE_180)
+    elif rot_mod == 3:
+        img = img.transpose(Image.Transpose.ROTATE_90)
+
+    if mirror:
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+
+    img = fit_image_to_canvas(img, bool(fit_cover))
+    return np.frombuffer(img.tobytes(), dtype=np.uint8).reshape((HEIGHT, WIDTH, 3))
+
+
+def decode_worker():
+    global pending_packet, latest_frame, latest_seq
+    while running:
+        decode_event.wait(timeout=0.5)
+        decode_event.clear()
+        if not running:
+            break
+
+        with pending_lock:
+            pkt = pending_packet
+            pending_packet = None
+
+        if pkt is None:
+            continue
+
+        payload, fmt, rot_steps, mirror, fit_cover = pkt
+        try:
+            frame_arr = decode_packet_to_rgb(payload, fmt, rot_steps, mirror, fit_cover)
+            with frame_lock:
+                latest_frame = frame_arr
+                latest_seq += 1
+            dshow_event.set()
+            mf_event.set()
+        except Exception:
+            pass
+
+
 def dshow_sender_worker():
     global running, last_live_frame_time
     last_sent_seq = 0
@@ -235,6 +345,7 @@ def stdin_shutdown_watcher():
         for line in sys.stdin:
             if line.strip().upper() == 'QUIT':
                 running = False
+                decode_event.set()
                 dshow_event.set()
                 mf_event.set()
                 break
@@ -242,35 +353,63 @@ def stdin_shutdown_watcher():
         pass
 
 
+def push_standby_now():
+    global latest_frame, latest_seq, last_live_frame_time, pending_packet
+    with pending_lock:
+        pending_packet = None
+    with frame_lock:
+        latest_frame = standby_frame
+        latest_seq += 1
+    last_live_frame_time = 0.0
+    dshow_event.set()
+    mf_event.set()
+
+
+async def tcp_frame_client(reader, writer):
+    sock = writer.get_extra_info('socket')
+    if sock is not None:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
+    try:
+        while running:
+            hdr = await reader.readexactly(8)
+            length, fmt, rot_steps, mirror, fit_cover = struct.unpack('<IBBBB', hdr)
+            if length == 0:
+                if fmt == 255:
+                    push_standby_now()
+                continue
+            if length > 16 * 1024 * 1024:
+                break
+            payload = await reader.readexactly(length)
+            enqueue_latest_packet(payload, fmt, rot_steps, mirror, fit_cover)
+    except (asyncio.IncompleteReadError, ConnectionError):
+        pass
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
 async def ws_handler(websocket):
-    global latest_frame, latest_seq, running
+    global running
     print("[WS CONECTADO] EdmaCam Pro conectado al flujo de transmision", flush=True)
     expected_rgb_bytes = WIDTH * HEIGHT * 3
+    expected_rgba_bytes = WIDTH * HEIGHT * 4
     try:
         async for message in websocket:
             if not running:
                 break
             if isinstance(message, bytes):
-                try:
-                    if len(message) == expected_rgb_bytes:
-                        frame_arr = np.ascontiguousarray(
-                            np.frombuffer(message, dtype=np.uint8).reshape((HEIGHT, WIDTH, 3))
-                        )
-                    else:
-                        img = Image.open(io.BytesIO(message))
-                        if img.mode != 'RGB':
-                            img = img.convert('RGB')
-                        if img.size != (WIDTH, HEIGHT):
-                            img = img.resize((WIDTH, HEIGHT), Image.Resampling.BILINEAR)
-                        frame_arr = np.ascontiguousarray(np.asarray(img, dtype=np.uint8))
-
-                    with frame_lock:
-                        latest_frame = frame_arr
-                        latest_seq += 1
-                    dshow_event.set()
-                    mf_event.set()
-                except Exception:
-                    pass
+                msg_len = len(message)
+                if msg_len == expected_rgba_bytes:
+                    enqueue_latest_packet(message, FMT_RGBA32, 0, 0, 1)
+                elif msg_len == expected_rgb_bytes:
+                    enqueue_latest_packet(message, FMT_RGB24, 0, 0, 1)
+                else:
+                    enqueue_latest_packet(message, FMT_JPEG, 0, 0, 1)
             elif isinstance(message, str):
                 if message == 'status':
                     await websocket.send(json.dumps({
@@ -279,10 +418,13 @@ async def ws_handler(websocket):
                         "mf": mf_ready,
                         "device": active_cam_name
                     }))
+                elif message == 'standby':
+                    push_standby_now()
                 elif message == 'ping':
                     await websocket.send('pong')
                 elif message == 'shutdown':
                     running = False
+                    decode_event.set()
                     dshow_event.set()
                     mf_event.set()
                     break
@@ -293,6 +435,7 @@ async def ws_handler(websocket):
 def cleanup():
     global running, cam_out, mf_dll, mf_ready
     running = False
+    decode_event.set()
     dshow_event.set()
     mf_event.set()
     if mf_ready and mf_dll is not None:
@@ -309,14 +452,38 @@ def cleanup():
         cam_out = None
 
 
+def validate_ws_request(connection, request):
+    origin = (request.headers.get('Origin') or '').strip().lower()
+    if origin.startswith('http://') or origin.startswith('https://'):
+        return connection.respond(403, 'Forbidden Origin\n')
+    if BRIDGE_TOKEN:
+        try:
+            qs = parse_qs(urlsplit(request.path).query)
+            supplied = (qs.get('token') or [''])[0]
+        except Exception:
+            supplied = ''
+        if not hmac.compare_digest(supplied, BRIDGE_TOKEN):
+            return connection.respond(403, 'Forbidden\n')
+    return None
+
+
 async def main():
     init_camera_output()
+    threading.Thread(target=decode_worker, daemon=True).start()
     threading.Thread(target=dshow_sender_worker, daemon=True).start()
     threading.Thread(target=mf_sender_worker, daemon=True).start()
     threading.Thread(target=stdin_shutdown_watcher, daemon=True).start()
 
-    print(f"[PUENTE INICIADO] Escuchando en ws://127.0.0.1:{PORT}", flush=True)
-    async with websockets.serve(ws_handler, "127.0.0.1", PORT, max_size=15 * 1024 * 1024):
+    tcp_server = await asyncio.start_server(tcp_frame_client, "127.0.0.1", TCP_PORT)
+    print(f"[PUENTE INICIADO] Escuchando en ws://127.0.0.1:{PORT} | TCP 127.0.0.1:{TCP_PORT}", flush=True)
+    async with tcp_server, websockets.serve(
+        ws_handler,
+        "127.0.0.1",
+        PORT,
+        max_size=16 * 1024 * 1024,
+        origins=[None, "file://", "null"],
+        process_request=validate_ws_request
+    ):
         while running:
             await asyncio.sleep(0.25)
 

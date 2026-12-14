@@ -241,9 +241,11 @@ const state = {
     // Gallery
     mediaItems: [],
 
-    // Live Stream Output (DirectShow 'edmacam PRO' device for external apps)
+    // Live Stream Output (DirectShow / Media Foundation 'edmacam PRO' device for external apps)
     isOutputStreamRunning: false,
     outputStreamEnabled: localStorage.getItem('edmacam_output_enabled') !== 'false',
+    anyDriverReady: null,
+    streamBridgeError: '',
     outputWs: null,
     outputLastSent: 0,
     outputLastSentSeq: -1,
@@ -2148,11 +2150,18 @@ async function populateDevices(triggerMicSetup = false) {
                 DOM.cameraDeviceSelect.prepend(noCamOpt);
             }
 
+            // PRIORITY ORDER for camera selection:
+            // 1. User's current manual selection (highest priority)
+            // 2. Saved preference from previous session
+            // 3. First available camera
             if (currentVal && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === currentVal)) {
+                // Keep user's current selection (don't override with saved preference)
                 DOM.cameraDeviceSelect.value = currentVal;
             } else if (state.preferredPrimaryCameraId && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === state.preferredPrimaryCameraId)) {
+                // Only use saved preference if there's no current selection
                 DOM.cameraDeviceSelect.value = state.preferredPrimaryCameraId;
             }
+            // If neither current nor saved value is available, dropdown will auto-select first option
         }
 
         if (DOM.audioDeviceSelect) {
@@ -2344,157 +2353,165 @@ async function connectIpCamera() {
             mjpegImg.onerror = null;
         }
 
-        mjpegImg = new Image();
-        mjpegImg.crossOrigin = 'anonymous';
-        mjpegImg.src = url;
-
-        // Poll for first frame decode (naturalWidth > 0) — USB may need extra time
-        const maxPolls = isUsb ? 50 : 30;
-        let frameReady = false;
-        for (let i = 0; i < maxPolls; i++) {
-            if (mjpegImg.naturalWidth > 0 && mjpegImg.naturalHeight > 0) {
-                frameReady = true;
-                break;
+        const updateMjpegCanvasDims = (w, h) => {
+            if (!w || !h) return;
+            if (mjpegCanvas.width !== w || mjpegCanvas.height !== h) {
+                mjpegCanvas.width = w;
+                mjpegCanvas.height = h;
+                mjpegCtx.imageSmoothingEnabled = true;
+                mjpegCtx.imageSmoothingQuality = 'high';
+                state.targetWidth = w;
+                state.targetHeight = h;
+                [DOM.outputCanvas, DOM.maskCanvas, DOM.bgCanvas].forEach(c => {
+                    if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
+                });
+                [DOM.outputCtx, DOM.bgCtx].forEach(c => {
+                    if (c) { c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; }
+                });
+                const subW = 320;
+                const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 180;
+                aiInputCanvas.width = subW;
+                aiInputCanvas.height = subH;
+                smoothMaskCanvas.width = subW;
+                smoothMaskCanvas.height = subH;
+                fastBlurCanvas.width = subW;
+                fastBlurCanvas.height = subH;
+                const chromaH = Math.round((chromaCanvas.width * state.targetHeight) / state.targetWidth) || 360;
+                chromaCanvas.height = chromaH;
             }
-            await new Promise(r => setTimeout(r, 100));
+        };
+
+        ensureMobileDirectListeners(updateMjpegCanvasDims);
+
+        let usingNativeDirectStream = false;
+        if (window.electronAPI && window.electronAPI.startMobileStream) {
+            const directRes = await window.electronAPI.startMobileStream(url);
+            if (directRes && directRes.success) {
+                usingNativeDirectStream = true;
+                state.useDirectMobileStream = true;
+            }
         }
 
-        if (!frameReady) {
-            // Snapshot test fallback
-            const frameUrl = url.replace(/\/video|\/mjpeg/i, '/frame');
-            try {
-                const res = await fetch(frameUrl, { mode: 'cors' });
-                if (res.ok) {
-                    const blob = await res.blob();
-                    const objUrl = URL.createObjectURL(blob);
-                    mjpegImg.src = objUrl;
-                    await new Promise(r => setTimeout(r, 150));
+        if (usingNativeDirectStream) {
+            activeStreamLoopFn = null;
+            mjpegCanvas.width = 1280;
+            mjpegCanvas.height = 720;
+            state.targetWidth = 1280;
+            state.targetHeight = 720;
+            [DOM.outputCanvas, DOM.maskCanvas, DOM.bgCanvas].forEach(c => {
+                if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
+            });
+            [DOM.outputCtx, DOM.bgCtx].forEach(ctx => {
+                if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; }
+            });
+            if (DOM.maskCtx) { DOM.maskCtx.imageSmoothingEnabled = true; DOM.maskCtx.imageSmoothingQuality = 'medium'; }
+            const subW = 320;
+            const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 180;
+            aiInputCanvas.width = subW;
+            aiInputCanvas.height = subH;
+            smoothMaskCanvas.width = subW;
+            smoothMaskCanvas.height = subH;
+            fastBlurCanvas.width = subW;
+            fastBlurCanvas.height = subH;
+            chromaCanvas.height = Math.round((chromaCanvas.width * state.targetHeight) / state.targetWidth) || 360;
+        } else {
+            state.useDirectMobileStream = false;
+            mjpegImg = new Image();
+            mjpegImg.crossOrigin = 'anonymous';
+            mjpegImg.src = url;
+
+            // Poll for first frame decode (naturalWidth > 0) — USB may need extra time
+            const maxPolls = isUsb ? 50 : 30;
+            let frameReady = false;
+            for (let i = 0; i < maxPolls; i++) {
+                if (mjpegImg.naturalWidth > 0 && mjpegImg.naturalHeight > 0) {
                     frameReady = true;
-                    setTimeout(() => { if (state.isCameraRunning) mjpegImg.src = url; }, 500);
+                    break;
                 }
-            } catch (_) {}
-        }
+                await new Promise(r => setTimeout(r, 100));
+            }
 
-        const streamWidth = mjpegImg.naturalWidth || 1280;
-        const streamHeight = mjpegImg.naturalHeight || 720;
-        mjpegCanvas.width = streamWidth;
-        mjpegCanvas.height = streamHeight;
-        state.targetWidth = streamWidth;
-        state.targetHeight = streamHeight;
-
-        [DOM.outputCanvas, DOM.maskCanvas, DOM.bgCanvas].forEach(c => {
-            if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
-        });
-        [DOM.outputCtx, DOM.bgCtx].forEach(ctx => {
-            if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; }
-        });
-        if (DOM.maskCtx) { DOM.maskCtx.imageSmoothingEnabled = true; DOM.maskCtx.imageSmoothingQuality = 'medium'; }
-
-        // Adapt AI & feathering offscreen buffers to exact camera aspect ratio
-        const subW = 320;
-        const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 180;
-        aiInputCanvas.width = subW;
-        aiInputCanvas.height = subH;
-        smoothMaskCanvas.width = subW;
-        smoothMaskCanvas.height = subH;
-        fastBlurCanvas.width = subW;
-        fastBlurCanvas.height = subH;
-
-        const chromaH = Math.round((chromaCanvas.width * state.targetHeight) / state.targetWidth) || 360;
-        chromaCanvas.height = chromaH;
-
-        let isFetchingFrame = false;
-        let ipFrameCount = 0;
-        let lastIpFpsCheck = performance.now();
-        let lastIpBlitAt = 0;
-        const frameUrl = url.replace(/\/video|\/mjpeg/i, '/frame');
-
-        async function streamLoop() {
-            if (!state.isCameraRunning) return;
-            const nowMs = performance.now();
-            lastMjpegLoopTime = nowMs;
-
-            // Ultra-Fast Zero-Lag Pipeline:
-            // Blit hardware-decoded MJPEG directly into mjpegCanvas without redundant captureStream(60) re-encoding
-            if (mjpegImg && mjpegImg.naturalWidth > 0) {
-                if ((nowMs - lastIpBlitAt) >= 14) {
-                    lastIpBlitAt = nowMs;
-                    if (mjpegCanvas.width !== mjpegImg.naturalWidth || mjpegCanvas.height !== mjpegImg.naturalHeight) {
-                        mjpegCanvas.width = mjpegImg.naturalWidth;
-                        mjpegCanvas.height = mjpegImg.naturalHeight;
-                        mjpegCtx.imageSmoothingEnabled = true;
-                        mjpegCtx.imageSmoothingQuality = 'high';
-                        state.targetWidth = mjpegImg.naturalWidth;
-                        state.targetHeight = mjpegImg.naturalHeight;
-                        [DOM.outputCanvas, DOM.maskCanvas, DOM.bgCanvas].forEach(c => {
-                            if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
-                        });
-                        [DOM.outputCtx, DOM.bgCtx].forEach(c => {
-                            if (c) { c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; }
-                        });
-                        const subW = 320;
-                        const subH = Math.round((subW * state.targetHeight) / state.targetWidth) || 180;
-                        aiInputCanvas.width = subW;
-                        aiInputCanvas.height = subH;
-                        smoothMaskCanvas.width = subW;
-                        smoothMaskCanvas.height = subH;
-                        fastBlurCanvas.width = subW;
-                        fastBlurCanvas.height = subH;
-                    }
-                    mjpegCtx.drawImage(mjpegImg, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
-                    state.cameraFrameSeq++;
-                    ipFrameCount++;
-                    if (nowMs - lastIpFpsCheck >= 900) {
-                        state.cameraFps = Math.round((ipFrameCount * 1000) / (nowMs - lastIpFpsCheck));
-                        ipFrameCount = 0;
-                        lastIpFpsCheck = nowMs;
-                        updateFpsUI(state.cameraFps);
-                    }
-                    if (!isRenderingMasterFrame) {
-                        renderMasterLoop(true);
-                    }
-                }
-            } else if (!isFetchingFrame) {
-                // Snapshot polling ONLY as fallback if MJPEG stream hasn't decoded yet
-                isFetchingFrame = true;
+            if (!frameReady) {
+                // Snapshot test fallback
+                const frameUrl = url.replace(/\/video|\/mjpeg/i, '/frame');
                 try {
-                    const res = await fetch(frameUrl, { cache: 'no-store' });
+                    const res = await fetch(frameUrl, { mode: 'cors' });
                     if (res.ok) {
                         const blob = await res.blob();
-                        const bitmap = await createImageBitmap(blob);
-                        if (mjpegCanvas.width !== bitmap.width || mjpegCanvas.height !== bitmap.height) {
-                            mjpegCanvas.width = bitmap.width;
-                            mjpegCanvas.height = bitmap.height;
-                            state.targetWidth = bitmap.width;
-                            state.targetHeight = bitmap.height;
-                            [DOM.outputCanvas, DOM.maskCanvas, DOM.bgCanvas].forEach(c => {
-                                if (c) { c.width = state.targetWidth; c.height = state.targetHeight; }
-                            });
-                        }
-                        mjpegCtx.drawImage(bitmap, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
-                        bitmap.close();
-                        state.cameraFrameSeq++;
+                        const objUrl = URL.createObjectURL(blob);
+                        mjpegImg.src = objUrl;
+                        await new Promise(r => setTimeout(r, 150));
+                        frameReady = true;
+                        setTimeout(() => { if (state.isCameraRunning) mjpegImg.src = url; }, 500);
                     }
-                } catch (_) {
-                } finally {
-                    isFetchingFrame = false;
+                } catch (_) {}
+            }
+
+            const streamWidth = mjpegImg.naturalWidth || 1280;
+            const streamHeight = mjpegImg.naturalHeight || 720;
+            updateMjpegCanvasDims(streamWidth, streamHeight);
+
+            let isFetchingFrame = false;
+            let ipFrameCount = 0;
+            let lastIpFpsCheck = performance.now();
+            let lastIpBlitAt = 0;
+            const frameUrl = url.replace(/\/video|\/mjpeg/i, '/frame');
+
+            async function streamLoop() {
+                if (!state.isCameraRunning) return;
+                const nowMs = performance.now();
+                lastMjpegLoopTime = nowMs;
+
+                if (mjpegImg && mjpegImg.naturalWidth > 0) {
+                    if ((nowMs - lastIpBlitAt) >= 14) {
+                        lastIpBlitAt = nowMs;
+                        updateMjpegCanvasDims(mjpegImg.naturalWidth, mjpegImg.naturalHeight);
+                        mjpegCtx.drawImage(mjpegImg, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
+                        state.cameraFrameSeq++;
+                        ipFrameCount++;
+                        if (nowMs - lastIpFpsCheck >= 900) {
+                            state.cameraFps = Math.round((ipFrameCount * 1000) / (nowMs - lastIpFpsCheck));
+                            ipFrameCount = 0;
+                            lastIpFpsCheck = nowMs;
+                            updateFpsUI(state.cameraFps);
+                        }
+                        if (!isRenderingMasterFrame) {
+                            renderMasterLoop(true);
+                        }
+                    }
+                } else if (!isFetchingFrame) {
+                    isFetchingFrame = true;
+                    try {
+                        const res = await fetch(frameUrl, { cache: 'no-store' });
+                        if (res.ok) {
+                            const blob = await res.blob();
+                            const bitmap = await createImageBitmap(blob);
+                            updateMjpegCanvasDims(bitmap.width, bitmap.height);
+                            mjpegCtx.drawImage(bitmap, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
+                            bitmap.close();
+                            state.cameraFrameSeq++;
+                        }
+                    } catch (_) {
+                    } finally {
+                        isFetchingFrame = false;
+                    }
+                }
+
+                if (state.isCameraRunning) {
+                    if (state.isMainWindowHidden || document.hidden) {
+                        mjpegAnimId = setTimeout(streamLoop, 16);
+                    } else {
+                        mjpegAnimId = requestAnimationFrame(streamLoop);
+                    }
                 }
             }
 
-            if (state.isCameraRunning) {
-                if (state.isMainWindowHidden || document.hidden) {
-                    mjpegAnimId = setTimeout(streamLoop, 16);
-                } else {
-                    mjpegAnimId = requestAnimationFrame(streamLoop);
-                }
+            activeStreamLoopFn = streamLoop;
+            if (state.isMainWindowHidden || document.hidden) {
+                mjpegAnimId = setTimeout(streamLoop, 16);
+            } else {
+                mjpegAnimId = requestAnimationFrame(streamLoop);
             }
-        }
-
-        activeStreamLoopFn = streamLoop;
-        if (state.isMainWindowHidden || document.hidden) {
-            mjpegAnimId = setTimeout(streamLoop, 16);
-        } else {
-            mjpegAnimId = requestAnimationFrame(streamLoop);
         }
 
         state.webcamStream = null;
@@ -2525,6 +2542,7 @@ async function connectIpCamera() {
         cancelAnimationFrame(state.animFrameId);
         clearTimeout(state.animFrameId);
         renderMasterLoop();
+        syncDirectMobileBridgeMode();
         startRealFpsTracker();
         syncFloatingPipState();
         state.isIpUsbCamera = Boolean(isUsb);
@@ -2664,6 +2682,11 @@ async function startCamera() {
 
         // Reset IP camera and screen share state when starting local USB webcam
         state.isIpCamera = false;
+        state.useDirectMobileStream = false;
+        if (window.electronAPI && window.electronAPI.stopMobileStream) {
+            window.electronAPI.stopMobileStream(false).catch(() => {});
+        }
+        syncDirectMobileBridgeMode();
         state.isScreenSharing = false;
         if (state.screenStream) {
             try { state.screenStream.getTracks().forEach(t => t.stop()); } catch (_) {}
@@ -2772,6 +2795,7 @@ async function startCamera() {
         cancelAnimationFrame(state.animFrameId);
         clearTimeout(state.animFrameId);
         renderMasterLoop();
+        syncDirectMobileBridgeMode();
         startRealFpsTracker();
         syncFloatingPipState();
         state.isIpUsbCamera = Boolean(isUsb);
@@ -2867,7 +2891,9 @@ function refreshHardwareSensorControls(track) {
         const labelRow = document.createElement('div');
         labelRow.className = 'slider-label';
         const titleSpan = document.createElement('span');
-        titleSpan.innerHTML = `<i class="fas ${spec.icon}"></i> ${spec.label}`;
+        const titleIcon = document.createElement('i');
+        titleIcon.className = `fas ${spec.icon}`;
+        titleSpan.append(titleIcon, document.createTextNode(` ${spec.label}`));
         const badge = document.createElement('span');
         badge.className = 'slider-val-badge';
         badge.textContent = Number(curVal).toFixed(decimals);
@@ -2949,7 +2975,12 @@ function stopCamera() {
     state.lastFilterString = '';
 
     state.isIpCamera = false;
+    state.useDirectMobileStream = false;
     state.isCameraRunning = false;
+    if (window.electronAPI && window.electronAPI.stopMobileStream) {
+        window.electronAPI.stopMobileStream(state.outputStreamEnabled !== false).catch(() => {});
+    }
+    syncDirectMobileBridgeMode();
     clearHardwareSensorControls();
     updateCameraUI(false);
     updateSystemStatus('STANDBY', false);
@@ -3964,6 +3995,94 @@ function drawBypassFrameToCanvas(targetCtx, w, h, sourceVideo, liveFilter) {
     targetCtx.restore();
 }
 
+let mobileDirectListenersAttached = false;
+let mobilePreviewDecoding = false;
+let mobileDimsUpdater = null;
+let lastDirectBridgeSig = '';
+
+function ensureMobileDirectListeners(updateDimsFn) {
+    mobileDimsUpdater = updateDimsFn;
+    if (mobileDirectListenersAttached) return;
+    if (!window.electronAPI || !window.electronAPI.onMobileFrame) return;
+    mobileDirectListenersAttached = true;
+
+    window.electronAPI.onMobileFrame(async (jpegBytes) => {
+        if (!state.isCameraRunning || !state.isIpCamera || !state.useDirectMobileStream) {
+            window.electronAPI.ackMobilePreviewFrame?.();
+            return;
+        }
+        const canSkipPreviewDecode = Boolean(
+            state.isMainWindowHidden &&
+            !state.isRecording &&
+            !state.cameraPipActive &&
+            syncDirectMobileBridgeMode()
+        );
+        if (mobilePreviewDecoding || canSkipPreviewDecode) {
+            window.electronAPI.ackMobilePreviewFrame?.();
+            return;
+        }
+        mobilePreviewDecoding = true;
+        try {
+            const blob = new Blob([jpegBytes], { type: 'image/jpeg' });
+            const bitmap = await createImageBitmap(blob);
+            if (mobileDimsUpdater) mobileDimsUpdater(bitmap.width, bitmap.height);
+            if (mjpegCtx && mjpegCanvas) {
+                mjpegCtx.drawImage(bitmap, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
+            }
+            bitmap.close();
+            state.cameraFrameSeq++;
+            if (!isRenderingMasterFrame) {
+                renderMasterLoop(true);
+            }
+        } catch (_) {
+        } finally {
+            mobilePreviewDecoding = false;
+            window.electronAPI.ackMobilePreviewFrame?.();
+        }
+    });
+
+    window.electronAPI.onMobileStats?.((stats) => {
+        if (!state.isCameraRunning || !state.isIpCamera || !state.useDirectMobileStream) return;
+        state.cameraFps = Number(stats?.fps || 0);
+        updateFpsUI(state.cameraFps);
+    });
+}
+
+function syncDirectMobileBridgeMode() {
+    const canDirect = Boolean(
+        state.isIpCamera &&
+        state.isCameraRunning &&
+        state.useDirectMobileStream &&
+        state.outputStreamEnabled &&
+        !checkHasActiveEffects() &&
+        !state.isScreenSharing &&
+        !state.lowerThirdsActive &&
+        !state.watermarkActive &&
+        state.vignette === 0 &&
+        !isMultiCamActive() &&
+        !state.cameraPipActive &&
+        getLiveFilterString() === 'none' &&
+        Number(state.zoom || 1) === 1 &&
+        Number(state.panX || 0) === 0 &&
+        Number(state.panY || 0) === 0 &&
+        !state.flipV
+    );
+
+    const cfg = {
+        directOutput: canDirect,
+        rotationDeg: Number(state.rotation || 0),
+        mirrorH: Boolean(state.flipH),
+        fitMode: 'cover',
+        outputEnabled: state.outputStreamEnabled !== false
+    };
+    const sig = `${cfg.directOutput}|${cfg.rotationDeg}|${cfg.mirrorH}|${cfg.outputEnabled}`;
+    if (sig !== lastDirectBridgeSig) {
+        lastDirectBridgeSig = sig;
+        window.electronAPI?.setMobileTransform?.(cfg);
+    }
+    return canDirect;
+}
+
 // ============================================================================
 // ARCHITECTURE LOCK (BRIDGE & RECORDING SCHEDULING) — DO NOT REGRESS
 // 1. NEVER call `.toBlob()` on `DOM.outputCanvas` directly (always copy to
@@ -3974,6 +4093,9 @@ function drawBypassFrameToCanvas(targetCtx, w, h, sourceVideo, liveFilter) {
 //    `recordingCanvas` on duplicate camera frames.
 // ============================================================================
 function dispatchBridgeFrame(sourceCanvasOrVideo, liveFilter, useBypassDraw) {
+    if (syncDirectMobileBridgeMode()) {
+        return;
+    }
     if (!(state.isOutputStreamRunning && state.outputStreamEnabled && state.outputWs && state.outputWs.readyState === WebSocket.OPEN && !state.outputSending)) {
         return;
     }
@@ -5392,20 +5514,20 @@ function cycleAspectRatio() {
         showToast('Formato bloqueado durante la grabación', 'fa-lock');
         return;
     }
-    // Formatos más usados: 16:9 Horizontal, 9:16 Reels/TikTok, 9:18 Celular Full
-    const ratios = ['16:9', '9:16', '9:18'];
+    // Formatos más usados: 16:9 Horizontal, 9:16 Reels/TikTok, 1:1 Cuadrado
+    const ratios = ['16:9', '9:16', '1:1'];
     const currentIndex = ratios.indexOf(state.currentRatio);
     const nextRatio = ratios[(currentIndex + 1) % ratios.length];
     setAspectRatio(nextRatio);
 }
 
 function setAspectRatio(ratio, silent = false) {
+    if (ratio === '9:18') ratio = '1:1';
     state.currentRatio = ratio;
     DOM.canvasContainer.className = `canvas-container ratio-${ratio.replace(':', '-')}`;
     let label = '16:9 HORIZONTAL (YouTube)';
     if (ratio === '9:16') label = '9:16 VERTICAL (Reels / Shorts)';
-    else if (ratio === '9:18') label = '9:18 VERTICAL (Celular 18:9)';
-    else if (ratio === '1:1') label = '1:1 CUADRADO (Instagram)';
+    else if (ratio === '1:1') label = '1:1 CUADRADO (Instagram / Post)';
     else if (ratio === '4:3') label = '4:3 CLÁSICO';
 
     if (DOM.aspectRatioDisplay) DOM.aspectRatioDisplay.textContent = label;
@@ -5574,7 +5696,7 @@ function pathToFileUrl(filePath) {
     return encodeURI(normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`);
 }
 
-async function createDiskBackedRecorder({ stream, mimeType, videoBitsPerSecond, filename }) {
+async function createDiskBackedRecorder({ stream, mimeType, videoBitsPerSecond, filename, skipFinalize = false }) {
     const canStreamToDisk = Boolean(
         window.electronAPI?.startRecordingStream &&
         window.electronAPI?.writeRecordingChunk &&
@@ -5619,6 +5741,11 @@ async function createDiskBackedRecorder({ stream, mimeType, videoBitsPerSecond, 
         }
     };
 
+    let resolveStopped = null;
+    const stoppedPromise = new Promise((resolve) => {
+        resolveStopped = resolve;
+    });
+
     recorder.onstop = async () => {
         try {
             stream.getVideoTracks().forEach((track) => {
@@ -5628,6 +5755,18 @@ async function createDiskBackedRecorder({ stream, mimeType, videoBitsPerSecond, 
 
         if (diskStream) {
             await writeChain;
+            if (skipFinalize) {
+                const closeRes = await window.electronAPI.finishRecordingStream({
+                    streamId: diskStream.streamId,
+                    skipFinalize: true
+                });
+                resolveStopped({
+                    diskSegmentPath: closeRes?.success ? closeRes.filePath : diskStream.filePath,
+                    fallbackBlob: null
+                });
+                return;
+            }
+
             let chosenTargetPath = null;
             if (state.alwaysPromptSave && window.electronAPI?.showSaveDialog) {
                 chosenTargetPath = await window.electronAPI.showSaveDialog({
@@ -5652,16 +5791,22 @@ async function createDiskBackedRecorder({ stream, mimeType, videoBitsPerSecond, 
                 });
                 syncGalleryFromDisk({ silent: true }).catch(() => {});
                 showToast(`✅ Guardado en: ${finishRes.filePath}`);
+                resolveStopped({ diskSegmentPath: finishRes.filePath, fallbackBlob: null });
                 return;
             }
             if (finishRes?.error) {
                 showToast('Error al finalizar archivo de video: ' + finishRes.error, 'fa-triangle-exclamation');
             }
+            resolveStopped({ diskSegmentPath: null, fallbackBlob: null });
             return;
         }
 
         const blob = new Blob(fallbackChunks, { type: mimeType || 'video/mp4' });
         fallbackChunks.length = 0;
+        if (skipFinalize) {
+            resolveStopped({ diskSegmentPath: null, fallbackBlob: blob });
+            return;
+        }
         const url = URL.createObjectURL(blob);
         const item = addMediaItem(url, 'video', blob, null, { size: blob.size });
         const savedPath = await saveMediaBlob(blob, 'video', filename);
@@ -5674,9 +5819,153 @@ async function createDiskBackedRecorder({ stream, mimeType, videoBitsPerSecond, 
             renderGallery();
             syncGalleryFromDisk({ silent: true }).catch(() => {});
         }
+        resolveStopped({ diskSegmentPath: null, fallbackBlob: blob });
     };
 
-    return { recorder, diskStream };
+    return { recorder, diskStream, stoppedPromise };
+}
+
+function buildSegmentedRecordingFilename(baseFilename, segIndex) {
+    const ext = '.mp4';
+    const stem = baseFilename.endsWith(ext) ? baseFilename.slice(0, -ext.length) : baseFilename;
+    return `${stem}.part${segIndex}${ext}`;
+}
+
+async function launchRecordingSegment(recSession) {
+    const segIdx = recSession.segmentIndex++;
+    const streamToRecord = recordingCanvas.captureStream(recSession.captureFps);
+    const cameraStreamToRecord = recSession.isSeparateTracks
+        ? cameraTrackCanvas.captureStream(recSession.captureFps)
+        : null;
+
+    if (state.recAudioDestination) {
+        const audioTracks = state.recAudioDestination.stream.getAudioTracks();
+        if (audioTracks.length > 0) {
+            streamToRecord.addTrack(audioTracks[0]);
+            if (cameraStreamToRecord) {
+                cameraStreamToRecord.addTrack(audioTracks[0]);
+            }
+        } else {
+            console.warn('⚠️ No se encontraron pistas de audio en recAudioDestination');
+        }
+    }
+
+    const useSegmentedMerge = Boolean(window.electronAPI?.mergeRecordingSegments);
+    const mainSegName = useSegmentedMerge
+        ? buildSegmentedRecordingFilename(recSession.mainFilename, segIdx)
+        : recSession.mainFilename;
+
+    const mainSeg = await createDiskBackedRecorder({
+        stream: streamToRecord,
+        mimeType: recSession.mimeType,
+        videoBitsPerSecond: recSession.videoBitrate,
+        filename: mainSegName,
+        skipFinalize: useSegmentedMerge
+    });
+    state.mediaRecorder = mainSeg.recorder;
+    recSession.activeMainStop = mainSeg.stoppedPromise;
+    if (mainSeg.diskStream?.streamId) recSession.activeDiskStreams.push(mainSeg.diskStream.streamId);
+
+    state.cameraMediaRecorder = null;
+    recSession.activeCamStop = null;
+    if (recSession.isSeparateTracks && cameraStreamToRecord) {
+        const camSegName = useSegmentedMerge
+            ? buildSegmentedRecordingFilename(recSession.camFilename, segIdx)
+            : recSession.camFilename;
+        const camSeg = await createDiskBackedRecorder({
+            stream: cameraStreamToRecord,
+            mimeType: recSession.mimeType,
+            videoBitsPerSecond: recSession.videoBitrate,
+            filename: camSegName,
+            skipFinalize: useSegmentedMerge
+        });
+        state.cameraMediaRecorder = camSeg.recorder;
+        recSession.activeCamStop = camSeg.stoppedPromise;
+        if (camSeg.diskStream?.streamId) recSession.activeDiskStreams.push(camSeg.diskStream.streamId);
+    }
+
+    // Esperar 2 cuadros de animación para que los timestamps de video y audio arranquen alineados
+    await new Promise(resolve => {
+        requestAnimationFrame(() => {
+            updateRecordingCanvasFrame(recSession.isCameraOnly);
+            if (recSession.isSeparateTracks) {
+                const camBuf = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString());
+                drawSourceCenterCrop(camBuf, cameraTrackCanvas, cameraTrackCtx);
+            }
+            requestAnimationFrame(() => {
+                updateRecordingCanvasFrame(recSession.isCameraOnly);
+                if (recSession.isSeparateTracks) {
+                    const camBuf = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString());
+                    drawSourceCenterCrop(camBuf, cameraTrackCanvas, cameraTrackCtx);
+                }
+                resolve();
+            });
+        });
+    });
+
+    state.mediaRecorder.start(2500);
+    if (state.cameraMediaRecorder) {
+        state.cameraMediaRecorder.start(2500);
+    }
+}
+
+async function flushActiveSegmentForPauseOrStop(recSession) {
+    const waits = [];
+    if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
+        const pMain = recSession.activeMainStop;
+        try { state.mediaRecorder.stop(); } catch (_) {}
+        if (pMain) {
+            waits.push(
+                pMain.then((res) => {
+                    if (res?.diskSegmentPath) recSession.mainSegments.push(res.diskSegmentPath);
+                })
+            );
+        }
+    }
+    if (state.cameraMediaRecorder && state.cameraMediaRecorder.state !== 'inactive') {
+        const pCam = recSession.activeCamStop;
+        try { state.cameraMediaRecorder.stop(); } catch (_) {}
+        if (pCam) {
+            waits.push(
+                pCam.then((res) => {
+                    if (res?.diskSegmentPath) recSession.camSegments.push(res.diskSegmentPath);
+                })
+            );
+        }
+    }
+    await Promise.all(waits);
+    state.mediaRecorder = null;
+    state.cameraMediaRecorder = null;
+    recSession.activeMainStop = null;
+    recSession.activeCamStop = null;
+}
+
+async function finalizeTrackSegments(segmentPaths, filename) {
+    if (!segmentPaths || segmentPaths.length === 0) return;
+    let chosenTargetPath = null;
+    if (state.alwaysPromptSave && window.electronAPI?.showSaveDialog) {
+        chosenTargetPath = await window.electronAPI.showSaveDialog({
+            defaultFilename: filename,
+            type: 'video'
+        });
+    }
+    const mergeRes = await window.electronAPI.mergeRecordingSegments({
+        segmentPaths,
+        filename,
+        customFolder: state.customStorageFolder,
+        targetPath: chosenTargetPath || undefined
+    });
+    if (mergeRes?.success && mergeRes.filePath) {
+        const fileUrl = pathToFileUrl(mergeRes.filePath);
+        addMediaItem(fileUrl, 'video', null, mergeRes.filePath, {
+            durationSec: mergeRes.durationSec || 0,
+            needsRepair: false
+        });
+        syncGalleryFromDisk({ silent: true }).catch(() => {});
+        showToast(`✅ Guardado en: ${mergeRes.filePath}`);
+    } else if (mergeRes?.error) {
+        showToast('Error al finalizar archivo de video: ' + mergeRes.error, 'fa-triangle-exclamation');
+    }
 }
 
 async function startRecording(options = {}) {
@@ -5742,23 +6031,6 @@ async function startRecording(options = {}) {
             ? 30
             : ((state.cameraFps || 0) >= 45 ? 60 : 30);
 
-        // Pre-calentar cuadros de video en el flujo para sincronización A/V exacta desde t=0
-        const streamToRecord = recordingCanvas.captureStream(captureFps);
-        const cameraStreamToRecord = isSeparateTracks ? cameraTrackCanvas.captureStream(captureFps) : null;
-
-        if (state.recAudioDestination) {
-            const audioTracks = state.recAudioDestination.stream.getAudioTracks();
-            if (audioTracks.length > 0) {
-                streamToRecord.addTrack(audioTracks[0]);
-                if (cameraStreamToRecord) {
-                    cameraStreamToRecord.addTrack(audioTracks[0]);
-                }
-                console.log('🎙️ Pista de audio agregada a grabación:', audioTracks[0].label || 'M13 + Soundboard');
-            } else {
-                console.warn('⚠️ No se encontraron pistas de audio en recAudioDestination');
-            }
-        }
-
         const mimeTypes = [
             'video/mp4;codecs=avc1,mp4a.40.2',
             'video/mp4;codecs=avc1',
@@ -5785,43 +6057,26 @@ async function startRecording(options = {}) {
             : `EdmaCamPro_${recStamp}.mp4`;
 
         state.recordedChunks = [];
-        const mainSession = await createDiskBackedRecorder({
-            stream: streamToRecord,
-            mimeType: selectedMime,
-            videoBitsPerSecond: videoBitrate,
-            filename: mainFilename
-        });
-        state.mediaRecorder = mainSession.recorder;
-        if (mainSession.diskStream?.streamId) activeDiskStreams.push(mainSession.diskStream.streamId);
-
-        state.cameraMediaRecorder = null;
         state.cameraRecordedChunks = [];
-        if (isSeparateTracks && cameraStreamToRecord) {
-            const camSession = await createDiskBackedRecorder({
-                stream: cameraStreamToRecord,
-                mimeType: selectedMime,
-                videoBitsPerSecond: videoBitrate,
-                filename: `EdmaCamPro_${recStamp}_Camara.mp4`
-            });
-            state.cameraMediaRecorder = camSession.recorder;
-            if (camSession.diskStream?.streamId) activeDiskStreams.push(camSession.diskStream.streamId);
-        }
+        state.recSession = {
+            active: true,
+            isCameraOnly,
+            isSeparateTracks,
+            captureFps,
+            mimeType: selectedMime,
+            videoBitrate,
+            mainFilename,
+            camFilename: isSeparateTracks ? `EdmaCamPro_${recStamp}_Camara.mp4` : '',
+            mainSegments: [],
+            camSegments: [],
+            activeDiskStreams,
+            activeMainStop: null,
+            activeCamStop: null,
+            segmentIndex: 0,
+            pendingTransition: Promise.resolve()
+        };
 
-        // Esperar 2 cuadros de animación para que los timestamps de video y audio arranquen alineados
-        await new Promise(resolve => {
-            requestAnimationFrame(() => {
-                updateRecordingCanvasFrame(isCameraOnly);
-                requestAnimationFrame(() => {
-                    updateRecordingCanvasFrame(isCameraOnly);
-                    resolve();
-                });
-            });
-        });
-
-        state.mediaRecorder.start(2500);
-        if (state.cameraMediaRecorder) {
-            state.cameraMediaRecorder.start(2500);
-        }
+        await launchRecordingSegment(state.recSession);
         state.isRecordingPaused = false;
         document.body.classList.add('is-recording');
         state.recordingAccumulatedTime = 0;
@@ -5921,16 +6176,6 @@ function updatePauseUI(isPaused) {
 
 function pauseRecording() {
     if (!state.isRecording || state.isRecordingPaused) return;
-    if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
-        try {
-            state.mediaRecorder.pause();
-        } catch (err) {
-            console.error('Error al pausar MediaRecorder:', err);
-        }
-    }
-    if (state.cameraMediaRecorder && state.cameraMediaRecorder.state === 'recording') {
-        try { state.cameraMediaRecorder.pause(); } catch (_) {}
-    }
     if (state.recordingSegmentStartTime) {
         state.recordingAccumulatedTime += (Date.now() - state.recordingSegmentStartTime);
         state.recordingSegmentStartTime = null;
@@ -5941,16 +6186,44 @@ function pauseRecording() {
     syncFloatingSceneMenuState();
     updatePauseUI(true);
     showToast('⏸️ Grabación pausada', 'fa-pause');
+
+    const recSession = state.recSession;
+    if (recSession && window.electronAPI?.mergeRecordingSegments) {
+        recSession.pendingTransition = recSession.pendingTransition.then(() =>
+            flushActiveSegmentForPauseOrStop(recSession)
+        ).catch((err) => console.error('Error cerrando segmento al pausar:', err));
+        return;
+    }
+
+    if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
+        try { state.mediaRecorder.pause(); } catch (err) { console.error('Error al pausar MediaRecorder:', err); }
+    }
+    if (state.cameraMediaRecorder && state.cameraMediaRecorder.state === 'recording') {
+        try { state.cameraMediaRecorder.pause(); } catch (_) {}
+    }
 }
 
 function resumeRecording() {
     if (!state.isRecording || !state.isRecordingPaused) return;
+    const recSession = state.recSession;
+    if (recSession && window.electronAPI?.mergeRecordingSegments) {
+        state.isRecordingPaused = false;
+        state.recordingSegmentStartTime = Date.now();
+        updateRecordingTimerDisplay();
+        syncFloatingPipState();
+        syncFloatingSceneMenuState();
+        updatePauseUI(false);
+        showToast('▶️ Grabación reanudada', 'fa-play');
+
+        recSession.pendingTransition = recSession.pendingTransition.then(async () => {
+            if (!state.isRecording || !recSession.active) return;
+            await launchRecordingSegment(recSession);
+        }).catch((err) => console.error('Error reanudando segmento:', err));
+        return;
+    }
+
     if (state.mediaRecorder && state.mediaRecorder.state === 'paused') {
-        try {
-            state.mediaRecorder.resume();
-        } catch (err) {
-            console.error('Error al reanudar MediaRecorder:', err);
-        }
+        try { state.mediaRecorder.resume(); } catch (err) { console.error('Error al reanudar MediaRecorder:', err); }
     }
     if (state.cameraMediaRecorder && state.cameraMediaRecorder.state === 'paused') {
         try { state.cameraMediaRecorder.resume(); } catch (_) {}
@@ -5974,35 +6247,58 @@ function togglePauseRecording() {
 }
 
 function stopRecording() {
-    if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
-        state.mediaRecorder.stop();
-        if (state.cameraMediaRecorder && state.cameraMediaRecorder.state !== 'inactive') {
-            try { state.cameraMediaRecorder.stop(); } catch (_) {}
-        }
-        clearInterval(state.recordingTimerInterval);
-        state.recordingTimerInterval = null;
+    if (!state.isRecording) return;
+    const recSession = state.recSession;
+    const hasSegmentedSession = Boolean(recSession && recSession.active && window.electronAPI?.mergeRecordingSegments);
 
-        state.isRecording = false;
-        state.isRecordingPaused = false;
-        document.body.classList.remove('is-recording');
-        applyMicProcessingSettings();
-        state.recordingAccumulatedTime = 0;
-        state.recordingSegmentStartTime = null;
+    if (!hasSegmentedSession && !(state.mediaRecorder && state.mediaRecorder.state !== 'inactive')) {
+        return;
+    }
 
-        syncFloatingPipState();
-        syncFloatingSceneMenuState();
-        updatePauseUI(false);
-        if (state.isScreenSharing && !state.sceneShowScreen) {
-            toggleScreenShare().catch(() => {});
-        }
-        DOM.recordingPill.style.display = 'none';
-        const hudRecTag = document.getElementById('hudRecTag');
-        if (hudRecTag) hudRecTag.style.display = 'none';
-        DOM.masterRecBtn.classList.remove('recording');
-        DOM.recBtnLabel.textContent = 'GRABAR MP4';
-        DOM.recordingTimer.textContent = '00:00:00';
-        updateSystemStatus('EN VIVO - EDMACAM PRO', true);
-        playStudioAudio('recordStop');
+    clearInterval(state.recordingTimerInterval);
+    state.recordingTimerInterval = null;
+
+    state.isRecording = false;
+    state.isRecordingPaused = false;
+    document.body.classList.remove('is-recording');
+    applyMicProcessingSettings();
+    state.recordingAccumulatedTime = 0;
+    state.recordingSegmentStartTime = null;
+
+    syncFloatingPipState();
+    syncFloatingSceneMenuState();
+    updatePauseUI(false);
+    if (state.isScreenSharing && !state.sceneShowScreen) {
+        toggleScreenShare().catch(() => {});
+    }
+    DOM.recordingPill.style.display = 'none';
+    const hudRecTag = document.getElementById('hudRecTag');
+    if (hudRecTag) hudRecTag.style.display = 'none';
+    DOM.masterRecBtn.classList.remove('recording');
+    DOM.recBtnLabel.textContent = 'GRABAR MP4';
+    DOM.recordingTimer.textContent = '00:00:00';
+    updateSystemStatus('EN VIVO - EDMACAM PRO', true);
+    playStudioAudio('recordStop');
+
+    if (hasSegmentedSession) {
+        recSession.active = false;
+        state.recSession = null;
+        recSession.pendingTransition = recSession.pendingTransition.then(async () => {
+            await flushActiveSegmentForPauseOrStop(recSession);
+            await finalizeTrackSegments(recSession.mainSegments, recSession.mainFilename);
+            if (recSession.isSeparateTracks && recSession.camSegments.length > 0) {
+                await finalizeTrackSegments(recSession.camSegments, recSession.camFilename);
+            }
+        }).catch((err) => {
+            console.error('Error combinando segmentos MP4:', err);
+            showToast('Error al guardar el video grabado', 'fa-triangle-exclamation');
+        });
+        return;
+    }
+
+    state.mediaRecorder.stop();
+    if (state.cameraMediaRecorder && state.cameraMediaRecorder.state !== 'inactive') {
+        try { state.cameraMediaRecorder.stop(); } catch (_) {}
     }
 }
 
@@ -6033,7 +6329,7 @@ function takeSnapshot() {
         }
     }
 
-    // Encuadrar snapshot en el formato seleccionado (16:9, 9:16, 9:18)
+    // Encuadrar snapshot en el formato seleccionado (16:9, 9:16, 1:1)
     if (!recordingCanvas) {
         recordingCanvas = document.createElement('canvas');
         recordingCtx = recordingCanvas.getContext('2d', { alpha: false });
@@ -7207,12 +7503,22 @@ function saveStudioPrefsToStorage() {
     try {
         const prefs = captureFullStudioPrefs();
         localStorage.setItem(STUDIO_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+        
+        // Save audio device preference
         if (DOM.audioDeviceSelect) {
             state.preferredAudioDeviceId = DOM.audioDeviceSelect.value || '';
             state.hasSavedAudioPref = true;
         }
+        
+        // FIX: Only update camera preference if user hasn't manually selected one
+        // or if the dropdown value has actually changed
         const activeCam = getActivePrimaryCameraId();
-        if (activeCam) {
+        const dropdownCam = DOM.cameraDeviceSelect?.value || '';
+        
+        // Update only if:
+        // 1. There's an active camera AND
+        // 2. Either we don't have a saved preference yet OR the dropdown matches the active camera
+        if (activeCam && (!state.hasSavedCameraPref || dropdownCam === activeCam)) {
             state.preferredPrimaryCameraId = activeCam;
             state.hasSavedCameraPref = true;
         }
@@ -8610,6 +8916,9 @@ async function refreshOutputDriverStatus() {
         const info = await window.electronAPI.getOutputDriverName();
         state.universalDriverReady = Boolean(info?.universalReady);
         state.directShowDriverReady = Boolean(info?.directShowInstalled);
+        state.anyDriverReady = Boolean(
+            info?.anyDriverReady || info?.directShowInstalled || info?.mfInstalled || info?.universalReady
+        );
         updateOutputStreamUI(state.isOutputStreamRunning);
         return info;
     } catch (_) {
@@ -8640,26 +8949,57 @@ async function installOutputDriver() {
 let outputReconnectTimeout = null;
 
 async function startOutputStreamBridge() {
+    if (state.outputStreamEnabled === false) {
+        updateOutputStreamUI(state.isOutputStreamRunning);
+        return;
+    }
+
     if (window.electronAPI && window.electronAPI.startOutputStreamBridge) {
         try {
-            await window.electronAPI.startOutputStreamBridge();
-        } catch (_) { }
+            const res = await window.electronAPI.startOutputStreamBridge();
+            if (res && res.success === false) {
+                state.streamBridgeError = res.error || 'No se pudo iniciar el puente de salida';
+                updateOutputStreamUI(false);
+            } else {
+                state.streamBridgeError = '';
+            }
+        } catch (err) {
+            state.streamBridgeError = err?.message || 'Error iniciando puente';
+            updateOutputStreamUI(false);
+        }
+    }
+
+    if (state.outputStreamEnabled === false) {
+        updateOutputStreamUI(state.isOutputStreamRunning);
+        return;
     }
 
     if (state.outputWs && (state.outputWs.readyState === WebSocket.OPEN || state.outputWs.readyState === WebSocket.CONNECTING)) {
         return;
     }
 
-    function attemptConnect() {
+    async function attemptConnect() {
+        if (state.outputStreamEnabled === false) {
+            updateOutputStreamUI(false);
+            return;
+        }
         if (state.outputWs && state.outputWs.readyState === WebSocket.OPEN) return;
 
         try {
-            const ws = new WebSocket('ws://127.0.0.1:9876');
+            let wsUrl = 'ws://127.0.0.1:9876';
+            if (window.electronAPI?.getBridgeAuthToken) {
+                try {
+                    const tok = await window.electronAPI.getBridgeAuthToken();
+                    if (tok) wsUrl = `ws://127.0.0.1:9876/?token=${encodeURIComponent(tok)}`;
+                } catch (_) { }
+            }
+            const ws = new WebSocket(wsUrl);
             ws.binaryType = 'blob';
 
             ws.onopen = () => {
                 state.outputWs = ws;
                 state.isOutputStreamRunning = true;
+                state.streamBridgeError = '';
                 updateOutputStreamUI(true);
                 refreshOutputDriverStatus();
                 updateDisplayMode();
@@ -8676,7 +9016,7 @@ async function startOutputStreamBridge() {
                 state.outputWs = null;
                 updateOutputStreamUI(false);
                 updateDisplayMode();
-                if (!outputReconnectTimeout) {
+                if (state.outputStreamEnabled !== false && !outputReconnectTimeout) {
                     outputReconnectTimeout = setTimeout(() => {
                         outputReconnectTimeout = null;
                         attemptConnect();
@@ -8686,7 +9026,7 @@ async function startOutputStreamBridge() {
         } catch (_) {
             state.isOutputStreamRunning = false;
             updateOutputStreamUI(false);
-            if (!outputReconnectTimeout) {
+            if (state.outputStreamEnabled !== false && !outputReconnectTimeout) {
                 outputReconnectTimeout = setTimeout(() => {
                     outputReconnectTimeout = null;
                     attemptConnect();
@@ -8700,41 +9040,55 @@ async function startOutputStreamBridge() {
 
 function updateOutputStreamUI(isRunning) {
     const enabled = state.outputStreamEnabled !== false;
-    const needsUniversalDriver = Boolean(isRunning && enabled && state.universalDriverReady === false);
+    const needsDriverInstall = Boolean(enabled && state.anyDriverReady === false);
+    const hasBridgeError = Boolean(enabled && !isRunning && state.streamBridgeError);
+
     if (DOM.streamOutTopBadge) {
         if (!enabled) {
             DOM.streamOutTopBadge.style.background = 'rgba(148, 163, 184, 0.14)';
             DOM.streamOutTopBadge.style.borderColor = 'rgba(148, 163, 184, 0.38)';
             DOM.streamOutTopBadge.style.color = '#94a3b8';
-            DOM.streamOutTopBadge.title = 'Salida "edmacam PRO" pausada (clic para reanudar)';
-        } else if (needsUniversalDriver) {
+            DOM.streamOutTopBadge.title = 'Salida "edmacam PRO" pausada (clic para activar transmisión a apps externas)';
+        } else if (needsDriverInstall) {
             DOM.streamOutTopBadge.style.background = 'rgba(234, 179, 8, 0.16)';
             DOM.streamOutTopBadge.style.borderColor = 'rgba(234, 179, 8, 0.5)';
             DOM.streamOutTopBadge.style.color = '#facc15';
-            DOM.streamOutTopBadge.title = 'Falta registrar el modo Universal (Media Foundation) para CapCut, Zoom, Chrome y Win11. Haz clic aquí para activarlo con 1 clic.';
+            DOM.streamOutTopBadge.title = 'Falta registrar la cámara virtual "edmacam PRO" en Windows. Haz clic aquí para activarla con 1 clic.';
+        } else if (hasBridgeError) {
+            DOM.streamOutTopBadge.style.background = 'rgba(239, 68, 68, 0.16)';
+            DOM.streamOutTopBadge.style.borderColor = 'rgba(239, 68, 68, 0.45)';
+            DOM.streamOutTopBadge.style.color = '#f87171';
+            DOM.streamOutTopBadge.title = `No se pudo iniciar el puente de cámara virtual: ${state.streamBridgeError} (clic para pausar o reintentar)`;
         } else {
             DOM.streamOutTopBadge.style.background = isRunning ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)';
             DOM.streamOutTopBadge.style.borderColor = isRunning ? 'rgba(34, 197, 94, 0.4)' : 'rgba(234, 179, 8, 0.4)';
             DOM.streamOutTopBadge.style.color = isRunning ? '#22c55e' : '#eab308';
-            DOM.streamOutTopBadge.title = 'Transmitiendo universalmente como "edmacam PRO" para Filmora, CapCut, Zoom, OBS, Chrome y cualquier app (clic para pausar)';
+            DOM.streamOutTopBadge.title = isRunning
+                ? 'Transmitiendo a apps externas como cámara "edmacam PRO" (OBS, CapCut, Zoom, Filmora, etc.) - Clic para pausar'
+                : 'Iniciando cámara virtual "edmacam PRO"... Clic para pausar si no deseas transmitir';
         }
     }
+
     if (DOM.streamOutTopDot) {
         if (!enabled) {
             DOM.streamOutTopDot.className = 'fas fa-circle-pause';
             DOM.streamOutTopDot.style.color = '#94a3b8';
-        } else if (needsUniversalDriver) {
+        } else if (needsDriverInstall) {
             DOM.streamOutTopDot.className = 'fas fa-circle-exclamation';
             DOM.streamOutTopDot.style.color = '#facc15';
+        } else if (hasBridgeError) {
+            DOM.streamOutTopDot.className = 'fas fa-triangle-exclamation';
+            DOM.streamOutTopDot.style.color = '#f87171';
         } else {
             DOM.streamOutTopDot.className = isRunning ? 'fas fa-circle-check' : 'fas fa-circle-notch fa-spin';
             DOM.streamOutTopDot.style.color = isRunning ? '#22c55e' : '#eab308';
         }
     }
+
     if (DOM.streamOutTopText) {
         DOM.streamOutTopText.textContent = !enabled
             ? 'Salida Pausada'
-            : (needsUniversalDriver ? 'Activar Universal' : (isRunning ? 'Transmitiendo' : 'Conectando...'));
+            : (needsDriverInstall ? 'Activar Cámara' : (hasBridgeError ? 'Reintentar Salida' : (isRunning ? 'Transmitiendo' : 'Iniciando...')));
     }
 }
 
@@ -10415,13 +10769,20 @@ function setupEventListeners() {
     });
 
     DOM.cameraDeviceSelect?.addEventListener('change', async (e) => {
-        if (e.target.value && (e.target.value.startsWith('http://') || e.target.value.startsWith('https://'))) {
-            if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = e.target.value;
+        // FIX: Save user's manual camera selection immediately
+        const selectedCameraId = e.target.value;
+        
+        if (selectedCameraId && (selectedCameraId.startsWith('http://') || selectedCameraId.startsWith('https://'))) {
+            if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = selectedCameraId;
             await connectIpCamera();
+            // Save IP camera preference
+            state.preferredPrimaryCameraId = selectedCameraId;
+            state.hasSavedCameraPref = true;
+            scheduleSaveStudioPrefs();
             return;
         }
 
-        if (e.target.value === 'ip_camera_custom') {
+        if (selectedCameraId === 'ip_camera_custom') {
             if (DOM.ipCamControls) DOM.ipCamControls.style.display = 'block';
             DOM.ipCamUrlInput?.focus();
             showToast('Ingresa la URL de la cámara de tu móvil', 'fa-wifi');
@@ -10429,6 +10790,13 @@ function setupEventListeners() {
         }
 
         if (DOM.ipCamControls) DOM.ipCamControls.style.display = 'none';
+
+        // FIX: Save the user's manual selection immediately (before starting camera)
+        if (selectedCameraId && selectedCameraId !== 'ip_camera_custom') {
+            state.preferredPrimaryCameraId = selectedCameraId;
+            state.hasSavedCameraPref = true;
+            scheduleSaveStudioPrefs();
+        }
 
         if (state.isCameraRunning) {
             showToast('Cambiando cámara...', 'fa-video');
@@ -10495,9 +10863,20 @@ function setupEventListeners() {
             try {
                 const adb = await window.electronAPI.checkAdbDevices();
                 if (adb.devices && adb.devices.length > 0) {
-                    const devText = `<i class="fab fa-android" style="color: #22c55e;"></i> Cable USB: <span style="color: #22c55e; font-weight: 600;">Móvil Conectado (${adb.devices[0]})</span>`;
-                    if (DOM.adbStatusBadge) DOM.adbStatusBadge.innerHTML = devText;
-                    if (DOM.edmaUsbStatusBadge) DOM.edmaUsbStatusBadge.innerHTML = devText;
+                    const setConnectedBadge = (el) => {
+                        if (!el) return;
+                        el.replaceChildren();
+                        const icon = document.createElement('i');
+                        icon.className = 'fab fa-android';
+                        icon.style.color = '#22c55e';
+                        const span = document.createElement('span');
+                        span.style.color = '#22c55e';
+                        span.style.fontWeight = '600';
+                        span.textContent = `Móvil Conectado (${String(adb.devices[0])})`;
+                        el.append(icon, document.createTextNode(' Cable USB: '), span);
+                    };
+                    setConnectedBadge(DOM.adbStatusBadge);
+                    setConnectedBadge(DOM.edmaUsbStatusBadge);
                 } else {
                     const waitText = '<i class="fab fa-android" style="color: #94a3b8;"></i> Cable USB: <span style="color: #94a3b8;">Esperando conexión</span>';
                     if (DOM.adbStatusBadge) DOM.adbStatusBadge.innerHTML = waitText;
@@ -11209,20 +11588,43 @@ function setupEventListeners() {
     DOM.streamSourceScreenBtn?.addEventListener('click', () => setOutputSource('screen'));
     DOM.streamOutTopBadge?.addEventListener('click', async () => {
         const info = await refreshOutputDriverStatus();
-        if (info?.universalReady && state.isOutputStreamRunning) {
-            state.outputStreamEnabled = !state.outputStreamEnabled;
-            try { localStorage.setItem('edmacam_output_enabled', String(state.outputStreamEnabled)); } catch (_) {}
-            updateOutputStreamUI(state.isOutputStreamRunning);
-            updateDisplayMode();
-            showToast(
-                state.outputStreamEnabled
-                    ? '🎥 Salida universal "edmacam PRO" reanudada (30 FPS)'
-                    : '⏸️ Salida "edmacam PRO" pausada (modo bajo consumo CPU)',
-                state.outputStreamEnabled ? 'fa-circle-check' : 'fa-circle-pause'
-            );
+        const hasAnyDriver = info
+            ? Boolean(info.anyDriverReady || info.directShowInstalled || info.mfInstalled || info.universalReady)
+            : (state.anyDriverReady !== false);
+
+        if (info && !hasAnyDriver) {
+            await installOutputDriver();
             return;
         }
-        await installOutputDriver();
+
+        state.outputStreamEnabled = !state.outputStreamEnabled;
+        try { localStorage.setItem('edmacam_output_enabled', String(state.outputStreamEnabled)); } catch (_) {}
+
+        if (state.outputStreamEnabled) {
+            state.streamBridgeError = '';
+            updateOutputStreamUI(state.isOutputStreamRunning);
+            if (!state.isOutputStreamRunning) {
+                startOutputStreamBridge();
+            }
+        } else {
+            if (outputReconnectTimeout) {
+                clearTimeout(outputReconnectTimeout);
+                outputReconnectTimeout = null;
+            }
+            if (state.outputWs && state.outputWs.readyState === WebSocket.OPEN) {
+                try { state.outputWs.send('standby'); } catch (_) {}
+            }
+            updateOutputStreamUI(state.isOutputStreamRunning);
+        }
+
+        updateDisplayMode();
+        syncDirectMobileBridgeMode();
+        showToast(
+            state.outputStreamEnabled
+                ? '🎥 Salida universal "edmacam PRO" activada (30 FPS)'
+                : '⏸️ Salida "edmacam PRO" pausada (modo bajo consumo CPU)',
+            state.outputStreamEnabled ? 'fa-circle-check' : 'fa-circle-pause'
+        );
     });
 
     // Global Keyboard Shortcuts
@@ -11488,8 +11890,13 @@ async function initApp() {
         initFaceDetector();
     }
 
-    // Auto-start stream output bridge as 'edmacam PRO'
-    startOutputStreamBridge();
+    // Auto-start stream output bridge as 'edmacam PRO' (unless user left output paused)
+    refreshOutputDriverStatus();
+    if (state.outputStreamEnabled !== false) {
+        startOutputStreamBridge();
+    } else {
+        updateOutputStreamUI(false);
+    }
 
     // OS level plug/unplug listener for microphones & cameras
     if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {

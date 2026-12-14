@@ -1,0 +1,69 @@
+{
+  "name": "edmacam-lite",
+  "version": "1.0.0",
+  "description": "EdmaCam Lite - Receptor ligero de cámara móvil (APK) y USB hacia cámara virtual universal",
+  "main": "main.js",
+  "author": "edma91A",
+  "license": "MIT",
+  "scripts": {
+    "dev": "electron .",
+    "start": "electron .",
+    "pack": "electron-builder --win --dir",
+    "dist": "electron-builder --win nsis",
+    "dist:portable": "electron-builder --win portable",
+    "dist:all": "electron-builder --win nsis portable"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.edma91a.edmacamlite",
+    "productName": "EdmaCam Lite",
+    "copyright": "Copyright © 2026 edma91A",
+    "directories": {
+      "output": "instalable/${version}"
+    },
+    "asarUnpack": [
+      "tools/**/*",
+      "driver/**/*",
+      "edmacam_stream_bridge.py",
+      "EdmaCamMobile.apk"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "EdmaCam Lite",
+      "uninstallDisplayName": "Desinstalar EdmaCam Lite",
+      "include": "build/installer.nsh"
+    },
+    "files": [
+      "index.html",
+      "pip.html",
+      "styles.css",
+      "renderer.js",
+      "main.js",
+      "preload.js",
+      "icon.png",
+      "icon.ico",
+      "tools/**/*",
+      "driver/**/*",
+      "edmacam_stream_bridge.py",
+      "EdmaCamMobile.apk"
+    ]
+  }
+}

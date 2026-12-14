@@ -16,9 +16,115 @@ if (typeof electron === 'string') {
 const { app, BrowserWindow, session, desktopCapturer, ipcMain, shell, dialog, powerSaveBlocker, Tray, Menu, nativeImage, screen } = electron;
 const path = require('path');
 const fs = require('fs');
-const { spawn, exec, execFile, execSync, execFileSync } = require('child_process');
+const http = require('http');
+const net = require('net');
+const crypto = require('crypto');
+const { URL, fileURLToPath } = require('url');
+const { spawn, execFile, execSync, execFileSync } = require('child_process');
 const dgram = require('dgram');
-const { finalizeRecordedVideoFile } = require('./mp4Remuxer');
+const { finalizeRecordedVideoFile, mergeAndFinalizeMp4Segments } = require('./mp4Remuxer');
+
+const bridgeAuthToken = crypto.randomBytes(24).toString('hex');
+const ALLOWED_MEDIA_EXTS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.png', '.jpg', '.jpeg', '.webp']);
+const approvedMediaDirs = new Set();
+const approvedSaveTargets = new Set();
+
+function getDefaultMediaDir() {
+    return path.resolve(path.join(app.getPath('videos'), 'EdmaCam Pro'));
+}
+
+function isBlockedSystemDir(dirPath) {
+    if (!dirPath || typeof dirPath !== 'string') return true;
+    const resolved = path.resolve(dirPath).toLowerCase();
+    const parsed = path.parse(resolved);
+    if (resolved === parsed.root.toLowerCase()) return true;
+    const blockedPrefixes = [
+        process.env.SystemRoot,
+        process.env.WINDIR,
+        process.env.ProgramFiles,
+        process.env['ProgramFiles(x86)'],
+        process.env.ProgramData,
+        __dirname
+    ].filter(Boolean).map(p => path.resolve(p).toLowerCase());
+    return blockedPrefixes.some(bp => resolved === bp || resolved.startsWith(bp + path.sep));
+}
+
+function registerApprovedMediaDir(dirPath) {
+    if (!dirPath || typeof dirPath !== 'string') return null;
+    const resolved = path.resolve(dirPath);
+    if (isBlockedSystemDir(resolved)) return null;
+    approvedMediaDirs.add(resolved);
+    return resolved;
+}
+
+function isPathInsideDir(targetPath, baseDir) {
+    if (!targetPath || !baseDir) return false;
+    const resolvedTarget = path.resolve(targetPath);
+    const resolvedBase = path.resolve(baseDir);
+    const rel = path.relative(resolvedBase, resolvedTarget);
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function sanitizeMediaFilename(name, fallbackExt = '.mp4') {
+    const base = path.basename(String(name || '')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
+    if (!base || base === '.' || base === '..') {
+        return `EdmaCamPro_${Date.now()}${fallbackExt}`;
+    }
+    return base;
+}
+
+function isAllowedMediaFilePath(targetPath, extraDir = null) {
+    if (!targetPath || typeof targetPath !== 'string') return false;
+    const resolved = path.resolve(targetPath);
+    const ext = path.extname(resolved).toLowerCase();
+    if (!ALLOWED_MEDIA_EXTS.has(ext)) return false;
+    if (approvedSaveTargets.has(resolved)) return true;
+    approvedMediaDirs.add(getDefaultMediaDir());
+    if (extraDir) registerApprovedMediaDir(extraDir);
+    for (const dir of approvedMediaDirs) {
+        if (isPathInsideDir(resolved, dir)) return true;
+    }
+    return false;
+}
+
+function isTrustedAppUrl(urlStr) {
+    if (!urlStr || typeof urlStr !== 'string' || !urlStr.startsWith('file://')) return false;
+    try {
+        const localPath = path.resolve(fileURLToPath(urlStr));
+        const appRoot = path.resolve(__dirname);
+        const rel = path.relative(appRoot, localPath);
+        return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    } catch (_) {
+        return false;
+    }
+}
+
+function isAuthorizedIpcSender(event) {
+    const frameUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || '';
+    return isTrustedAppUrl(frameUrl);
+}
+
+function isAllowedExternalUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    try {
+        const parsed = new URL(rawUrl);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch (_) {
+        return false;
+    }
+}
+
+function sanitizeStreamUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    try {
+        const parsed = new URL(rawUrl.trim());
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        if (parsed.username || parsed.password) return null;
+        return parsed.toString();
+    } catch (_) {
+        return null;
+    }
+}
 
 let mainWindow = null;
 let pipWindow = null;
@@ -184,12 +290,26 @@ function getPythonCommand() {
 
     const canRun = (cmd, args) => {
         try {
-            execFileSync(cmd, args, { stdio: 'ignore', timeout: 3000 });
+            execFileSync(cmd, args, {
+                stdio: 'ignore',
+                timeout: 4000,
+                windowsHide: true,
+                env: { ...process.env, PYTHONNOUSERSITE: '1' }
+            });
             return true;
         } catch (_) {
             return false;
         }
     };
+
+    // Prioritize self-contained bundled Python runtime (works on any PC with zero Python setup)
+    const bundledPython = getUnpackedPath('tools', 'python_bridge', 'python.exe');
+    if (app.isPackaged) {
+        if (fs.existsSync(bundledPython)) return bundledPython;
+        return bundledPython;
+    }
+
+    addCandidate(bundledPython);
 
     try {
         const out = execSync('where.exe python', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
@@ -259,7 +379,7 @@ function createWindow() {
         height: 900,
         minWidth: 1024,
         minHeight: 680,
-        title: 'EdmaCam Pro 3.6.8 - Next-Gen Broadcast & Camera Suite',
+        title: 'EdmaCam Pro 3.7.1 - Next-Gen Broadcast & Camera Suite',
         icon: appIconPath,
         backgroundColor: '#07090e',
         show: true,
@@ -284,16 +404,19 @@ function createWindow() {
         }
     });
 
-    // Automatically authorize camera, microphone, and screen-sharing permissions
+    // Automatically authorize camera, microphone, and screen-sharing permissions only for local app origin
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+        if (!isTrustedAppUrl(webContents?.getURL?.() || '')) {
+            return callback(false);
+        }
         const allowedPermissions = [
             'media',
             'mediaKeySystem',
-            'geolocation',
             'notifications',
             'midi',
             'screen',
-            'pointerLock'
+            'pointerLock',
+            'fullscreen'
         ];
         if (allowedPermissions.includes(permission)) {
             return callback(true);
@@ -301,7 +424,14 @@ function createWindow() {
         callback(false);
     });
 
-    session.defaultSession.setPermissionCheckHandler(() => true);
+    session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+        const originUrl = requestingOrigin && requestingOrigin !== 'null'
+            ? requestingOrigin
+            : (webContents?.getURL?.() || '');
+        if (!isTrustedAppUrl(originUrl)) return false;
+        const allowed = new Set(['media', 'mediaKeySystem', 'notifications', 'midi', 'screen', 'pointerLock', 'fullscreen', 'clipboard-sanitized-write']);
+        return allowed.has(permission);
+    });
 
     // Screen sharing & system loopback audio handler for navigator.mediaDevices.getDisplayMedia()
     if (session.defaultSession.setDisplayMediaRequestHandler) {
@@ -333,13 +463,12 @@ function createWindow() {
         });
     }
 
-    // Open external links in default OS browser
+    // Open external links in default OS browser (HTTP/HTTPS only); deny all other popup windows
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-        if (url.startsWith('http:') || url.startsWith('https:')) {
+        if (isAllowedExternalUrl(url)) {
             shell.openExternal(url);
-            return { action: 'deny' };
         }
-        return { action: 'allow' };
+        return { action: 'deny' };
     });
 
     mainWindow.loadFile(path.join(__dirname, 'index.html')).then(() => {
@@ -1757,7 +1886,7 @@ function createTray() {
         }
 
         updateTrayMenu();
-        appTray.setToolTip('EdmaCam Pro 3.6.8 - Salida edmacam PRO (30 FPS)');
+        appTray.setToolTip('EdmaCam Pro 3.7.1 - Salida edmacam PRO (30 FPS)');
 
         appTray.on('click', () => {
             focusMainWindow();
@@ -1802,18 +1931,21 @@ ipcMain.handle('window:isMaximized', () => {
 });
 
 // ==================== NATIVE IPC HANDLERS FOR FILE STORAGE ====================
-ipcMain.handle('dialog:selectDirectory', async () => {
+ipcMain.handle('dialog:selectDirectory', async (event) => {
+    if (!isAuthorizedIpcSender(event)) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
         title: 'Seleccionar Carpeta para Guardar Fotos y Videos de EdmaCam Pro',
         properties: ['openDirectory', 'createDirectory']
     });
     if (!result.canceled && result.filePaths && result.filePaths.length > 0) {
+        registerApprovedMediaDir(result.filePaths[0]);
         return result.filePaths[0];
     }
     return null;
 });
 
 ipcMain.handle('dialog:showSave', async (event, { defaultFilename, type }) => {
+    if (!isAuthorizedIpcSender(event)) return null;
     const isVideo = type === 'video';
     const ext = isVideo ? 'mp4' : 'png';
     const filters = isVideo
@@ -1822,10 +1954,11 @@ ipcMain.handle('dialog:showSave', async (event, { defaultFilename, type }) => {
 
     const result = await dialog.showSaveDialog(mainWindow, {
         title: isVideo ? 'Guardar Grabación de EdmaCam Pro (MP4)' : 'Guardar Captura de EdmaCam Pro',
-        defaultPath: defaultFilename || `EdmaCamPro_${Date.now()}.${ext}`,
+        defaultPath: sanitizeMediaFilename(defaultFilename, `.${ext}`),
         filters
     });
     if (!result.canceled && result.filePath) {
+        approvedSaveTargets.add(path.resolve(result.filePath));
         return result.filePath;
     }
     return null;
@@ -1843,12 +1976,16 @@ function closeAllRecordingStreamsSync() {
 }
 
 ipcMain.handle('recording:startStream', async (event, { filename, customFolder }) => {
+    if (!isAuthorizedIpcSender(event)) {
+        return { success: false, error: 'Unauthorized IPC sender' };
+    }
     try {
-        const folder = customFolder || path.join(app.getPath('videos'), 'EdmaCam Pro');
+        const folder = registerApprovedMediaDir(customFolder) || getDefaultMediaDir();
+        approvedMediaDirs.add(folder);
         if (!fs.existsSync(folder)) {
             fs.mkdirSync(folder, { recursive: true });
         }
-        const safeName = filename || `EdmaCamPro_${Date.now()}.mp4`;
+        const safeName = sanitizeMediaFilename(filename, '.mp4');
         const savePath = path.join(folder, safeName);
         const stream = fs.createWriteStream(savePath, { highWaterMark: 1024 * 1024 });
 
@@ -1903,7 +2040,10 @@ ipcMain.handle('recording:writeChunk', async (event, { streamId, chunk }) => {
     }
 });
 
-ipcMain.handle('recording:finishStream', async (event, { streamId, targetPath }) => {
+ipcMain.handle('recording:finishStream', async (event, { streamId, targetPath, skipFinalize = false }) => {
+    if (!isAuthorizedIpcSender(event)) {
+        return { success: false, error: 'Unauthorized IPC sender' };
+    }
     const entry = activeRecordingStreams.get(streamId);
     if (!entry) {
         return { success: false, error: 'Recording stream not found' };
@@ -1919,6 +2059,9 @@ ipcMain.handle('recording:finishStream', async (event, { streamId, targetPath })
         }
         let finalPath = entry.filePath;
         if (targetPath && targetPath !== entry.filePath) {
+            if (!isAllowedMediaFilePath(targetPath)) {
+                throw new Error('Ruta de destino no autorizada');
+            }
             const targetDir = path.dirname(targetPath);
             if (!fs.existsSync(targetDir)) {
                 fs.mkdirSync(targetDir, { recursive: true });
@@ -1934,6 +2077,15 @@ ipcMain.handle('recording:finishStream', async (event, { streamId, targetPath })
                 }
             }
             finalPath = targetPath;
+        }
+        if (skipFinalize) {
+            return {
+                success: true,
+                filePath: finalPath,
+                bytesWritten: entry.bytesWritten,
+                remuxed: false,
+                durationSec: 0
+            };
         }
         let remuxInfo = null;
         try {
@@ -1957,6 +2109,71 @@ ipcMain.handle('recording:finishStream', async (event, { streamId, targetPath })
     }
 });
 
+ipcMain.handle('recording:mergeSegments', async (event, { segmentPaths, filename, customFolder, targetPath }) => {
+    if (!isAuthorizedIpcSender(event)) {
+        return { success: false, error: 'Unauthorized IPC sender' };
+    }
+    try {
+        const folder = registerApprovedMediaDir(customFolder) || getDefaultMediaDir();
+        approvedMediaDirs.add(folder);
+        const pathsList = (Array.isArray(segmentPaths) ? segmentPaths : [])
+            .filter(p => p && isAllowedMediaFilePath(p, folder) && fs.existsSync(p));
+        if (pathsList.length === 0) {
+            return { success: false, error: 'No hay segmentos grabados para combinar' };
+        }
+
+        let outputPath = targetPath;
+        if (outputPath) {
+            if (!isAllowedMediaFilePath(outputPath, folder)) {
+                return { success: false, error: 'Ruta de destino no autorizada' };
+            }
+        } else {
+            if (!fs.existsSync(folder)) {
+                fs.mkdirSync(folder, { recursive: true });
+            }
+            outputPath = path.join(folder, sanitizeMediaFilename(filename, '.mp4'));
+        }
+
+        const result = await mergeAndFinalizeMp4Segments(pathsList, outputPath);
+
+        if (result?.processed) {
+            for (const segPath of pathsList) {
+                if (path.resolve(segPath) !== path.resolve(outputPath)) {
+                    try { await fs.promises.unlink(segPath); } catch (_) { }
+                }
+            }
+            return {
+                success: true,
+                filePath: outputPath,
+                remuxed: Boolean(result.remuxed),
+                durationSec: result.durationSec || 0,
+                mergedSegments: result.mergedSegments || pathsList.length
+            };
+        }
+
+        // Fallback if single non-MP4 (e.g. WebM) segment
+        if (pathsList.length === 1) {
+            const single = await finalizeRecordedVideoFile(pathsList[0]);
+            let finalSinglePath = single?.filePath || pathsList[0];
+            if (targetPath && path.resolve(finalSinglePath) !== path.resolve(targetPath)) {
+                await fs.promises.rename(finalSinglePath, targetPath);
+                finalSinglePath = targetPath;
+            }
+            return {
+                success: true,
+                filePath: finalSinglePath,
+                remuxed: Boolean(single?.remuxed),
+                durationSec: single?.durationSec || 0
+            };
+        }
+
+        return { success: false, error: result?.reason || 'No se pudieron unir los segmentos MP4' };
+    } catch (err) {
+        console.error('Error merging recording segments:', err);
+        return { success: false, error: err.message };
+    }
+});
+
 ipcMain.handle('recording:abortStream', async (event, { streamId }) => {
     const entry = activeRecordingStreams.get(streamId);
     if (!entry) return { success: true };
@@ -1968,9 +2185,10 @@ ipcMain.handle('recording:abortStream', async (event, { streamId }) => {
 });
 
 ipcMain.handle('file:copyFile', async (event, { sourcePath, targetPath }) => {
+    if (!isAuthorizedIpcSender(event)) return { success: false, error: 'Unauthorized IPC sender' };
     try {
-        if (!sourcePath || !targetPath || !fs.existsSync(sourcePath)) {
-            return { success: false, error: 'Source file not found' };
+        if (!sourcePath || !targetPath || !fs.existsSync(sourcePath) || !isAllowedMediaFilePath(sourcePath) || !isAllowedMediaFilePath(targetPath)) {
+            return { success: false, error: 'Source file not found or unauthorized path' };
         }
         await fs.promises.copyFile(sourcePath, targetPath);
         return { success: true, filePath: targetPath };
@@ -1981,14 +2199,20 @@ ipcMain.handle('file:copyFile', async (event, { sourcePath, targetPath }) => {
 });
 
 ipcMain.handle('file:saveMedia', async (event, { filename, buffer, targetPath, customFolder }) => {
+    if (!isAuthorizedIpcSender(event)) return { success: false, error: 'Unauthorized IPC sender' };
     try {
+        const folder = registerApprovedMediaDir(customFolder) || getDefaultMediaDir();
+        approvedMediaDirs.add(folder);
         let savePath = targetPath;
-        if (!savePath) {
-            const folder = customFolder || path.join(app.getPath('videos'), 'EdmaCam Pro');
+        if (savePath) {
+            if (!isAllowedMediaFilePath(savePath, folder)) {
+                return { success: false, error: 'Ruta de destino no autorizada' };
+            }
+        } else {
             if (!fs.existsSync(folder)) {
                 fs.mkdirSync(folder, { recursive: true });
             }
-            savePath = path.join(folder, filename);
+            savePath = path.join(folder, sanitizeMediaFilename(filename, '.png'));
         }
         await fs.promises.writeFile(savePath, Buffer.from(buffer));
         const ext = path.extname(savePath).toLowerCase();
@@ -2010,16 +2234,21 @@ ipcMain.handle('file:saveMedia', async (event, { filename, buffer, targetPath, c
 });
 
 ipcMain.handle('shell:openFolder', async (event, folderPath) => {
-    if (folderPath && fs.existsSync(folderPath)) {
-        await shell.openPath(folderPath);
+    if (!isAuthorizedIpcSender(event)) return false;
+    const resolved = folderPath ? path.resolve(folderPath) : '';
+    approvedMediaDirs.add(getDefaultMediaDir());
+    const allowed = Boolean(resolved && fs.existsSync(resolved) && [...approvedMediaDirs].some(d => resolved === d || isPathInsideDir(resolved, d)));
+    if (allowed) {
+        await shell.openPath(resolved);
         return true;
     }
     return false;
 });
 
 ipcMain.handle('shell:showItemInFolder', async (event, filePath) => {
-    if (filePath && fs.existsSync(filePath)) {
-        shell.showItemInFolder(filePath);
+    if (!isAuthorizedIpcSender(event)) return false;
+    if (filePath && isAllowedMediaFilePath(filePath) && fs.existsSync(filePath)) {
+        shell.showItemInFolder(path.resolve(filePath));
         return true;
     }
     return false;
@@ -2070,8 +2299,10 @@ function detectMp4NeedsRepair(filePath) {
 }
 
 ipcMain.handle('file:listMedia', async (event, customFolder) => {
+    if (!isAuthorizedIpcSender(event)) return { success: false, items: [], error: 'Unauthorized IPC sender' };
     try {
-        const folder = customFolder || path.join(app.getPath('videos'), 'EdmaCam Pro');
+        const folder = registerApprovedMediaDir(customFolder) || getDefaultMediaDir();
+        approvedMediaDirs.add(folder);
         if (!fs.existsSync(folder)) {
             return { success: true, folder, items: [] };
         }
@@ -2081,7 +2312,7 @@ ipcMain.handle('file:listMedia', async (event, customFolder) => {
         const items = [];
         for (const entry of entries) {
             if (!entry.isFile()) continue;
-            if (entry.name.endsWith('.remux.tmp')) continue;
+            if (entry.name.endsWith('.remux.tmp') || /\.part\d+\.mp4$/i.test(entry.name)) continue;
             const ext = path.extname(entry.name).toLowerCase();
             const isVideo = videoExts.has(ext);
             const isImage = imageExts.has(ext);
@@ -2110,21 +2341,27 @@ ipcMain.handle('file:listMedia', async (event, customFolder) => {
 });
 
 ipcMain.handle('file:trashMedia', async (event, paths) => {
+    if (!isAuthorizedIpcSender(event)) return { success: false, trashedPaths: [], failedPaths: [] };
     const list = Array.isArray(paths) ? paths : (paths ? [paths] : []);
     const trashedPaths = [];
     const failedPaths = [];
     for (const target of list) {
         if (!target || typeof target !== 'string') continue;
-        if (!fs.existsSync(target)) {
+        if (!isAllowedMediaFilePath(target)) {
+            failedPaths.push({ path: target, error: 'Ruta no autorizada' });
+            continue;
+        }
+        const resolvedTarget = path.resolve(target);
+        if (!fs.existsSync(resolvedTarget)) {
             trashedPaths.push(target);
             continue;
         }
         try {
-            await shell.trashItem(target);
+            await shell.trashItem(resolvedTarget);
             trashedPaths.push(target);
         } catch (trashErr) {
             try {
-                await fs.promises.unlink(target);
+                await fs.promises.unlink(resolvedTarget);
                 trashedPaths.push(target);
             } catch (unlinkErr) {
                 failedPaths.push({ path: target, error: unlinkErr.message || trashErr.message });
@@ -2135,11 +2372,12 @@ ipcMain.handle('file:trashMedia', async (event, paths) => {
 });
 
 ipcMain.handle('file:openFile', async (event, filePath) => {
+    if (!isAuthorizedIpcSender(event)) return { success: false, error: 'Unauthorized IPC sender' };
     try {
-        if (!filePath || !fs.existsSync(filePath)) {
-            return { success: false, error: 'Archivo no encontrado en disco' };
+        if (!filePath || !isAllowedMediaFilePath(filePath) || !fs.existsSync(filePath)) {
+            return { success: false, error: 'Archivo no encontrado o no autorizado' };
         }
-        const errMsg = await shell.openPath(filePath);
+        const errMsg = await shell.openPath(path.resolve(filePath));
         if (errMsg) {
             return { success: false, error: errMsg };
         }
@@ -2150,11 +2388,12 @@ ipcMain.handle('file:openFile', async (event, filePath) => {
 });
 
 ipcMain.handle('file:repairVideoTimeline', async (event, filePath) => {
+    if (!isAuthorizedIpcSender(event)) return { success: false, error: 'Unauthorized IPC sender' };
     try {
-        if (!filePath || !fs.existsSync(filePath)) {
-            return { success: false, error: 'Archivo no encontrado' };
+        if (!filePath || !isAllowedMediaFilePath(filePath) || !fs.existsSync(filePath)) {
+            return { success: false, error: 'Archivo no encontrado o no autorizado' };
         }
-        const res = await finalizeRecordedVideoFile(filePath);
+        const res = await finalizeRecordedVideoFile(path.resolve(filePath));
         return { success: true, ...res };
     } catch (err) {
         console.error('Error repairing video timeline:', err);
@@ -2162,8 +2401,10 @@ ipcMain.handle('file:repairVideoTimeline', async (event, filePath) => {
     }
 });
 
-ipcMain.handle('path:getDefaultStorage', () => {
-    const defaultFolder = path.join(app.getPath('videos'), 'EdmaCam Pro');
+ipcMain.handle('path:getDefaultStorage', (event) => {
+    if (!isAuthorizedIpcSender(event)) return '';
+    const defaultFolder = getDefaultMediaDir();
+    approvedMediaDirs.add(defaultFolder);
     if (!fs.existsSync(defaultFolder)) {
         try { fs.mkdirSync(defaultFolder, { recursive: true }); } catch (_) { }
     }
@@ -2171,9 +2412,13 @@ ipcMain.handle('path:getDefaultStorage', () => {
 });
 
 ipcMain.handle('shell:openExternal', async (event, url) => {
+    if (!isAuthorizedIpcSender(event)) return false;
     try {
-        if (url) await shell.openExternal(url);
-        return true;
+        if (isAllowedExternalUrl(url)) {
+            await shell.openExternal(url);
+            return true;
+        }
+        return false;
     } catch (err) {
         console.error('Error opening external URL:', err);
         return false;
@@ -2182,21 +2427,24 @@ ipcMain.handle('shell:openExternal', async (event, url) => {
 
 // ==================== ANDROID ADB & MOBILE CAMERA BRIDGE ====================
 function getAdbPath() {
-    const sdkAdb = 'D:\\ANDROID_INSTALL\\sdk\\platform-tools\\adb.exe';
-    if (fs.existsSync(sdkAdb)) return sdkAdb;
     const toolsAdb = getUnpackedPath('tools', 'adb', 'adb.exe');
     if (fs.existsSync(toolsAdb)) return toolsAdb;
+    if (!app.isPackaged) {
+        const sdkAdb = 'D:\\ANDROID_INSTALL\\sdk\\platform-tools\\adb.exe';
+        if (fs.existsSync(sdkAdb)) return sdkAdb;
+    }
     return 'adb';
 }
 
-ipcMain.handle('adb:checkDevices', async () => {
+ipcMain.handle('adb:checkDevices', async (event) => {
+    if (!isAuthorizedIpcSender(event)) return { devices: [] };
     return new Promise((resolve) => {
         const adbPath = getAdbPath();
         if (!fs.existsSync(adbPath)) {
             resolve({ devices: [] });
             return;
         }
-        exec(`"${adbPath}" devices`, (err, stdout) => {
+        execFile(adbPath, ['devices'], { windowsHide: true }, (err, stdout) => {
             if (err || !stdout) {
                 resolve({ devices: [] });
                 return;
@@ -2214,7 +2462,8 @@ ipcMain.handle('adb:checkDevices', async () => {
     });
 });
 
-ipcMain.handle('mobile:setupUsbBridge', async () => {
+ipcMain.handle('mobile:setupUsbBridge', async (event) => {
+    if (!isAuthorizedIpcSender(event)) return { success: false, error: 'Unauthorized IPC sender' };
     const adbPath = getAdbPath();
     if (!fs.existsSync(adbPath)) {
         return { success: false, error: 'adb.exe no encontrado', step: 'adb_missing' };
@@ -2222,7 +2471,7 @@ ipcMain.handle('mobile:setupUsbBridge', async () => {
 
     // Step 1: Check if any device is connected via USB
     const devices = await new Promise((resolve) => {
-        exec(`"${adbPath}" devices`, { timeout: 8000 }, (err, stdout) => {
+        execFile(adbPath, ['devices'], { timeout: 8000, windowsHide: true }, (err, stdout) => {
             if (err || !stdout) {
                 resolve([]);
                 return;
@@ -2254,11 +2503,11 @@ ipcMain.handle('mobile:setupUsbBridge', async () => {
 
     // Step 2: Remove any stale forward and create fresh ADB port-forwarding
     await new Promise((resolve) => {
-        exec(`"${adbPath}" forward --remove tcp:8080`, { timeout: 4000 }, () => resolve());
+        execFile(adbPath, ['forward', '--remove', 'tcp:8080'], { timeout: 4000, windowsHide: true }, () => resolve());
     });
 
     const forwardResult = await new Promise((resolve) => {
-        exec(`"${adbPath}" forward tcp:8080 tcp:8080`, { timeout: 6000 }, (err) => {
+        execFile(adbPath, ['forward', 'tcp:8080', 'tcp:8080'], { timeout: 6000, windowsHide: true }, (err) => {
             if (err) {
                 resolve({ success: false, error: err.message });
             } else {
@@ -2273,7 +2522,7 @@ ipcMain.handle('mobile:setupUsbBridge', async () => {
 
     // Step 3: Try to launch EdmaCam Mobile on the phone if not already running
     await new Promise((resolve) => {
-        exec(`"${adbPath}" shell am start -n com.edmacam.camera/.MainActivity`, { timeout: 6000 }, () => resolve());
+        execFile(adbPath, ['shell', 'am', 'start', '-n', 'com.edmacam.camera/.MainActivity'], { timeout: 6000, windowsHide: true }, () => resolve());
     });
 
     // Step 4: Verify the APK HTTP server is responding through the USB tunnel
@@ -2327,7 +2576,8 @@ ipcMain.handle('mobile:setupUsbBridge', async () => {
     };
 });
 
-ipcMain.handle('mobile:installApk', async () => {
+ipcMain.handle('mobile:installApk', async (event) => {
+    if (!isAuthorizedIpcSender(event)) return { success: false, error: 'Unauthorized IPC sender' };
     return new Promise((resolve) => {
         const adbPath = getAdbPath();
         const apkPath = getUnpackedPath('EdmaCamMobile.apk');
@@ -2339,13 +2589,13 @@ ipcMain.handle('mobile:installApk', async () => {
             resolve({ success: false, error: 'EdmaCamMobile.apk no encontrado' });
             return;
         }
-        exec(`"${adbPath}" install -r "${apkPath}"`, (err, stdout) => {
+        execFile(adbPath, ['install', '-r', apkPath], { windowsHide: true }, (err) => {
             if (err) {
                 resolve({ success: false, error: err.message });
                 return;
             }
             // Auto start the app on phone
-            exec(`"${adbPath}" shell am start -n com.edmacam.camera/.MainActivity`, () => {
+            execFile(adbPath, ['shell', 'am', 'start', '-n', 'com.edmacam.camera/.MainActivity'], { windowsHide: true }, () => {
                 resolve({ success: true });
             });
         });
@@ -2364,26 +2614,43 @@ ipcMain.handle('mobile:openApkFolder', async () => {
 // ==================== EDMACAM PRO OUTPUT DEVICE STREAM BRIDGE ====================
 let streamBridgeProcess = null;
 
-ipcMain.handle('edmacamOutput:getDriverName', async () => {
+ipcMain.handle('edmacamOutput:getDriverName', async (event) => {
+    if (!isAuthorizedIpcSender(event)) {
+        return { friendlyName: '', directShowInstalled: false, mfInstalled: false, anyDriverReady: false, universalReady: false };
+    }
     return new Promise((resolve) => {
         if (process.platform !== 'win32') {
-            resolve({ friendlyName: '', directShowInstalled: false, mfInstalled: false, universalReady: false });
+            resolve({ friendlyName: '', directShowInstalled: false, mfInstalled: false, anyDriverReady: false, universalReady: false });
             return;
         }
         const dsKey = 'HKLM\\SOFTWARE\\Classes\\CLSID\\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\\Instance\\{5C2CD55C-92AD-4999-8666-912BD3E70010}';
+        const dsWowKey = 'HKLM\\SOFTWARE\\WOW6432Node\\Classes\\CLSID\\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\\Instance\\{5C2CD55C-92AD-4999-8666-912BD3E70010}';
         const mfKey = 'HKLM\\SOFTWARE\\Classes\\CLSID\\{ED8A0001-5C2C-4999-8666-912BD3E70011}\\InprocServer32';
-        exec(`reg query "${dsKey}" /v FriendlyName`, (dsErr, dsOut) => {
-            const m = (!dsErr && dsOut) ? dsOut.match(/FriendlyName\s+REG_SZ\s+(.+)/i) : null;
-            const friendlyName = m ? m[1].trim() : '';
-            const directShowInstalled = friendlyName === 'edmacam PRO';
-            exec(`reg query "${mfKey}"`, (mfErr, mfOut) => {
+
+        const checkMfAndResolve = (friendlyName, directShowInstalled) => {
+            execFile('reg.exe', ['query', mfKey], { windowsHide: true }, (mfErr, mfOut) => {
                 const mfInstalled = Boolean(!mfErr && mfOut && /EdmaCamMFSource\.dll/i.test(mfOut));
                 resolve({
                     friendlyName,
                     directShowInstalled,
                     mfInstalled,
+                    anyDriverReady: Boolean(directShowInstalled || mfInstalled),
                     universalReady: Boolean(directShowInstalled && mfInstalled)
                 });
+            });
+        };
+
+        execFile('reg.exe', ['query', dsKey, '/v', 'FriendlyName'], { windowsHide: true }, (dsErr, dsOut) => {
+            const m = (!dsErr && dsOut) ? dsOut.match(/FriendlyName\s+REG_SZ\s+(.+)/i) : null;
+            const friendlyName = m ? m[1].trim() : '';
+            if (friendlyName === 'edmacam PRO') {
+                checkMfAndResolve(friendlyName, true);
+                return;
+            }
+            execFile('reg.exe', ['query', dsWowKey, '/v', 'FriendlyName'], { windowsHide: true }, (wowErr, wowOut) => {
+                const wm = (!wowErr && wowOut) ? wowOut.match(/FriendlyName\s+REG_SZ\s+(.+)/i) : null;
+                const wowName = wm ? wm[1].trim() : '';
+                checkMfAndResolve(wowName || friendlyName, wowName === 'edmacam PRO');
             });
         });
     });
@@ -2460,10 +2727,18 @@ function startStreamBridgeInternal() {
         console.log(`[EdmaCam Output] Iniciando puente de transmisión con Python: ${pythonCmd}`);
 
         let resolved = false;
+        let lastStderr = '';
 
         try {
             streamBridgeProcess = spawn(pythonCmd, ['-u', scriptPath], {
                 cwd: path.dirname(scriptPath),
+                windowsHide: true,
+                env: {
+                    ...process.env,
+                    PYTHONNOUSERSITE: '1',
+                    PYTHONIOENCODING: 'utf-8',
+                    EDMACAM_BRIDGE_TOKEN: bridgeAuthToken
+                },
                 stdio: ['pipe', 'pipe', 'pipe']
             });
 
@@ -2474,7 +2749,7 @@ function startStreamBridgeInternal() {
                     resolved = true;
                     resolve({
                         success: false,
-                        error: `No se pudo iniciar Python (${pythonCmd}): ${err.message}.`
+                        error: `No se pudo iniciar el puente de salida (${pythonCmd}): ${err.message}.`
                     });
                 }
             });
@@ -2484,12 +2759,20 @@ function startStreamBridgeInternal() {
             });
 
             streamBridgeProcess.stderr.on('data', (data) => {
+                lastStderr = String(data || '').slice(0, 300);
                 console.error(`[EdmaCam Output stderr]: ${data}`);
             });
 
             streamBridgeProcess.on('exit', (code) => {
                 console.log(`[EdmaCam Output exited with code ${code}]`);
                 streamBridgeProcess = null;
+                if (!resolved && code !== 0) {
+                    resolved = true;
+                    resolve({
+                        success: false,
+                        error: lastStderr || `El puente de salida cerró con código ${code}`
+                    });
+                }
             });
 
             setTimeout(() => {
@@ -2510,17 +2793,304 @@ function startStreamBridgeInternal() {
     });
 }
 
-ipcMain.handle('edmacamOutput:startBridge', async () => {
+ipcMain.handle('edmacamOutput:getBridgeToken', async (event) => {
+    if (!isAuthorizedIpcSender(event)) return '';
+    return bridgeAuthToken;
+});
+
+ipcMain.handle('edmacamOutput:startBridge', async (event) => {
+    if (!isAuthorizedIpcSender(event)) return { success: false, error: 'Unauthorized IPC sender' };
     return startStreamBridgeInternal();
 });
 
-ipcMain.handle('edmacamOutput:stopBridge', async () => {
+ipcMain.handle('edmacamOutput:stopBridge', async (event) => {
+    if (!isAuthorizedIpcSender(event)) return { success: false };
     await stopStreamBridgeInternal();
     return { success: true };
 });
 
 ipcMain.handle('edmacamOutput:status', async () => {
     return { running: Boolean(streamBridgeProcess) };
+});
+
+// ==================== DIRECT ZERO-LAG MJPEG & TCP BRIDGE ====================
+let bridgeTcpSocket = null;
+let bridgeTcpConnecting = false;
+let bridgeTcpReconnectTimer = null;
+
+let mjpegRequest = null;
+let mjpegResponse = null;
+let mjpegActiveUrl = '';
+let mjpegStreamToken = 0;
+let mjpegReconnectTimer = null;
+let previewBusy = false;
+let previewBusySince = 0;
+
+const mobileBridgeState = {
+    directOutput: false,
+    rotSteps: 0,
+    mirror: 0,
+    fitCover: 1,
+    outputEnabled: true
+};
+
+function ensureBridgeTcpSocket() {
+    if (isQuitting) return;
+    if (bridgeTcpSocket && !bridgeTcpSocket.destroyed) return;
+    if (bridgeTcpConnecting) return;
+
+    bridgeTcpConnecting = true;
+    const sock = net.createConnection({ host: '127.0.0.1', port: 9877 }, () => {
+        bridgeTcpConnecting = false;
+        bridgeTcpSocket = sock;
+        try { sock.setNoDelay(true); } catch (_) { }
+    });
+
+    sock.on('error', () => {
+        bridgeTcpConnecting = false;
+    });
+
+    sock.on('close', () => {
+        bridgeTcpConnecting = false;
+        if (bridgeTcpSocket === sock) bridgeTcpSocket = null;
+        if (!isQuitting && !bridgeTcpReconnectTimer && mjpegActiveUrl) {
+            bridgeTcpReconnectTimer = setTimeout(() => {
+                bridgeTcpReconnectTimer = null;
+                ensureBridgeTcpSocket();
+            }, 1000);
+        }
+    });
+}
+
+function sendPacketToBridgeTcp(payload, fmt) {
+    ensureBridgeTcpSocket();
+    if (!bridgeTcpSocket || bridgeTcpSocket.destroyed || !bridgeTcpSocket.writable) return;
+    if (bridgeTcpSocket.writableLength > 393216) return;
+
+    const hdr = Buffer.allocUnsafe(8);
+    hdr.writeUInt32LE(payload ? payload.length : 0, 0);
+    hdr.writeUInt8(fmt, 4);
+    hdr.writeUInt8(mobileBridgeState.rotSteps & 3, 5);
+    hdr.writeUInt8(mobileBridgeState.mirror ? 1 : 0, 6);
+    hdr.writeUInt8(mobileBridgeState.fitCover ? 1 : 0, 7);
+
+    if (payload && payload.length > 0) {
+        bridgeTcpSocket.write(Buffer.concat([hdr, payload]));
+    } else {
+        bridgeTcpSocket.write(hdr);
+    }
+}
+
+function stopMobileMjpegStream(sendStandby = false) {
+    mjpegStreamToken++;
+    mjpegActiveUrl = '';
+    if (mjpegReconnectTimer) {
+        clearTimeout(mjpegReconnectTimer);
+        mjpegReconnectTimer = null;
+    }
+    if (mjpegResponse) {
+        try { mjpegResponse.destroy(); } catch (_) { }
+        mjpegResponse = null;
+    }
+    if (mjpegRequest) {
+        try { mjpegRequest.destroy(); } catch (_) { }
+        mjpegRequest = null;
+    }
+    previewBusy = false;
+    if (sendStandby) {
+        sendPacketToBridgeTcp(null, 255);
+    }
+}
+
+function dispatchParsedMjpegFrame(jpegBuf, fpsState) {
+    if (mobileBridgeState.directOutput && mobileBridgeState.outputEnabled) {
+        sendPacketToBridgeTcp(jpegBuf, 0);
+    }
+
+    fpsState.count++;
+    const now = Date.now();
+    if (now - fpsState.lastTick >= 900) {
+        const fps = Math.round((fpsState.count * 1000) / (now - fpsState.lastTick));
+        fpsState.count = 0;
+        fpsState.lastTick = now;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('mobile:stats', { fps });
+        }
+    }
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        if (previewBusy && (now - previewBusySince > 250)) {
+            previewBusy = false;
+        }
+        if (!previewBusy) {
+            previewBusy = true;
+            previewBusySince = now;
+            mainWindow.webContents.send('mobile:frame', jpegBuf);
+        }
+    }
+}
+
+function startMobileMjpegStream(videoUrl) {
+    const safeUrl = sanitizeStreamUrl(videoUrl);
+    if (!safeUrl) {
+        return Promise.resolve({ success: false, error: 'URL de cámara no válida (solo http/https)' });
+    }
+    stopMobileMjpegStream(false);
+    const token = mjpegStreamToken;
+    mjpegActiveUrl = safeUrl;
+    ensureBridgeTcpSocket();
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            resolve(result);
+        };
+
+        const connectAttempt = () => {
+            if (token !== mjpegStreamToken || isQuitting) {
+                finish({ success: false, error: 'Cancelado' });
+                return;
+            }
+
+            const req = http.get(safeUrl, { timeout: 6000 }, (res) => {
+                if (token !== mjpegStreamToken) {
+                    res.destroy();
+                    return;
+                }
+                if (res.statusCode && res.statusCode >= 400) {
+                    res.destroy();
+                    finish({ success: false, error: `HTTP ${res.statusCode}` });
+                    return;
+                }
+
+                mjpegResponse = res;
+                if (res.socket) {
+                    try { res.socket.setNoDelay(true); } catch (_) { }
+                }
+
+                let acc = Buffer.alloc(0);
+                let expectedLen = -1;
+                const fpsState = { count: 0, lastTick: Date.now() };
+                const soiMarker = Buffer.from([0xff, 0xd8]);
+                const eoiMarker = Buffer.from([0xff, 0xd9]);
+
+                res.on('data', (chunk) => {
+                    if (token !== mjpegStreamToken) return;
+                    acc = acc.length === 0 ? chunk : Buffer.concat([acc, chunk]);
+
+                    if (acc.length > 8 * 1024 * 1024) {
+                        acc = Buffer.alloc(0);
+                        expectedLen = -1;
+                        return;
+                    }
+
+                    while (acc.length > 0) {
+                        if (expectedLen < 0) {
+                            const hdrEnd = acc.indexOf('\r\n\r\n');
+                            if (hdrEnd === -1) {
+                                const soi = acc.indexOf(soiMarker);
+                                if (soi === -1) {
+                                    if (acc.length > 4096) acc = acc.subarray(acc.length - 64);
+                                    break;
+                                }
+                                const eoi = acc.indexOf(eoiMarker, soi + 2);
+                                if (eoi === -1) break;
+                                const frame = Buffer.from(acc.subarray(soi, eoi + 2));
+                                acc = acc.subarray(eoi + 2);
+                                if (!settled) finish({ success: true });
+                                dispatchParsedMjpegFrame(frame, fpsState);
+                                continue;
+                            }
+
+                            const headerText = acc.subarray(0, hdrEnd).toString('latin1');
+                            const match = headerText.match(/Content-Length:\s*(\d+)/i);
+                            if (match) {
+                                expectedLen = parseInt(match[1], 10);
+                                acc = acc.subarray(hdrEnd + 4);
+                            } else {
+                                acc = acc.subarray(hdrEnd + 4);
+                                continue;
+                            }
+                        }
+
+                        if (expectedLen >= 0) {
+                            if (acc.length < expectedLen) break;
+                            const frame = Buffer.from(acc.subarray(0, expectedLen));
+                            acc = acc.subarray(expectedLen);
+                            expectedLen = -1;
+                            if (!settled) finish({ success: true });
+                            dispatchParsedMjpegFrame(frame, fpsState);
+                        }
+                    }
+                });
+
+                const scheduleReconnect = () => {
+                    if (token !== mjpegStreamToken || isQuitting) return;
+                    if (!settled) {
+                        finish({ success: false, error: 'El teléfono cerró el flujo de video' });
+                        return;
+                    }
+                    if (!mjpegReconnectTimer) {
+                        mjpegReconnectTimer = setTimeout(() => {
+                            mjpegReconnectTimer = null;
+                            connectAttempt();
+                        }, 650);
+                    }
+                };
+
+                res.on('end', scheduleReconnect);
+                res.on('error', scheduleReconnect);
+            });
+
+            mjpegRequest = req;
+            req.on('timeout', () => {
+                req.destroy();
+                if (!settled) finish({ success: false, error: 'Tiempo de espera agotado' });
+            });
+            req.on('error', (err) => {
+                if (!settled) {
+                    finish({ success: false, error: err.message });
+                } else if (token === mjpegStreamToken && !isQuitting && !mjpegReconnectTimer) {
+                    mjpegReconnectTimer = setTimeout(() => {
+                        mjpegReconnectTimer = null;
+                        connectAttempt();
+                    }, 800);
+                }
+            });
+        };
+
+        connectAttempt();
+    });
+}
+
+ipcMain.handle('mobile:startStream', async (_, url) => startMobileMjpegStream(url));
+ipcMain.handle('mobile:stopStream', async (_, sendStandby = false) => {
+    stopMobileMjpegStream(Boolean(sendStandby));
+    return { success: true };
+});
+ipcMain.on('mobile:setTransform', (_, cfg) => {
+    if (!cfg) return;
+    if (typeof cfg.directOutput === 'boolean') {
+        mobileBridgeState.directOutput = cfg.directOutput;
+    }
+    if (typeof cfg.rotationDeg === 'number') {
+        mobileBridgeState.rotSteps = Math.round(cfg.rotationDeg / 90) & 3;
+    }
+    if (typeof cfg.mirrorH === 'boolean') {
+        mobileBridgeState.mirror = cfg.mirrorH ? 1 : 0;
+    }
+    if (typeof cfg.fitMode === 'string') {
+        mobileBridgeState.fitCover = cfg.fitMode === 'cover' ? 1 : 0;
+    }
+    if (typeof cfg.outputEnabled === 'boolean') {
+        mobileBridgeState.outputEnabled = cfg.outputEnabled;
+        if (!cfg.outputEnabled) sendPacketToBridgeTcp(null, 255);
+    }
+});
+ipcMain.on('mobile:previewAck', () => {
+    previewBusy = false;
 });
 
 // ==================== AUTO-DISCOVERY UDP ENGINE FOR MOBILE PHONE ====================
@@ -2541,8 +3111,10 @@ function setupPhoneAutoDiscovery(win) {
                 const text = msg.toString();
                 if (text.startsWith('EDMACAM_BEACON')) {
                     const parts = text.split('|');
-                    const port = parts[1] || '8080';
-                    const name = parts[2] || 'EdmaCam Celular';
+                    const parsedPort = parseInt(parts[1] || '8080', 10);
+                    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) return;
+                    const port = String(parsedPort);
+                    const name = String(parts[2] || 'EdmaCam Celular').replace(/[\r\n\x00-\x1f<>]/g, '').slice(0, 48) || 'EdmaCam Celular';
                     const phoneIp = rinfo.address;
                     const streamUrl = `http://${phoneIp}:${port}/video`;
 
@@ -2576,6 +3148,14 @@ function setupPhoneAutoDiscovery(win) {
     }
 }
 
+app.on('web-contents-created', (_event, contents) => {
+    contents.on('will-navigate', (navEvent, targetUrl) => {
+        if (!isTrustedAppUrl(targetUrl)) {
+            navEvent.preventDefault();
+        }
+    });
+});
+
 app.whenReady().then(() => {
     if (process.platform === 'win32') {
         try { app.setAppUserModelId('com.edma91a.edmacampro'); } catch (_) { }
@@ -2601,6 +3181,15 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
     isQuitting = true;
+    stopMobileMjpegStream(false);
+    if (bridgeTcpReconnectTimer) {
+        clearTimeout(bridgeTcpReconnectTimer);
+        bridgeTcpReconnectTimer = null;
+    }
+    if (bridgeTcpSocket) {
+        try { bridgeTcpSocket.destroy(); } catch (_) { }
+        bridgeTcpSocket = null;
+    }
     closeAllRecordingStreamsSync();
     if (pipVisibilityTimer) {
         clearTimeout(pipVisibilityTimer);

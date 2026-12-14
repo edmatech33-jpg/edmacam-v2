@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EdmaCam Lite - Receptor Móvil &amp; USB</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="app-shell">
+        <!-- Titlebar -->
+        <header class="titlebar">
+            <div class="titlebar-brand">
+                <img src="icon.png" alt="EdmaCam" class="brand-icon">
+                <span class="brand-name">EdmaCam</span>
+                <span class="brand-badge">LITE</span>
+            </div>
+
+            <div class="titlebar-center">
+                <button id="outputStatusBadge" class="status-pill status-connecting" title="Estado de la salida virtual edmacam PRO">
+                    <span class="status-dot"></span>
+                    <span id="outputStatusText">Iniciando cámara virtual...</span>
+                </button>
+            </div>
+
+            <div class="titlebar-controls">
+                <button id="trayBtn" class="win-btn win-btn-tray" title="Enviar a la bandeja del sistema (seguir transmitiendo)">
+                    <span>Bandeja</span>
+                </button>
+                <button id="minBtn" class="win-btn" title="Minimizar">&#x2014;</button>
+                <button id="maxBtn" class="win-btn" title="Maximizar">&#x25A1;</button>
+                <button id="closeBtn" class="win-btn win-btn-close" title="Cerrar">&#x2715;</button>
+            </div>
+        </header>
+
+        <!-- Main Workspace -->
+        <main class="workspace">
+            <!-- Video Preview Column -->
+            <section class="stage-column">
+                <div class="stage-card">
+                    <canvas id="previewCanvas" width="1280" height="720"></canvas>
+
+                    <div id="standbyOverlay" class="standby-overlay">
+                        <div class="standby-card">
+                            <div class="standby-logo">📷</div>
+                            <h2>Esperando señal de cámara</h2>
+                            <p>Conecta tu teléfono con <strong>EdmaCam Mobile</strong> (USB o Wi-Fi) o elige una cámara USB del PC.</p>
+                            <div class="standby-actions">
+                                <button id="heroUsbBtn" class="btn btn-primary">⚡ Conectar Teléfono USB</button>
+                                <button id="heroWifiBtn" class="btn btn-secondary">📶 Conectar por Wi-Fi</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="stage-hud-top">
+                        <span id="sourceBadge" class="hud-chip">Sin fuente</span>
+                        <span id="metricsBadge" class="hud-chip">1280×720 • 0 FPS</span>
+                    </div>
+                </div>
+
+                <!-- Quick Stage Toolbar -->
+                <div class="stage-toolbar">
+                    <div class="toolbar-group">
+                        <button id="rotateBtn" class="btn btn-ghost btn-sm" title="Rotar imagen 90°">↻ Rotar (<span id="rotateLabel">0°</span>)</button>
+                        <button id="mirrorBtn" class="btn btn-ghost btn-sm" title="Voltear horizontalmente">🪞 Espejo</button>
+                        <button id="fitBtn" class="btn btn-ghost btn-sm" title="Cambiar entre llenar pantalla (Cover) y ajustar (Contain)">🖼 Encuadre: <span id="fitLabel">Llenar</span></button>
+                    </div>
+                    <div class="toolbar-group">
+                        <button id="toggleOutputBtn" class="btn btn-success btn-sm">● Transmitiendo</button>
+                        <button id="disconnectBtn" class="btn btn-danger btn-sm" disabled>Desconectar</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Control Sidebar -->
+            <aside class="sidebar">
+                <!-- Mobile Connection Card -->
+                <div class="panel-card">
+                    <div class="panel-header">
+                        <h3>📱 Teléfono Móvil (APK)</h3>
+                        <span id="adbBadge" class="mini-badge">USB: Esperando</span>
+                    </div>
+
+                    <button id="connectUsbBtn" class="btn btn-primary btn-block">
+                        ⚡ Conectar por Cable USB (1 Clic)
+                    </button>
+
+                    <!-- Discovered Wi-Fi phones -->
+                    <div id="discoveredBox" class="discovered-box hidden">
+                        <div class="sub-label">Teléfonos encontrados en Wi-Fi:</div>
+                        <div id="discoveredList" class="discovered-list"></div>
+                    </div>
+
+                    <!-- Manual Wi-Fi URL -->
+                    <div class="input-row">
+                        <input id="wifiUrlInput" type="text" class="text-input" placeholder="http://192.168.1.X:8080/video" autocomplete="off">
+                        <button id="connectWifiBtn" class="btn btn-secondary">Wi-Fi</button>
+                    </div>
+
+                    <!-- APK Tools -->
+                    <div class="apk-row">
+                        <button id="installApkBtn" class="btn btn-ghost btn-sm">📲 Instalar APK (USB)</button>
+                        <button id="openApkFolderBtn" class="btn btn-ghost btn-sm">📂 Ver APK</button>
+                    </div>
+
+                    <!-- Remote Phone Camera Controls -->
+                    <div id="mobileRemotePanel" class="remote-panel disabled-panel">
+                        <div class="sub-label">Control remoto del teléfono</div>
+                        <div class="remote-grid">
+                            <button class="btn btn-ghost btn-xs" data-cmd="action=switch">🔄 Cámara</button>
+                            <button class="btn btn-ghost btn-xs" data-cmd="action=torch">💡 Flash</button>
+                            <button class="btn btn-ghost btn-xs" data-cmd="action=focus">🎯 Enfoque</button>
+                            <button class="btn btn-ghost btn-xs" data-cmd="quality=720">720p</button>
+                            <button class="btn btn-ghost btn-xs" data-cmd="quality=1080">1080p</button>
+                            <button class="btn btn-ghost btn-xs" data-cmd="jpeg=55">Fluido</button>
+                            <button class="btn btn-ghost btn-xs" data-cmd="jpeg=75">Nítido</button>
+                            <button class="btn btn-ghost btn-xs" data-cmd="zoom=1.5">1.5x</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- PC USB Camera Card -->
+                <div class="panel-card">
+                    <div class="panel-header">
+                        <h3>🎥 Cámara USB del PC</h3>
+                        <button id="refreshUsbCamsBtn" class="icon-btn" title="Actualizar lista de cámaras">↻</button>
+                    </div>
+                    <div class="input-row">
+                        <select id="usbCamSelect" class="select-input">
+                            <option value="">Selecciona una cámara...</option>
+                        </select>
+                        <button id="connectPcCamBtn" class="btn btn-secondary">Usar</button>
+                    </div>
+                </div>
+
+                <!-- Floating Thumbnail Card -->
+                <div class="panel-card">
+                    <div class="panel-header">
+                        <h3>🪟 Miniatura Flotante</h3>
+                        <button id="togglePipBtn" class="btn btn-ghost btn-xs pip-toggle-btn">Activar</button>
+                    </div>
+
+                    <div class="sub-label">Forma</div>
+                    <div class="pip-shape-grid">
+                        <button class="btn btn-ghost btn-xs pip-shape-btn active" data-shape="rounded">Rectángulo</button>
+                        <button class="btn btn-ghost btn-xs pip-shape-btn" data-shape="square">Cuadrado</button>
+                        <button class="btn btn-ghost btn-xs pip-shape-btn" data-shape="circle">Círculo</button>
+                        <button class="btn btn-ghost btn-xs pip-shape-btn" data-shape="vertical">Vertical</button>
+                    </div>
+
+                    <div class="sub-label">Color del borde</div>
+                    <div class="pip-color-row">
+                        <input id="pipBorderColorInput" type="color" class="color-picker" value="#6366f1" title="Elegir color del borde">
+                        <div class="pip-swatches">
+                            <button class="swatch-btn" data-color="#6366f1" style="background:#6366f1" title="Índigo"></button>
+                            <button class="swatch-btn" data-color="#06b6d4" style="background:#06b6d4" title="Cian"></button>
+                            <button class="swatch-btn" data-color="#22c55e" style="background:#22c55e" title="Verde"></button>
+                            <button class="swatch-btn" data-color="#ffffff" style="background:#ffffff" title="Blanco"></button>
+                            <button class="swatch-btn" data-color="#ef4444" style="background:#ef4444" title="Rojo"></button>
+                            <button class="swatch-btn" data-color="#eab308" style="background:#eab308" title="Amarillo"></button>
+                        </div>
+                        <button id="pipNoBorderBtn" class="btn btn-ghost btn-xs" title="Ocultar o mostrar borde">Sin borde</button>
+                    </div>
+                </div>
+
+                <!-- Virtual Camera Output Card -->
+                <div class="panel-card output-card">
+                    <div class="panel-header">
+                        <h3>📡 Salida Universal (PC)</h3>
+                        <span id="driverBadge" class="mini-badge">Verificando...</span>
+                    </div>
+                    <p class="helper-text">
+                        Abre <strong>Filmora</strong>, <strong>CapCut</strong>, <strong>OBS</strong>, <strong>Zoom</strong> o <strong>Discord</strong> y elige la cámara:
+                    </p>
+                    <div class="cam-name-box">edmacam PRO</div>
+                    <div class="driver-details" id="driverDetails">DirectShow + Media Foundation</div>
+                    <button id="installDriverBtn" class="btn btn-ghost btn-block btn-sm">
+                        🛠 Registrar / Reparar Driver Universal
+                    </button>
+                </div>
+            </aside>
+        </main>
+
+        <!-- Toast notification -->
+        <div id="toast" class="toast hidden"></div>
+    </div>
+
+    <script src="renderer.js"></script>
+</body>
+</html>

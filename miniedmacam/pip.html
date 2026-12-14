@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>EdmaCam Lite - Miniatura</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: transparent;
+            user-select: none;
+            -webkit-user-select: none;
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+        }
+
+        #pipContainer {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            padding: 10px;
+            display: flex;
+            align-items: stretch;
+            justify-content: stretch;
+        }
+
+        #pipWrapper {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            --pip-border-color: #6366f1;
+            --pip-border-width: 4px;
+        }
+
+        #pipFrame {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #07090e;
+            border: var(--pip-border-width) solid var(--pip-border-color);
+            border-radius: 18px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+            cursor: grab;
+        }
+
+        #pipFrame.dragging {
+            cursor: grabbing;
+        }
+
+        #pipFrame.no-border {
+            border: none;
+        }
+
+        #pipCanvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            display: block;
+            pointer-events: none;
+        }
+
+        .pip-hover-bar {
+            position: absolute;
+            bottom: 8px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 7px;
+            border-radius: 999px;
+            background: rgba(7, 9, 14, 0.82);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.15s ease;
+            white-space: nowrap;
+        }
+
+        #pipFrame:hover .pip-hover-bar,
+        #pipFrame.dragging .pip-hover-bar {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        .pip-btn {
+            border: none;
+            outline: none;
+            cursor: pointer;
+            padding: 3px 9px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 600;
+            color: #e2e8f0;
+            background: rgba(255, 255, 255, 0.14);
+        }
+
+        .pip-btn:hover {
+            background: rgba(99, 102, 241, 0.85);
+            color: #ffffff;
+        }
+
+        .pip-btn-close:hover {
+            background: rgba(239, 68, 68, 0.9);
+        }
+
+        .pip-resize-handle {
+            position: absolute;
+            width: 20px;
+            height: 20px;
+            z-index: 10;
+            opacity: 0;
+            transition: opacity 0.15s ease;
+        }
+
+        #pipWrapper:hover .pip-resize-handle,
+        #pipWrapper.resizing .pip-resize-handle {
+            opacity: 1;
+        }
+
+        .pip-resize-handle::after {
+            content: '';
+            position: absolute;
+            width: 9px;
+            height: 9px;
+            border-color: #ffffff;
+            border-style: solid;
+            border-width: 0;
+            filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.85));
+        }
+
+        .pip-resize-handle.nw { top: -3px; left: -3px; cursor: nwse-resize; }
+        .pip-resize-handle.nw::after { top: 3px; left: 3px; border-top-width: 2.5px; border-left-width: 2.5px; border-top-left-radius: 4px; }
+
+        .pip-resize-handle.ne { top: -3px; right: -3px; cursor: nesw-resize; }
+        .pip-resize-handle.ne::after { top: 3px; right: 3px; border-top-width: 2.5px; border-right-width: 2.5px; border-top-right-radius: 4px; }
+
+        .pip-resize-handle.sw { bottom: -3px; left: -3px; cursor: nesw-resize; }
+        .pip-resize-handle.sw::after { bottom: 3px; left: 3px; border-bottom-width: 2.5px; border-left-width: 2.5px; border-bottom-left-radius: 4px; }
+
+        .pip-resize-handle.se { bottom: -3px; right: -3px; cursor: nwse-resize; }
+        .pip-resize-handle.se::after { bottom: 3px; right: 3px; border-bottom-width: 2.5px; border-right-width: 2.5px; border-bottom-right-radius: 4px; }
+
+        #pipWrapper.shape-circle .pip-resize-handle.nw { top: 8%; left: 8%; }
+        #pipWrapper.shape-circle .pip-resize-handle.ne { top: 8%; right: 8%; }
+        #pipWrapper.shape-circle .pip-resize-handle.sw { bottom: 8%; left: 8%; }
+        #pipWrapper.shape-circle .pip-resize-handle.se { bottom: 8%; right: 8%; }
+    </style>
+</head>
+<body>
+    <div id="pipContainer">
+        <div id="pipWrapper">
+            <div id="pipFrame">
+                <canvas id="pipCanvas"></canvas>
+                <div class="pip-hover-bar">
+                    <button id="pipFocusBtn" class="pip-btn" type="button" title="Ir a EdmaCam Lite">App</button>
+                    <button id="pipCloseBtn" class="pip-btn pip-btn-close" type="button" title="Cerrar miniatura">✕</button>
+                </div>
+            </div>
+            <div class="pip-resize-handle nw" data-corner="nw"></div>
+            <div class="pip-resize-handle ne" data-corner="ne"></div>
+            <div class="pip-resize-handle sw" data-corner="sw"></div>
+            <div class="pip-resize-handle se" data-corner="se"></div>
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            const pipWrapper = document.getElementById('pipWrapper');
+            const pipFrame = document.getElementById('pipFrame');
+            const pipCanvas = document.getElementById('pipCanvas');
+            const pipCtx = pipCanvas.getContext('2d', { alpha: false });
+            const pipFocusBtn = document.getElementById('pipFocusBtn');
+            const pipCloseBtn = document.getElementById('pipCloseBtn');
+            const resizeHandles = document.querySelectorAll('.pip-resize-handle');
+
+            let cfg = {
+                shape: 'rounded',
+                borderColor: '#6366f1',
+                borderEnabled: true,
+                rotationDeg: 0,
+                mirrorH: false,
+                fitMode: 'cover'
+            };
+
+            let decoding = false;
+            let pendingFrame = null;
+
+            function syncCanvasResolution() {
+                const rect = pipFrame.getBoundingClientRect();
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                const w = Math.max(64, Math.round(rect.width * dpr));
+                const h = Math.max(64, Math.round(rect.height * dpr));
+                if (pipCanvas.width !== w || pipCanvas.height !== h) {
+                    pipCanvas.width = w;
+                    pipCanvas.height = h;
+                    pipCtx.imageSmoothingEnabled = true;
+                    pipCtx.imageSmoothingQuality = 'high';
+                }
+            }
+
+            if (window.ResizeObserver) {
+                new ResizeObserver(syncCanvasResolution).observe(pipFrame);
+            }
+            window.addEventListener('resize', syncCanvasResolution);
+            syncCanvasResolution();
+
+            function applyConfig(next) {
+                if (!next) return;
+                cfg = { ...cfg, ...next };
+
+                pipWrapper.classList.remove('shape-circle', 'shape-rounded', 'shape-square', 'shape-vertical');
+                pipWrapper.classList.add(`shape-${cfg.shape || 'rounded'}`);
+
+                if (cfg.shape === 'circle') {
+                    pipFrame.style.borderRadius = '50%';
+                } else if (cfg.shape === 'square') {
+                    pipFrame.style.borderRadius = '14px';
+                } else if (cfg.shape === 'vertical') {
+                    pipFrame.style.borderRadius = '20px';
+                } else {
+                    pipFrame.style.borderRadius = '18px';
+                }
+
+                const color = cfg.borderColor || '#6366f1';
+                pipWrapper.style.setProperty('--pip-border-color', color);
+                pipFrame.classList.toggle('no-border', cfg.borderEnabled === false);
+            }
+
+            function drawBitmap(bitmap) {
+                syncCanvasResolution();
+                const cw = pipCanvas.width;
+                const ch = pipCanvas.height;
+                const sw = bitmap.width;
+                const sh = bitmap.height;
+                if (!sw || !sh || !cw || !ch) return;
+
+                pipCtx.fillStyle = '#07090e';
+                pipCtx.fillRect(0, 0, cw, ch);
+
+                const rot = Number(cfg.rotationDeg || 0);
+                const rotated = rot === 90 || rot === 270;
+                const effW = rotated ? sh : sw;
+                const effH = rotated ? sw : sh;
+                const scaleX = cw / effW;
+                const scaleY = ch / effH;
+                const scale = (cfg.fitMode === 'contain') ? Math.min(scaleX, scaleY) : Math.max(scaleX, scaleY);
+                const drawW = sw * scale;
+                const drawH = sh * scale;
+
+                pipCtx.save();
+                pipCtx.translate(cw / 2, ch / 2);
+                if (cfg.mirrorH) pipCtx.scale(-1, 1);
+                if (rot !== 0) pipCtx.rotate((rot * Math.PI) / 180);
+                pipCtx.drawImage(bitmap, -drawW / 2, -drawH / 2, drawW, drawH);
+                pipCtx.restore();
+            }
+
+            async function renderFrameBuffer(payload) {
+                if (!payload || !payload.buffer) return;
+                if (decoding) {
+                    pendingFrame = payload;
+                    return;
+                }
+                decoding = true;
+                try {
+                    const mime = payload.mime || 'image/jpeg';
+                    const blob = new Blob([payload.buffer], { type: mime });
+                    const bitmap = await createImageBitmap(blob);
+                    drawBitmap(bitmap);
+                    bitmap.close();
+                } catch (_) {
+                } finally {
+                    decoding = false;
+                    if (pendingFrame) {
+                        const next = pendingFrame;
+                        pendingFrame = null;
+                        renderFrameBuffer(next);
+                    }
+                }
+            }
+
+            function drawStandby() {
+                syncCanvasResolution();
+                const cw = pipCanvas.width;
+                const ch = pipCanvas.height;
+                pipCtx.fillStyle = '#0b101d';
+                pipCtx.fillRect(0, 0, cw, ch);
+                pipCtx.fillStyle = '#94a3b8';
+                pipCtx.font = '600 14px Segoe UI, sans-serif';
+                pipCtx.textAlign = 'center';
+                pipCtx.textBaseline = 'middle';
+                pipCtx.fillText('EdmaCam Lite', cw / 2, ch / 2);
+            }
+
+            drawStandby();
+
+            let isDragging = false;
+            let activeResizeCorner = '';
+
+            pipFrame.addEventListener('pointerdown', (e) => {
+                if (e.button !== 0 || e.target.closest('.pip-hover-bar')) return;
+                isDragging = true;
+                pipFrame.classList.add('dragging');
+                try { pipFrame.setPointerCapture(e.pointerId); } catch (_) { }
+                window.pipAPI?.startDrag();
+            });
+
+            pipFrame.addEventListener('pointermove', () => {
+                if (!isDragging) return;
+                window.pipAPI?.moveDrag();
+            });
+
+            function endDrag(e) {
+                if (!isDragging) return;
+                isDragging = false;
+                pipFrame.classList.remove('dragging');
+                try { pipFrame.releasePointerCapture(e.pointerId); } catch (_) { }
+                window.pipAPI?.endDrag();
+            }
+
+            pipFrame.addEventListener('pointerup', endDrag);
+            pipFrame.addEventListener('pointercancel', endDrag);
+
+            resizeHandles.forEach((handle) => {
+                handle.addEventListener('pointerdown', (e) => {
+                    if (e.button !== 0) return;
+                    e.stopPropagation();
+                    activeResizeCorner = handle.dataset.corner || 'se';
+                    pipWrapper.classList.add('resizing');
+                    try { handle.setPointerCapture(e.pointerId); } catch (_) { }
+                    window.pipAPI?.startResize(activeResizeCorner);
+                });
+
+                handle.addEventListener('pointermove', () => {
+                    if (!activeResizeCorner) return;
+                    window.pipAPI?.moveResize();
+                });
+
+                function endResize(e) {
+                    if (!activeResizeCorner) return;
+                    activeResizeCorner = '';
+                    pipWrapper.classList.remove('resizing');
+                    try { handle.releasePointerCapture(e.pointerId); } catch (_) { }
+                    window.pipAPI?.endResize();
+                }
+
+                handle.addEventListener('pointerup', endResize);
+                handle.addEventListener('pointercancel', endResize);
+            });
+
+            pipFocusBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                window.pipAPI?.focusMain();
+            });
+
+            pipCloseBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                window.pipAPI?.closePip();
+            });
+
+            window.pipAPI?.onConfig((next) => applyConfig(next));
+            window.pipAPI?.onFrame((payload) => renderFrameBuffer(payload));
+            window.pipAPI?.onClear(() => drawStandby());
+            window.pipAPI?.notifyReady();
+        })();
+    </script>
+</body>
+</html>
