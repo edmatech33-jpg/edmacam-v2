@@ -1,6 +1,16 @@
 # 📝 Historial de Cambios - EdmaCam Pro
 
-## 🚀 Versión 3.6.2 - Cámara Universal (CapCut/Filmora/Zoom), Teleprompter Flotante y Máscaras Avanzadas (Actual)
+## 🚀 Versión 3.7.4 (Actual)
+Interruptor H.264/MJPEG para el teléfono, mejoras de estabilidad en transmisión y grabación, arreglo USB vs Wi-Fi, restauración del cambio de escenas y miniatura WebP fluida en bandeja/barra, selector de cámaras sin cambios automáticos y botón táctil para activar/desactivar el sonido del PC en el menú flotante. Detalle en [CHANGELOG_3.7.4.md](CHANGELOG_3.7.4.md).
+
+---
+
+## 🚀 Versión 3.7.3
+Video H.264 del teléfono, miniatura más fluida, medidor y refuerzo del sonido del PC, perfil "Comentar YouTube", opacado de la zona segura y mejor seguimiento de máscaras. Detalle en [CHANGELOG_3.7.3.md](CHANGELOG_3.7.3.md).
+
+---
+
+## 🚀 Versión 3.6.2 - Cámara Universal (CapCut/Filmora/Zoom), Teleprompter Flotante y Máscaras Avanzadas
 * **Salida universal `edmacam PRO` (DirectShow + Media Foundation Windows 11):** nuevo driver nativo COM (`driver/EdmaCamMFSource.dll`) junto al filtro DirectShow (`EdmaCamFilter32/64.dll`), con temporizador de alta resolución (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`), marcas de tiempo exactas a 30 FPS y hilos independientes para transmitir sin lag a Filmora, CapCut, Zoom, OBS, Chrome/Edge y Cámara de Windows en cualquier momento.
 * **Teleprompter compatible con Cámara en Miniatura:** ventana flotante dedicada (`prompter.html`) invisible en grabaciones (`setContentProtection`) con Play/Pausa, Reiniciar, Espejo, arrastre y cambio de tamaño sincronizados al usar Escritorio + Miniatura.
 * **Máscaras faciales refinadas:** nuevo slider independiente de **Alto de la Máscara**, eliminación de máscaras subidas y emojis propios, retiro de las 2 máscaras cyber base, y seguimiento facial estabilizado con zona muerta anti-parpadeo y suavizado adaptativo.

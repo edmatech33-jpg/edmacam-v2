@@ -3,7 +3,7 @@ title COMPILADOR AUTOMATICO - EDMACAM MOBILE APK
 color 0A
 
 echo ======================================================================
-echo       COMPILADOR DE EDMACAM MOBILE APK v1.6.0 (BUILD 7)
+echo       COMPILADOR DE EDMACAM MOBILE APK v1.7.1 (BUILD 9)
 echo ======================================================================
 echo.
 
@@ -49,14 +49,14 @@ call "%BUILD_TOOLS%\apksigner.bat" sign --ks "%KEYSTORE%" --ks-pass pass:android
 if %errorlevel% neq 0 ( echo ERROR en paso 6 & exit /b 1 )
 
 if not exist "Compilaciones APK" mkdir "Compilaciones APK"
-copy /y "EdmaCamMobile.apk" "Compilaciones APK\EdmaCamMobile-v1.6.0.apk" >nul
+copy /y "EdmaCamMobile.apk" "Compilaciones APK\EdmaCamMobile-v1.7.1.apk" >nul
 copy /y "EdmaCamMobile.apk" "Compilaciones APK\EdmaCamMobile.apk" >nul
 
 echo.
 echo ======================================================================
 echo    APK GENERADA CON EXITO:
 echo    - EdmaCamMobile.apk (Raiz)
-echo    - Compilaciones APK\EdmaCamMobile-v1.6.0.apk
+echo    - Compilaciones APK\EdmaCamMobile-v1.7.1.apk
 echo ======================================================================
 echo.
 REM pause

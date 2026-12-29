@@ -1,7 +1,7 @@
 {
   "name": "edmacam-pro",
-  "version": "3.7.1",
-  "description": "EdmaCam Pro 3.7.1 - Next-Gen Broadcast & Camera Suite",
+  "version": "3.7.4",
+  "description": "EdmaCam Pro 3.7.4 - Next-Gen Broadcast & Camera Suite",
   "main": "main.js",
   "author": "edma91A",
   "license": "MIT",
@@ -64,6 +64,8 @@
       "screen_crop.html",
       "styles.css",
       "app.js",
+      "phoneH264.js",
+      "faceTracker.js",
       "main.js",
       "mp4Remuxer.js",
       "preload.js",

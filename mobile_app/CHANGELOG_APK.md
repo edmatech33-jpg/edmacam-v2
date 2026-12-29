@@ -1,6 +1,21 @@
 # 📱 Historial de Versiones - EdmaCam Mobile APK
 
-### 🚀 v1.6.0 (Build 7) - 4K Ultra HD & Motor Camera2 (Actual)
+### 🚀 v1.7.1 (Build 9) - Menos congelamientos por Wi-Fi (Actual)
+* **Pausas breves del Wi-Fi:** los cuadros pendientes se guardan hasta 1,5 s y se envían al volver la red. Antes se descartaban a los 0,2 s y la imagen podía quedar quieta hasta 2 s más.
+* **Cuadro completo:** si hay que descartar, se vuelve a pedir hasta que llegue.
+* **Wi-Fi de baja latencia** en Android 10 o superior, con la app en pantalla.
+
+---
+
+### 🚀 v1.7.0 (Build 8) - Video H.264 por hardware
+* **`/h264`:** mientras EdmaCam Pro está conectado, la cámara escribe directo en el codificador H.264 del teléfono. A 1080p y 4K va a 30 FPS. Si el teléfono no puede codificar ese tamaño, vuelve solo a JPEG (`/video`).
+* **Red lenta:** si el PC no alcanza a recibir, se descartan cuadros viejos y baja el bitrate; luego se recupera poco a poco.
+* **Sincronía de voz:** cada cuadro lleva su hora de captura (`X-Capture-Us` en JPEG) y `/clock` permite al PC calcular el retraso real.
+* **Límite conocido:** mientras un PC usa H.264, la imagen de la consola web y de `/video` no se actualiza.
+
+---
+
+### 🚀 v1.6.0 (Build 7) - 4K Ultra HD & Motor Camera2
 * **Soporte Real hasta 4K UHD (`3840×2160` @ 30 FPS):**
   * Migración del motor de captura a **Android `Camera2` API** nativo (`ImageReader YUV_420_888`), desbloqueando resoluciones 4K que la API anterior limitaba a 1080p en la mayoría de teléfonos.
   * Ciclo de resolución ampliado en el dock móvil: **`720p` → `1080p` → `4K` (`3840×2160`) → `480p`**, con respaldo automático si una lente secundaria no soporta 4K.

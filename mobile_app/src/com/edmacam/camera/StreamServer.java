@@ -5,6 +5,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -23,6 +26,12 @@ public class StreamServer {
         void onTriggerAutoFocus();
         void onToggleDimmer();
         String getStatusJson();
+        /** First H.264 client arrived or the last one left. */
+        void onH264DemandChanged();
+        void onH264KeyFrameNeeded();
+        /** A client could not keep up with the stream. */
+        void onH264Congestion();
+        long getClockUs();
     }
 
     private final int port;
@@ -34,7 +43,57 @@ public class StreamServer {
 
     private final Object frameLock = new Object();
     private byte[] latestJpeg = null;
+    private long latestJpegCaptureUs = 0;
     private final AtomicInteger activeClients = new AtomicInteger(0);
+
+    // H.264 packets: 32-byte big-endian header + Annex B payload (parsed by main.js on the PC)
+    private static final int H264_HEADER_BYTES = 32;
+    private static final int H264_MAGIC = 0x45483634; // "EH64"
+    private static final byte H264_KEY = 1;
+    private static final byte H264_DELTA = 2;
+    private static final byte H264_HEARTBEAT = 3;
+    // Short Wi-Fi pauses are normal: the backlog is kept and sent at once when the network returns.
+    // Dropping it would freeze the picture until the next key frame.
+    private static final int H264_CONGESTED_QUEUE = 6; // ~200 ms at 30 FPS: lower the bitrate
+    private static final int H264_MAX_QUEUED = 45;     // ~1.5 s at 30 FPS: give up and wait for a key frame
+    private final CopyOnWriteArrayList<H264Client> h264Clients = new CopyOnWriteArrayList<H264Client>();
+
+    private static final class H264Client {
+        private final ArrayDeque<byte[]> queue = new ArrayDeque<byte[]>();
+        private boolean waitingForKey = true;
+        private boolean closed = false;
+
+        synchronized void offer(byte[] packet, boolean isKey) {
+            if (closed) return;
+            if (isKey) {
+                queue.clear(); // a key frame makes every older pending frame useless
+                waitingForKey = false;
+            } else if (queue.size() >= H264_MAX_QUEUED) {
+                queue.clear();
+                waitingForKey = true;
+            }
+            if (!waitingForKey) queue.add(packet);
+            notifyAll();
+        }
+
+        synchronized boolean isCongested() { return queue.size() >= H264_CONGESTED_QUEUE; }
+
+        synchronized boolean needsKeyFrame() { return waitingForKey && !closed; }
+
+        /** Next packet, or null after timeoutMs without video. */
+        synchronized byte[] poll(long timeoutMs) throws InterruptedException {
+            if (queue.isEmpty() && !closed) wait(timeoutMs);
+            return queue.poll();
+        }
+
+        synchronized void close() {
+            closed = true;
+            queue.clear();
+            notifyAll();
+        }
+
+        synchronized boolean isClosed() { return closed; }
+    }
 
     public StreamServer(int port, ControlListener listener) {
         this.port = port;
@@ -84,21 +143,107 @@ public class StreamServer {
         if (clientPool != null) {
             clientPool.shutdownNow();
         }
+        closeH264Clients();
 
         synchronized (frameLock) {
             frameLock.notifyAll();
         }
     }
 
-    public void updateFrame(byte[] jpegBytes) {
+    public void updateFrame(byte[] jpegBytes, long captureUs) {
         synchronized (frameLock) {
             this.latestJpeg = jpegBytes;
+            this.latestJpegCaptureUs = captureUs;
             frameLock.notifyAll();
         }
     }
 
     public int getClientCount() {
         return activeClients.get();
+    }
+
+    public boolean hasH264Clients() {
+        return !h264Clients.isEmpty();
+    }
+
+    /** Disconnects H.264 clients; the PC then falls back to /video. */
+    public void closeH264Clients() {
+        for (H264Client client : h264Clients) client.close();
+    }
+
+    public void sendH264(byte[] annexB, boolean isKey, long captureUs, int width, int height,
+                         int rotation, boolean mirror) {
+        if (h264Clients.isEmpty()) return;
+        byte[] packet = buildH264Packet(isKey ? H264_KEY : H264_DELTA, annexB, captureUs, width, height, rotation, mirror);
+        boolean congested = false;
+        boolean needsKeyFrame = false;
+        for (H264Client client : h264Clients) {
+            client.offer(packet, isKey);
+            congested |= client.isCongested();
+            needsKeyFrame |= client.needsKeyFrame();
+        }
+        if (listener == null) return;
+        if (congested) listener.onH264Congestion();
+        if (needsKeyFrame) listener.onH264KeyFrameNeeded(); // repeated until it arrives; the encoder limits the rate
+    }
+
+    private static byte[] buildH264Packet(byte type, byte[] payload, long captureUs, int width, int height,
+                                          int rotation, boolean mirror) {
+        ByteBuffer b = ByteBuffer.allocate(H264_HEADER_BYTES + payload.length);
+        b.putInt(H264_MAGIC);
+        b.put(type);
+        b.put((byte) (mirror ? 1 : 0));
+        b.putShort((short) rotation);
+        b.putInt(payload.length);
+        b.putShort((short) width);
+        b.putShort((short) height);
+        b.putLong(captureUs);
+        b.putLong(0L); // reserved
+        b.put(payload);
+        return b.array();
+    }
+
+    private void streamH264(Socket socket, OutputStream out) throws IOException {
+        H264Client client = new H264Client();
+        activeClients.incrementAndGet();
+        h264Clients.add(client);
+        try {
+            socket.setSendBufferSize(65536); // a large socket buffer would only hide delay
+            String header = "HTTP/1.0 200 OK\r\n" +
+                    "Server: EdmaCam Mobile Server\r\n" +
+                    "Connection: close\r\n" +
+                    "Cache-Control: no-store\r\n" +
+                    "Content-Type: application/x-edmacam-h264\r\n\r\n";
+            out.write(header.getBytes("UTF-8"));
+            out.flush();
+            if (listener != null) {
+                listener.onH264DemandChanged();
+                listener.onH264KeyFrameNeeded();
+            }
+            byte[] heartbeat = buildH264Packet(H264_HEARTBEAT, new byte[0], 0, 0, 0, 0, false);
+            while (isRunning && !client.isClosed()) {
+                byte[] packet = client.poll(1000);
+                if (client.isClosed()) break;
+                out.write(packet != null ? packet : heartbeat);
+                out.flush();
+            }
+        } catch (InterruptedException ignored) {
+        } finally {
+            h264Clients.remove(client);
+            activeClients.decrementAndGet();
+            if (listener != null) listener.onH264DemandChanged();
+        }
+    }
+
+    private void sendClock(OutputStream out) throws IOException {
+        long us = listener != null ? listener.getClockUs() : 0;
+        String response = "HTTP/1.0 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Cache-Control: no-store\r\n" +
+                "Access-Control-Allow-Origin: *\r\n\r\n" +
+                "{\"clockUs\":" + us + "}";
+        out.write(response.getBytes("UTF-8"));
+        out.flush();
     }
 
     private void handleClient(final Socket socket) {
@@ -132,6 +277,10 @@ public class StreamServer {
 
             if (path.startsWith("/video") || path.startsWith("/mjpeg") || path.startsWith("/live")) {
                 streamMjpeg(out);
+            } else if (path.startsWith("/h264")) {
+                streamH264(socket, out);
+            } else if (path.startsWith("/clock")) {
+                sendClock(out);
             } else if (path.startsWith("/frame") || path.startsWith("/snapshot")) {
                 sendSnapshot(out);
             } else if (path.startsWith("/status") || path.startsWith("/ping")) {
@@ -175,6 +324,7 @@ public class StreamServer {
             byte[] lastSentFrame = null;
             while (isRunning) {
                 byte[] frameToSend;
+                long captureUs;
                 synchronized (frameLock) {
                     while (isRunning && (latestJpeg == null || latestJpeg == lastSentFrame)) {
                         try {
@@ -184,6 +334,7 @@ public class StreamServer {
                         }
                     }
                     frameToSend = latestJpeg;
+                    captureUs = latestJpegCaptureUs;
                 }
 
                 if (!isRunning || frameToSend == null) break;
@@ -191,6 +342,7 @@ public class StreamServer {
 
                 String partHeader = "--jpgboundary\r\n" +
                         "Content-Type: image/jpeg\r\n" +
+                        "X-Capture-Us: " + captureUs + "\r\n" +
                         "Content-Length: " + frameToSend.length + "\r\n\r\n";
                 out.write(partHeader.getBytes("UTF-8"));
                 out.write(frameToSend);
@@ -265,6 +417,8 @@ public class StreamServer {
                 listener.onToggleMirror();
             } else if ("dimmer".equals(action)) {
                 listener.onToggleDimmer();
+            } else if ("keyframe".equals(action)) {
+                listener.onH264KeyFrameNeeded();
             }
 
             String quality = getQueryParam(path, "quality");
@@ -316,7 +470,7 @@ public class StreamServer {
     private void sendWebDashboard(OutputStream out) throws IOException {
         String html = "<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>" +
                 "<meta name='viewport' content='width=device-width,initial-scale=1'>" +
-                "<title>EdmaCam Mobile v1.6 • Consola Remota</title>" +
+                "<title>EdmaCam Mobile v1.7 • Consola Remota</title>" +
                 "<style>" +
                 ":root{--bg:#07090e;--card:rgba(14,18,29,0.86);--border:rgba(255,255,255,0.12);--primary:#6366f1;--cyan:#06b6d4;--green:#10b981;}" +
                 "*{box-sizing:border-box;margin:0;padding:0;}" +
@@ -340,7 +494,7 @@ public class StreamServer {
                 "code{background:rgba(255,255,255,0.08);padding:2px 6px;border-radius:6px;color:#22d3ee;}" +
                 "</style></head><body><div class='wrap'>" +
                 "<div class='card top'>" +
-                "<div class='brand'><div class='logo'>📷</div><div><b>EDMACAM</b> <span class='tag'>MOBILE v1.6</span></div></div>" +
+                "<div class='brand'><div class='logo'>📷</div><div><b>EDMACAM</b> <span class='tag'>MOBILE v1.7</span></div></div>" +
                 "<div class='pills'><span class='pill live' id='st'>● CONECTADO</span><span class='pill' id='fps'>-- FPS</span><span class='pill' id='res'>1280×720</span><span class='pill' id='bat'>100%</span></div>" +
                 "</div>" +
                 "<div class='card stage'><img src='/video' alt='EdmaCam Stream'></div>" +

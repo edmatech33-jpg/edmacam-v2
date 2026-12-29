@@ -25,6 +25,8 @@ Este documento y el script de verificación [tests/verify_invariants.js](tests/v
 
 5. **IA bajo demanda y UI eficiente:**
    * `SelfieSegmentation` y `FaceDetection` se cargan de forma diferida solo cuando se activan fondos virtuales/desenfoque o máscara facial (`320×180`), y saltan cuadros repetidos (`lastAiCameraSeq`).
+   * La máscara busca la cara en un recorte de `192×192` alrededor de ella (`faceTracker.js`), como máximo cada `28 ms` y dejando libre al menos el 60 % del tiempo (`getFaceAiDelay`).
+   * Nunca cancelar con `clearTimeout` un identificador de `requestAnimationFrame` ni al revés: los números coinciden y se detiene un temporizador ajeno. Usar `cancelNextMasterRender()` y `cancelNextStreamLoop()`.
    * La galería (`.drawer-grid`) mantiene `min-height: 0` y `grid-auto-rows: max-content` con scrollbar visible para no comprimir tarjetas cuando hay muchas grabaciones.
 
 6. **Cambio rápido entre escenas sin caché en segundo plano (`main.js` y `app.js`):**

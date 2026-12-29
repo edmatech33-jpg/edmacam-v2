@@ -21,6 +21,7 @@ import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaCodec;
 import android.net.ConnectivityManager;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
@@ -31,6 +32,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Range;
 import android.util.Size;
 import android.view.MotionEvent;
@@ -176,12 +178,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     private byte[] rowTempU = null;
     private byte[] rowTempV = null;
 
+    // Hardware H.264 (used while a PC is connected to /h264; JPEG otherwise)
+    private volatile H264Encoder h264Encoder = null;
+    private String h264FailedFor = null; // camera + size this phone could not encode
+    private volatile int h264Bitrate = 0;
+    private volatile int h264TargetBitrate = 0;
+    private volatile long lastCongestionMs = 0;
+    private final AtomicInteger h264FramesInSession = new AtomicInteger(0);
+
     // Network, USB, Battery & Power Locks
     private StreamServer streamServer;
     private DiscoveryBeacon discoveryBeacon;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+    private WifiManager.WifiLock wifiLowLatencyLock;
 
     private volatile boolean isUsbConnected = false;
     private volatile String currentWifiIp = null;
@@ -516,6 +527,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
             if (wm != null) {
                 wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "EdmaCam:WifiPerfLock");
                 wifiLock.acquire();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // Fewer Wi-Fi pauses while the app is on screen; wifiLock covers the rest
+                    wifiLowLatencyLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "EdmaCam:WifiLowLatency");
+                    wifiLowLatencyLock.acquire();
+                }
             }
         } catch (Exception ignored) {}
     }
@@ -705,6 +721,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
                     }
                 }
                 statsTickCount++;
+                recoverH264Bitrate();
                 if (statsTickCount % 3 == 0) {
                     try {
                         Intent usbSticky = registerReceiver(null, new IntentFilter(ACTION_USB_STATE));
@@ -804,12 +821,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         return sizes[0];
     }
 
-    private Range<Integer> pickBestFpsRange(CameraCharacteristics cc, boolean is4k) {
+    private Range<Integer> pickBestFpsRange(CameraCharacteristics cc, boolean limitTo30) {
         try {
             Range<Integer>[] ranges = cc.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
             if (ranges == null || ranges.length == 0) return null;
             Range<Integer> best = ranges[0];
-            int capUpper = is4k ? 30 : 60;
+            int capUpper = limitTo30 ? 30 : 60;
             for (Range<Integer> r : ranges) {
                 int upper = r.getUpper();
                 int lower = r.getLower();
@@ -898,6 +915,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
             targetWidth = yuvSize.getWidth();
             targetHeight = yuvSize.getHeight();
 
+            final Surface h264Surface = startH264IfRequested(map, camId, gen);
+
             Size pSize = selectBestPreviewSize(map.getOutputSizes(SurfaceHolder.class), targetWidth, targetHeight);
             previewWidth = pSize.getWidth();
             previewHeight = pSize.getHeight();
@@ -916,8 +935,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
             // Prepare ImageReader for full stream (up to 4K 3840x2160)
             final int w = targetWidth;
             final int h = targetHeight;
-            final ImageReader reader = ImageReader.newInstance(w, h, ImageFormat.YUV_420_888, 3);
-            reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+            final ImageReader reader = h264Surface != null ? null : ImageReader.newInstance(w, h, ImageFormat.YUV_420_888, 3);
+            if (reader != null) reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 @Override
                 public void onImageAvailable(ImageReader r) {
                     if (gen != cameraGen.get()) return;
@@ -937,6 +956,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
                     final int q = jpegQuality;
                     final int rot = streamRotation;
                     final boolean mir = isMirrored;
+                    final long captureUs = H264Encoder.toElapsedRealtimeUs(image.getTimestamp());
 
                     compressExecutor.execute(new Runnable() {
                         @Override
@@ -969,7 +989,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
                                 YuvImage yuv = new YuvImage(encodeBytes, ImageFormat.NV21, outW, outH, null);
                                 jpegOutputStream.reset();
                                 yuv.compressToJpeg(new Rect(0, 0, outW, outH), q, jpegOutputStream);
-                                streamServer.updateFrame(jpegOutputStream.toByteArray());
+                                streamServer.updateFrame(jpegOutputStream.toByteArray(), captureUs);
                                 frameCounter++;
                             } catch (Exception ignored) {
                             } finally {
@@ -992,7 +1012,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
             adjustPreviewAspectRatio();
             updateCameraControlsUI();
 
-            final Range<Integer> fpsRange = pickBestFpsRange(cc, targetWidth >= 3000);
+            // H.264 at 1080p and up runs at 30 FPS, the same rate the PC records
+            final Range<Integer> fpsRange = pickBestFpsRange(cc, targetWidth >= (h264Surface != null ? 1900 : 3000));
+            final Surface streamSurface = h264Surface != null ? h264Surface : reader.getSurface();
 
             cameraManager.openCamera(camId, new CameraDevice.StateCallback() {
                 @Override
@@ -1004,7 +1026,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
                     synchronized (cameraLock) {
                         cameraDevice = device;
                     }
-                    createCaptureSessionInternal(device, reader, fpsRange, gen);
+                    createCaptureSessionInternal(device, streamSurface, fpsRange, gen);
                 }
 
                 @Override
@@ -1035,10 +1057,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         }
     }
 
-    private void createCaptureSessionInternal(final CameraDevice device, final ImageReader reader,
+    private void createCaptureSessionInternal(final CameraDevice device, final Surface streamSurface,
                                               final Range<Integer> fpsRange, final int gen) {
         try {
-            if (gen != cameraGen.get() || reader == null) return;
+            if (gen != cameraGen.get() || streamSurface == null) return;
             List<Surface> targets = new ArrayList<Surface>();
             final Surface previewSurface = (surfaceHolder != null && isSurfaceValid && surfaceHolder.getSurface() != null && surfaceHolder.getSurface().isValid())
                     ? surfaceHolder.getSurface()
@@ -1046,13 +1068,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
             if (previewSurface != null) {
                 targets.add(previewSurface);
             }
-            targets.add(reader.getSurface());
+            targets.add(streamSurface);
 
             final CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             if (previewSurface != null) {
                 builder.addTarget(previewSurface);
             }
-            builder.addTarget(reader.getSurface());
+            builder.addTarget(streamSurface);
 
             applyCommonRequestParams(builder, fpsRange);
 
@@ -1078,6 +1100,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession session) {
+                    if (h264Encoder != null && gen == cameraGen.get()) {
+                        fallBackToJpeg(gen);
+                        return;
+                    }
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
@@ -1162,6 +1188,116 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
                 imageReader = null;
             }
         }
+        H264Encoder encoder = h264Encoder;
+        h264Encoder = null;
+        if (encoder != null) encoder.stop();
+    }
+
+    // ==================== Hardware H.264 ====================
+
+    /** Starts the encoder at targetWidth x targetHeight when a PC asked for it; null means "use JPEG". */
+    private Surface startH264IfRequested(StreamConfigurationMap map, String camId, final int gen) {
+        if (streamServer == null || !streamServer.hasH264Clients()) return null;
+        String key = camId + ":" + requestedWidth + "x" + requestedHeight;
+        if (key.equals(h264FailedFor)) {
+            streamServer.closeH264Clients();
+            return null;
+        }
+        Size[] sizes = map.getOutputSizes(MediaCodec.class);
+        if (sizes != null && sizes.length > 0) {
+            Size size = selectBestYuvSize(sizes, requestedWidth, requestedHeight);
+            final int w = size.getWidth();
+            final int h = size.getHeight();
+            final int fps = w >= 1900 ? 30 : 60;
+            final int bitrate = w >= 3000 ? 35000000 : (w >= 1900 ? 14000000 : (w >= 1200 ? 9000000 : 4000000));
+            H264Encoder encoder = new H264Encoder(new H264Encoder.Sink() {
+                @Override
+                public void onAccessUnit(byte[] annexB, boolean isKeyFrame, long captureUs) {
+                    if (gen != cameraGen.get()) return;
+                    frameCounter++;
+                    h264FramesInSession.incrementAndGet();
+                    streamServer.sendH264(annexB, isKeyFrame, captureUs, w, h, streamRotation, isMirrored);
+                }
+
+                @Override
+                public void onEncoderFailed() {
+                    fallBackToJpeg(gen);
+                }
+            });
+            Surface surface = encoder.start(w, h, fps, bitrate);
+            if (surface != null) {
+                targetWidth = w;
+                targetHeight = h;
+                h264Bitrate = bitrate;
+                h264TargetBitrate = bitrate;
+                h264FramesInSession.set(0);
+                h264Encoder = encoder;
+                mainHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (gen == cameraGen.get() && h264FramesInSession.get() == 0) fallBackToJpeg(gen);
+                    }
+                }, 3500);
+                return surface;
+            }
+        }
+        h264FailedFor = key;
+        streamServer.closeH264Clients();
+        return null;
+    }
+
+    private void fallBackToJpeg(final int gen) {
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (gen != cameraGen.get()) return;
+                h264FailedFor = activeCameraId + ":" + requestedWidth + "x" + requestedHeight;
+                if (streamServer != null) streamServer.closeH264Clients();
+                startCamera();
+            }
+        });
+    }
+
+    @Override
+    public void onH264DemandChanged() {
+        // Waiting a little before going back to JPEG avoids restarting the camera on a quick reconnect
+        boolean wanted = streamServer != null && streamServer.hasH264Clients();
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!isSurfaceValid || streamServer == null) return;
+                if (streamServer.hasH264Clients() != (h264Encoder != null)) startCamera();
+            }
+        }, wanted ? 0 : 1500);
+    }
+
+    @Override
+    public void onH264KeyFrameNeeded() {
+        H264Encoder encoder = h264Encoder;
+        if (encoder != null) encoder.requestKeyFrame();
+    }
+
+    @Override
+    public void onH264Congestion() {
+        long now = SystemClock.elapsedRealtime();
+        H264Encoder encoder = h264Encoder;
+        if (encoder == null || now - lastCongestionMs < 1000) return;
+        lastCongestionMs = now;
+        h264Bitrate = Math.max(h264TargetBitrate / 5, (int) (h264Bitrate * 0.7f));
+        encoder.setBitrate(h264Bitrate);
+    }
+
+    private void recoverH264Bitrate() {
+        H264Encoder encoder = h264Encoder;
+        if (encoder == null || h264Bitrate >= h264TargetBitrate) return;
+        if (SystemClock.elapsedRealtime() - lastCongestionMs < 8000) return;
+        h264Bitrate = Math.min(h264TargetBitrate, (int) (h264Bitrate * 1.05f));
+        encoder.setBitrate(h264Bitrate);
+    }
+
+    @Override
+    public long getClockUs() {
+        return SystemClock.elapsedRealtimeNanos() / 1000L;
     }
 
     /** Fast row-buffered YUV_420_888 -> NV21 conversion (handles any Qualcomm/Exynos/MTK stride). */
@@ -1683,7 +1819,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         int outW = (streamRotation == 90 || streamRotation == 270) ? targetHeight : targetWidth;
         int outH = (streamRotation == 90 || streamRotation == 270) ? targetWidth : targetHeight;
         String wifi = currentWifiIp != null ? currentWifiIp : "";
-        return "{\"status\":\"ok\",\"app\":\"EdmaCam Mobile\",\"version\":\"1.6.0\",\"camera\":\"" + cam +
+        return "{\"status\":\"ok\",\"app\":\"EdmaCam Mobile\",\"version\":\"1.7.1\",\"camera\":\"" + cam +
                 "\",\"torch\":" + isTorchOn +
                 ",\"width\":" + outW +
                 ",\"height\":" + outH +
@@ -1692,6 +1828,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
                 ",\"jpegQuality\":" + jpegQuality +
                 ",\"zoom\":" + currentZoomScale +
                 ",\"ev\":" + currentExposure +
+                ",\"codec\":\"" + (h264Encoder != null ? "h264" : "mjpeg") + "\"" +
+                ",\"bitrate\":" + (h264Encoder != null ? h264Bitrate : 0) +
                 ",\"fps\":" + currentFps +
                 ",\"clients\":" + clients +
                 ",\"usbConnected\":" + isUsbConnected +
@@ -1767,6 +1905,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         }
         if (wifiLock != null && wifiLock.isHeld()) {
             try { wifiLock.release(); } catch (Exception ignored) {}
+        }
+        if (wifiLowLatencyLock != null && wifiLowLatencyLock.isHeld()) {
+            try { wifiLowLatencyLock.release(); } catch (Exception ignored) {}
         }
     }
 }

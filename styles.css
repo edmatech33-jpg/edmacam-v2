@@ -398,7 +398,8 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 14px 0 20px;
+    gap: 10px;
+    padding: 0 12px 0 16px;
     z-index: 50;
     position: relative;
     -webkit-app-region: drag;
@@ -420,7 +421,9 @@ body {
 .brand-wrapper {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
+    flex-shrink: 0;
+    min-width: max-content;
 }
 
 .logo-badge {
@@ -458,22 +461,25 @@ body {
 .brand-title {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .brand-name {
     font-family: 'Outfit', sans-serif;
-    font-size: 1.25rem;
+    font-size: 1.2rem;
     font-weight: 900;
-    letter-spacing: -0.4px;
+    letter-spacing: -0.2px;
     background: linear-gradient(135deg, #ffffff 40%, var(--primary-light) 100%);
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
-    text-wrap: balance;
+    white-space: nowrap;
     display: flex;
     align-items: center;
     gap: 6px;
+    flex-shrink: 0;
 }
 
 .brand-pro-tag {
@@ -487,18 +493,21 @@ body {
     -webkit-text-fill-color: #ffffff;
     box-shadow: 0 0 12px rgba(6, 182, 212, 0.5);
     text-transform: uppercase;
+    flex-shrink: 0;
 }
 
 .brand-tag {
     font-size: 0.65rem;
     color: var(--text-muted);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
     display: flex;
     align-items: center;
     gap: 6px;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .version-badge {
@@ -510,6 +519,7 @@ body {
     font-family: 'JetBrains Mono', monospace;
     color: var(--accent-cyan);
     font-weight: 700;
+    flex-shrink: 0;
 }
 
 .live-dot {
@@ -519,6 +529,7 @@ body {
     background-color: var(--accent-emerald);
     box-shadow: 0 0 10px var(--accent-emerald);
     position: relative;
+    flex-shrink: 0;
 }
 
 .live-dot::after {
@@ -547,15 +558,16 @@ body {
 .center-status-bar {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
+    flex-shrink: 0;
 }
 
 .status-pill {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     height: 34px;
-    padding: 0 14px;
+    padding: 0 12px;
     border-radius: var(--radius-full);
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid var(--border-subtle);
@@ -564,6 +576,8 @@ body {
     font-weight: 600;
     color: var(--text-secondary);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition-property: background-color, border-color, color, box-shadow;
     transition-duration: var(--duration-fast);
     transition-timing-function: var(--ease-out-expo);
@@ -658,7 +672,8 @@ body {
 .header-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    flex-shrink: 0;
 }
 
 .btn-icon-glass {
@@ -2976,6 +2991,33 @@ kbd {
 /* ==========================================================================
    RESPONSIVE DESIGN BREAKPOINTS
    ========================================================================== */
+@media (max-width: 1360px) {
+    .top-bar {
+        padding: 0 10px 0 12px;
+        gap: 8px;
+    }
+
+    .btn-icon-glass {
+        width: 34px;
+        height: 34px;
+        font-size: 0.85rem;
+    }
+
+    .vu-bar-container {
+        width: 46px;
+    }
+
+    .status-pill {
+        padding: 0 10px;
+        font-size: 0.74rem;
+    }
+
+    .window-controls {
+        margin-left: 4px;
+        padding-left: 6px;
+    }
+}
+
 @media (max-width: 1200px) {
     .studio-dock {
         width: 360px;

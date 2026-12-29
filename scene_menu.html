@@ -296,7 +296,7 @@
 
         .mic-vu-track {
             position: relative;
-            width: 58px;
+            width: 48px;
             height: 8px;
             border-radius: 6px;
             background: rgba(255, 255, 255, 0.08);
@@ -319,6 +319,7 @@
         }
 
         .mic-vu-fill {
+            display: block;
             position: relative;
             z-index: 1;
             height: 100%;
@@ -349,6 +350,91 @@
 
         .mini-btn.mic-meter.is-inactive .mic-vu-pct {
             color: #94a3b8;
+        }
+
+        .audio-meters {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+        }
+
+        .audio-meters .mini-btn {
+            padding: 3px 6px;
+            gap: 4px;
+        }
+
+        .mini-btn.pc-meter {
+            position: relative;
+            cursor: pointer;
+            background: rgba(15, 23, 42, 0.9);
+            border-color: rgba(255, 255, 255, 0.16);
+            color: #94a3b8;
+        }
+
+        .mini-btn.pc-meter:hover:not(:disabled) {
+            background: rgba(14, 165, 233, 0.18);
+            border-color: rgba(56, 189, 248, 0.6);
+            color: #e0f2fe;
+        }
+
+        .mini-btn.pc-meter.is-signal,
+        .mini-btn.pc-meter.is-signal:hover:not(:disabled) {
+            border-color: rgba(56, 189, 248, 0.75);
+            color: #38bdf8;
+        }
+
+        .mini-btn.pc-meter.is-silent,
+        .mini-btn.pc-meter.is-silent:hover:not(:disabled) {
+            color: #e2e8f0;
+        }
+
+        .mini-btn.pc-meter.is-warning,
+        .mini-btn.pc-meter.is-warning:hover:not(:disabled) {
+            border-color: rgba(251, 191, 36, 0.75);
+            color: #fcd34d;
+        }
+
+        .mini-btn.pc-meter.is-recording::after {
+            content: '';
+            position: absolute;
+            top: -2px;
+            left: 3px;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #ef4444;
+            box-shadow: 0 0 0 1.5px #090d16;
+        }
+
+        .pc-vu-body {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            width: 60px;
+            white-space: nowrap;
+        }
+
+        .pc-vu-status {
+            display: none;
+        }
+
+        .pc-meter:not(.is-signal) .mic-vu-track,
+        .pc-meter:not(.is-signal) .mic-vu-pct {
+            display: none;
+        }
+
+        .pc-meter:not(.is-signal) .pc-vu-status {
+            display: inline;
+        }
+
+        .pc-meter .mic-vu-fill {
+            background: linear-gradient(90deg, #0ea5e9 0%, #38bdf8 60%, #f59e0b 85%, #ef4444 100%);
+            box-shadow: none;
+        }
+
+        .pc-meter .mic-vu-pct {
+            color: inherit;
         }
 
         .scenes-wrap {
@@ -451,16 +537,30 @@
                             </span>
                         </button>
                     </div>
-                    <button id="micMeterBtn" class="mini-btn mic-meter is-inactive" type="button" title="Nivel del micrófono en vivo (clic para silenciar/activar)">
-                        <span id="micIconWrap" aria-hidden="true">
-                            <svg viewBox="0 0 16 16"><path d="M8 1.5a2.5 2.5 0 0 0-2.5 2.5v3.5a2.5 2.5 0 0 0 5 0V4A2.5 2.5 0 0 0 8 1.5Z" fill="currentColor"></path><path d="M3.5 7.5a.7.7 0 0 1 .7.7 3.8 3.8 0 0 0 7.6 0 .7.7 0 0 1 1.4 0 5.2 5.2 0 0 1-4.5 5.15V14.5h1.55a.65.65 0 0 1 0 1.3h-4.5a.65.65 0 0 1 0-1.3H7.3v-1.15A5.2 5.2 0 0 1 2.8 8.2a.7.7 0 0 1 .7-.7Z" fill="currentColor"></path></svg>
-                        </span>
-                        <span class="mic-vu-track" aria-hidden="true">
-                            <span class="mic-vu-guide"></span>
-                            <span id="micVuBarFill" class="mic-vu-fill"></span>
-                        </span>
-                        <span id="micVuPctText" class="mic-vu-pct">0%</span>
-                    </button>
+                    <div class="audio-meters">
+                        <button id="micMeterBtn" class="mini-btn mic-meter is-inactive" type="button" title="Nivel del micrófono en vivo (clic para silenciar/activar)">
+                            <span id="micIconWrap" aria-hidden="true">
+                                <svg viewBox="0 0 16 16"><path d="M8 1.5a2.5 2.5 0 0 0-2.5 2.5v3.5a2.5 2.5 0 0 0 5 0V4A2.5 2.5 0 0 0 8 1.5Z" fill="currentColor"></path><path d="M3.5 7.5a.7.7 0 0 1 .7.7 3.8 3.8 0 0 0 7.6 0 .7.7 0 0 1 1.4 0 5.2 5.2 0 0 1-4.5 5.15V14.5h1.55a.65.65 0 0 1 0 1.3h-4.5a.65.65 0 0 1 0-1.3H7.3v-1.15A5.2 5.2 0 0 1 2.8 8.2a.7.7 0 0 1 .7-.7Z" fill="currentColor"></path></svg>
+                            </span>
+                            <span class="mic-vu-track" aria-hidden="true">
+                                <span class="mic-vu-guide"></span>
+                                <span id="micVuBarFill" class="mic-vu-fill"></span>
+                            </span>
+                            <span id="micVuPctText" class="mic-vu-pct">0%</span>
+                        </button>
+                        <button id="pcMeter" class="mini-btn pc-meter" type="button" title="Sonido del PC (clic para activar/desactivar)">
+                            <span aria-hidden="true">
+                                <svg viewBox="0 0 16 16"><path d="M2.5 2h11A1.5 1.5 0 0 1 15 3.5v7a1.5 1.5 0 0 1-1.5 1.5H9.2v1.3h1.6a.65.65 0 0 1 0 1.3H5.2a.65.65 0 0 1 0-1.3h1.6V12H2.5A1.5 1.5 0 0 1 1 10.5v-7A1.5 1.5 0 0 1 2.5 2ZM8.3 4 6.1 5.7H4.7v2.6h1.4L8.3 10ZM9.6 5.3v3.4a2 2 0 0 0 0-3.4Z" fill="currentColor" fill-rule="evenodd"></path></svg>
+                            </span>
+                            <span class="pc-vu-body">
+                                <span class="mic-vu-track" aria-hidden="true">
+                                    <span id="pcVuBarFill" class="mic-vu-fill"></span>
+                                </span>
+                                <span id="pcVuPctText" class="mic-vu-pct">0%</span>
+                                <span id="pcVuStatus" class="pc-vu-status">Apagado</span>
+                            </span>
+                        </button>
+                    </div>
                     <button id="sceneCropBtn" class="mini-btn optional-action" type="button" title="Ajustar zona segura del escritorio (ocultar barra de tareas o recortar ventana)">
                         <span>✂️ Zona</span>
                     </button>
@@ -713,14 +813,51 @@
                 }
             }
 
+            const pcMeter = document.getElementById('pcMeter');
+            const pcVuBarFill = document.getElementById('pcVuBarFill');
+            const pcVuPctText = document.getElementById('pcVuPctText');
+            const pcVuStatus = document.getElementById('pcVuStatus');
+            const PC_STATUS = {
+                off: { text: 'Apagado', title: 'El sonido del PC está apagado y no se graba (clic para activar)' },
+                lost: { text: 'Sin captura', title: 'El sonido del PC está activado, pero no se está capturando (clic para desactivar)' },
+                zero: { text: 'Volumen 0', title: 'El volumen del sonido del PC está en 0 en EdmaCam (clic para desactivar)' },
+                silent: { text: 'Silencio', title: 'Captura activa, sin sonido ahora en el PC (clic para desactivar)' },
+                signal: { text: '', title: 'Está entrando sonido del PC' }
+            };
+
+            function renderPcMeter(data) {
+                if (!data) return;
+                const status = PC_STATUS[data.status] ? data.status : 'off';
+                const level = Math.max(0, Math.min(100, Number(data.level) || 0));
+                const recording = Boolean(data.recording);
+
+                pcMeter.classList.toggle('is-signal', status === 'signal');
+                pcMeter.classList.toggle('is-silent', status === 'silent');
+                pcMeter.classList.toggle('is-warning', status === 'lost' || status === 'zero');
+                pcMeter.classList.toggle('is-recording', recording && (status === 'signal' || status === 'silent'));
+
+                let title = PC_STATUS[status].title;
+                if (status === 'signal') title += (recording ? ' y se está grabando' : ' (no hay grabación en marcha)') + ' — clic para desactivar';
+                if (pcMeter.title !== title) pcMeter.title = title;
+                pcVuStatus.textContent = PC_STATUS[status].text;
+                pcVuBarFill.style.width = `${level}%`;
+                pcVuPctText.textContent = `${level}%`;
+            }
+
             micMeterBtn?.addEventListener('click', (e) => {
                 e.stopPropagation();
                 window.sceneMenuAPI?.toggleMicMute();
             });
 
+            pcMeter?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                window.sceneMenuAPI?.toggleSystemAudio?.();
+            });
+
             if (window.sceneMenuAPI) {
                 window.sceneMenuAPI.onUpdate(renderScenes);
                 window.sceneMenuAPI.onMicLevel?.(renderMicMeter);
+                window.sceneMenuAPI.onSystemLevel?.(renderPcMeter);
                 window.sceneMenuAPI.notifyReady();
             }
         })();

@@ -30,9 +30,33 @@
 
         .veil {
             position: absolute;
-            background: rgba(2, 6, 23, 0.58);
-            backdrop-filter: blur(1px);
+            background: rgba(2, 6, 23, 0.45);
             pointer-events: auto;
+            overflow: hidden;
+        }
+
+        /* Etiqueta de la parte que queda fuera del video (esta ventana está excluida de la captura) */
+        .veil.has-label::after {
+            content: 'NO SE GRABA';
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            padding: 3px 9px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.82);
+            color: #fecaca;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            white-space: nowrap;
+        }
+
+        /* Arriba y abajo va a la izquierda para no quedar debajo de la barra de botones */
+        #maskTop.has-label::after,
+        #maskBottom.has-label::after {
+            left: 16px;
+            transform: translateY(-50%);
         }
 
         #safeBox {
@@ -343,6 +367,13 @@
                 maskRight.style.top = `${y}px`;
                 maskRight.style.width = `${Math.max(0, screenW - (x + w))}px`;
                 maskRight.style.height = `${h}px`;
+
+                const bottomH = screenH - (y + h);
+                const rightW = screenW - (x + w);
+                maskTop.classList.toggle('has-label', y >= 28);
+                maskBottom.classList.toggle('has-label', bottomH >= 28);
+                maskLeft.classList.toggle('has-label', x >= 116);
+                maskRight.classList.toggle('has-label', rightW >= 116);
 
                 const dpr = window.devicePixelRatio || 1;
                 const physW = Math.round(w * dpr);

@@ -13,7 +13,7 @@ if (typeof electron === 'string') {
     return;
 }
 
-const { app, BrowserWindow, session, desktopCapturer, ipcMain, shell, dialog, powerSaveBlocker, Tray, Menu, nativeImage, screen } = electron;
+const { app, BaseWindow, BrowserWindow, session, desktopCapturer, ipcMain, shell, dialog, powerSaveBlocker, Tray, Menu, nativeImage, screen } = electron;
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -379,7 +379,7 @@ function createWindow() {
         height: 900,
         minWidth: 1024,
         minHeight: 680,
-        title: 'EdmaCam Pro 3.7.1 - Next-Gen Broadcast & Camera Suite',
+        title: 'EdmaCam Pro 3.7.4 - Next-Gen Broadcast & Camera Suite',
         icon: appIconPath,
         backgroundColor: '#07090e',
         show: true,
@@ -1154,8 +1154,8 @@ function computeSceneMenuBounds() {
     const isCollapsed = Boolean(floatingSceneMenuState.collapsed);
     const count = Math.max(1, (floatingSceneMenuState.scenes || []).length);
     const width = isCollapsed
-        ? Math.min(435, workArea.width - 32)
-        : Math.min(Math.max(720, Math.min(920, count * 145 + 310)), workArea.width - 32);
+        ? Math.min(545, workArea.width - 32)
+        : Math.min(Math.max(820, Math.min(960, count * 145 + 340)), workArea.width - 32);
     const height = isCollapsed ? 52 : (count > 4 ? 124 : 96);
 
     let x = workArea.x + Math.round((workArea.width - width) / 2);
@@ -1241,12 +1241,14 @@ function syncFloatingSceneMenuWindow() {
 }
 
 let lastSceneMicPayload = { level: 0, muted: false, active: false };
+let lastSceneSystemPayload = { status: 'off', level: 0, recording: false };
 ipcMain.on('sceneMenu:ready', () => {
     sceneMenuReady = true;
     if (sceneMenuWindow && !sceneMenuWindow.isDestroyed()) {
         try { sceneMenuWindow.setContentProtection(true); } catch (_) { }
         sceneMenuWindow.webContents.send('sceneMenu:updateState', floatingSceneMenuState);
         sceneMenuWindow.webContents.send('sceneMenu:micLevel', lastSceneMicPayload);
+        sceneMenuWindow.webContents.send('sceneMenu:systemLevel', lastSceneSystemPayload);
     }
 });
 
@@ -1266,9 +1268,25 @@ ipcMain.on('sceneMenu:micLevel', (event, payload) => {
     sceneMenuWindow.webContents.send('sceneMenu:micLevel', lastSceneMicPayload);
 });
 
+ipcMain.on('sceneMenu:systemLevel', (event, payload) => {
+    if (payload && typeof payload === 'object') {
+        lastSceneSystemPayload = payload;
+    }
+    if (!floatingSceneMenuState.enabled || !sceneMenuReady || !sceneMenuWindow || sceneMenuWindow.isDestroyed()) {
+        return;
+    }
+    sceneMenuWindow.webContents.send('sceneMenu:systemLevel', lastSceneSystemPayload);
+});
+
 ipcMain.on('sceneMenu:toggleMicMute', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('sceneMenu:toggleMicMute');
+    }
+});
+
+ipcMain.on('sceneMenu:toggleSystemAudio', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('sceneMenu:toggleSystemAudio');
     }
 });
 
@@ -1628,8 +1646,11 @@ function openScreenCropWindow(currentCrop) {
         console.error('Failed to load screen_crop.html:', err);
     });
 
+    syncCropDimWindows();
+
     screenCropWindow.on('closed', () => {
         screenCropWindow = null;
+        syncCropDimWindows();
     });
 }
 
@@ -1682,6 +1703,141 @@ ipcMain.on('screenCrop:close', () => {
     if (screenCropWindow && !screenCropWindow.isDestroyed()) {
         screenCropWindow.close();
     }
+});
+
+// ==================== UNRECORDED AREA DIM (CLICK-THROUGH, HIDDEN FROM RECORDING) ====================
+// Plain BaseWindow strips cover only what the safe zone leaves out: no renderer process, no per-frame
+// work, and nothing on top of the recorded area. The taskbar gets its own strips because Windows
+// raises it above other topmost windows whenever it is clicked, so those are re-raised on a timer.
+const CROP_DIM_OPACITY = 0.45;
+const CROP_DIM_TASKBAR_RAISE_MS = 1500;
+let cropDimState = { active: false, crop: null };
+let cropDimTaskbarTimer = null;
+const cropDimWindows = { desktop: [], taskbar: [] };
+
+function subtractRect(area, hole) {
+    const right = area.x + area.width;
+    const bottom = area.y + area.height;
+    const x1 = Math.min(right, Math.max(area.x, hole.x));
+    const y1 = Math.min(bottom, Math.max(area.y, hole.y));
+    const x2 = Math.min(right, Math.max(area.x, hole.x + hole.width));
+    const y2 = Math.min(bottom, Math.max(area.y, hole.y + hole.height));
+    if (x2 <= x1 || y2 <= y1) return area.width > 0 && area.height > 0 ? [{ ...area }] : [];
+    return [
+        { x: area.x, y: area.y, width: area.width, height: y1 - area.y },
+        { x: area.x, y: y2, width: area.width, height: bottom - y2 },
+        { x: area.x, y: y1, width: x1 - area.x, height: y2 - y1 },
+        { x: x2, y: y1, width: right - x2, height: y2 - y1 }
+    ].filter(r => r.width >= 4 && r.height >= 4); // thinner slivers are only crop rounding
+}
+
+function getCropDimRects(display, crop) {
+    const b = display.bounds;
+    const x = b.x + Math.round(crop.x * b.width);
+    const y = b.y + Math.round(crop.y * b.height);
+    const recorded = {
+        x,
+        y,
+        width: b.x + Math.round((crop.x + crop.w) * b.width) - x,
+        height: b.y + Math.round((crop.y + crop.h) * b.height) - y
+    };
+    const workArea = display.workArea || b;
+    return {
+        desktop: subtractRect(workArea, recorded),
+        taskbar: subtractRect(b, workArea).flatMap(r => subtractRect(r, recorded))
+    };
+}
+
+function createCropDimWindow(rect) {
+    const win = new BaseWindow({
+        ...rect,
+        frame: false,
+        thickFrame: false,
+        hasShadow: false,
+        backgroundColor: '#020617',
+        opacity: CROP_DIM_OPACITY,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        resizable: false,
+        movable: false,
+        focusable: false,
+        enableLargerThanScreen: true,
+        show: false
+    });
+    win.setIgnoreMouseEvents(true);
+    win.setContentProtection(true);
+    win.setAlwaysOnTop(true, 'screen-saver');
+    return win;
+}
+
+/** Returns true when a strip became visible, which puts it above the other topmost windows. */
+function placeCropDimStrips(windows, rects) {
+    let shown = false;
+    rects.forEach((rect, i) => {
+        if (!windows[i] || windows[i].isDestroyed()) windows[i] = createCropDimWindow(rect);
+        const win = windows[i];
+        win.setBounds(rect);
+        if (!win.isVisible()) {
+            win.showInactive();
+            // Same as the other overlays: bounds and capture exclusion are re-applied after show()
+            win.setBounds(rect);
+            win.setContentProtection(true);
+            shown = true;
+        }
+    });
+    windows.slice(rects.length).forEach((win) => {
+        if (!win.isDestroyed() && win.isVisible()) win.hide();
+    });
+    return shown;
+}
+
+function raiseCropDimTaskbarStrips() {
+    cropDimWindows.taskbar.forEach((win) => {
+        if (!win.isDestroyed() && win.isVisible()) win.moveTop();
+    });
+}
+
+function syncCropDimWindows() {
+    const editorOpen = Boolean(screenCropWindow && !screenCropWindow.isDestroyed());
+    const visible = Boolean(!isQuitting && cropDimState.active && cropDimState.crop && !editorOpen);
+    const rects = visible
+        ? getCropDimRects(getScreenCropTargetDisplay(), cropDimState.crop)
+        : { desktop: [], taskbar: [] };
+
+    const shownDesktop = placeCropDimStrips(cropDimWindows.desktop, rects.desktop);
+    const shownTaskbar = placeCropDimStrips(cropDimWindows.taskbar, rects.taskbar);
+    if (shownDesktop || shownTaskbar) {
+        // Keep EdmaCam's own floating windows readable above the dim
+        const floating = [pipWindow, sceneMenuWindow, prompterWindow, ...[...extraPipWindows.values()].map(e => e.win)];
+        floating.forEach((win) => {
+            if (win && !win.isDestroyed() && win.isVisible()) win.moveTop();
+        });
+    }
+
+    if (rects.taskbar.length > 0 && !cropDimTaskbarTimer) {
+        cropDimTaskbarTimer = setInterval(raiseCropDimTaskbarStrips, CROP_DIM_TASKBAR_RAISE_MS);
+    } else if (rects.taskbar.length === 0 && cropDimTaskbarTimer) {
+        clearInterval(cropDimTaskbarTimer);
+        cropDimTaskbarTimer = null;
+    }
+}
+
+function destroyCropDimWindows() {
+    clearInterval(cropDimTaskbarTimer);
+    cropDimTaskbarTimer = null;
+    [...cropDimWindows.desktop, ...cropDimWindows.taskbar].forEach((win) => {
+        if (!win.isDestroyed()) win.destroy();
+    });
+    cropDimWindows.desktop = [];
+    cropDimWindows.taskbar = [];
+}
+
+ipcMain.on('cropDim:updateState', (event, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    const c = payload.crop;
+    const validCrop = Boolean(c && [c.x, c.y, c.w, c.h].every(Number.isFinite));
+    cropDimState = { active: Boolean(payload.active && validCrop), crop: validCrop ? c : null };
+    syncCropDimWindows();
 });
 
 // ==================== SCREEN RING LIGHT OVERLAY (CLICK-THROUGH, HIDDEN FROM RECORDING) ====================
@@ -1886,7 +2042,7 @@ function createTray() {
         }
 
         updateTrayMenu();
-        appTray.setToolTip('EdmaCam Pro 3.7.1 - Salida edmacam PRO (30 FPS)');
+        appTray.setToolTip('EdmaCam Pro 3.7.4 - Salida edmacam PRO (30 FPS)');
 
         appTray.on('click', () => {
             focusMainWindow();
@@ -2492,8 +2648,17 @@ ipcMain.handle('mobile:setupUsbBridge', async (event) => {
         return { success: false, error: 'No se detectó ningún teléfono por USB. Conecta el cable y activa Depuración USB.', step: 'no_device' };
     }
 
-    const connectedDevice = devices.find(d => d.state === 'device');
+    const readyDevices = devices.filter(d => d.state === 'device');
+    const isWirelessAdb = (id) => id.includes(':') || id.includes('_adb-tls-connect');
+    const connectedDevice = readyDevices.find(d => !isWirelessAdb(d.id));
     if (!connectedDevice) {
+        if (readyDevices.length > 0) {
+            return {
+                success: false,
+                error: 'Solo se detectó ADB inalámbrico (' + readyDevices[0].id + '). Conecta el teléfono por cable USB para usar el túnel USB.',
+                step: 'no_device'
+            };
+        }
         const unauthorized = devices.find(d => d.state === 'unauthorized');
         if (unauthorized) {
             return { success: false, error: 'Teléfono detectado pero NO autorizado. Acepta el permiso de Depuración USB en la pantalla de tu celular.', step: 'unauthorized' };
@@ -2501,13 +2666,13 @@ ipcMain.handle('mobile:setupUsbBridge', async (event) => {
         return { success: false, error: 'Teléfono detectado pero en estado: ' + devices[0].state + '. Reconecta el cable USB.', step: 'bad_state' };
     }
 
-    // Step 2: Remove any stale forward and create fresh ADB port-forwarding
+    // Step 2: Remove any stale forward and create fresh ADB port-forwarding on the physical USB device
     await new Promise((resolve) => {
-        execFile(adbPath, ['forward', '--remove', 'tcp:8080'], { timeout: 4000, windowsHide: true }, () => resolve());
+        execFile(adbPath, ['-s', connectedDevice.id, 'forward', '--remove', 'tcp:8080'], { timeout: 4000, windowsHide: true }, () => resolve());
     });
 
     const forwardResult = await new Promise((resolve) => {
-        execFile(adbPath, ['forward', 'tcp:8080', 'tcp:8080'], { timeout: 6000, windowsHide: true }, (err) => {
+        execFile(adbPath, ['-s', connectedDevice.id, 'forward', 'tcp:8080', 'tcp:8080'], { timeout: 6000, windowsHide: true }, (err) => {
             if (err) {
                 resolve({ success: false, error: err.message });
             } else {
@@ -2522,7 +2687,7 @@ ipcMain.handle('mobile:setupUsbBridge', async (event) => {
 
     // Step 3: Try to launch EdmaCam Mobile on the phone if not already running
     await new Promise((resolve) => {
-        execFile(adbPath, ['shell', 'am', 'start', '-n', 'com.edmacam.camera/.MainActivity'], { timeout: 6000, windowsHide: true }, () => resolve());
+        execFile(adbPath, ['-s', connectedDevice.id, 'shell', 'am', 'start', '-n', 'com.edmacam.camera/.MainActivity'], { timeout: 6000, windowsHide: true }, () => resolve());
     });
 
     // Step 4: Verify the APK HTTP server is responding through the USB tunnel
@@ -2825,6 +2990,12 @@ let mjpegStreamToken = 0;
 let mjpegReconnectTimer = null;
 let previewBusy = false;
 let previewBusySince = 0;
+let pendingPreviewFrame = null; // newest frame received while the window was still drawing the previous one
+
+// Phone clock (elapsedRealtime, µs) minus PC clock (Date.now), used to turn capture times into PC time
+let phoneClockOffsetUs = null;
+let phoneClockSamples = [];
+let phoneClockTimer = null;
 
 const mobileBridgeState = {
     directOutput: false,
@@ -2897,16 +3068,14 @@ function stopMobileMjpegStream(sendStandby = false) {
         mjpegRequest = null;
     }
     previewBusy = false;
+    pendingPreviewFrame = null;
+    stopPhoneClockSync();
     if (sendStandby) {
         sendPacketToBridgeTcp(null, 255);
     }
 }
 
-function dispatchParsedMjpegFrame(jpegBuf, fpsState) {
-    if (mobileBridgeState.directOutput && mobileBridgeState.outputEnabled) {
-        sendPacketToBridgeTcp(jpegBuf, 0);
-    }
-
+function countMobileFrame(fpsState) {
     fpsState.count++;
     const now = Date.now();
     if (now - fpsState.lastTick >= 900) {
@@ -2917,15 +3086,81 @@ function dispatchParsedMjpegFrame(jpegBuf, fpsState) {
             mainWindow.webContents.send('mobile:stats', { fps });
         }
     }
+}
+
+function sendPreviewFrame(frame) {
+    previewBusy = true;
+    previewBusySince = Date.now();
+    pendingPreviewFrame = null;
+    mainWindow.webContents.send('mobile:frame', frame.jpegBuf, { captureEpochMs: phoneTimeToEpochMs(frame.captureUs) });
+}
+
+/** PC time (ms) at which the phone captured a frame, or null when it can't be known. */
+function phoneTimeToEpochMs(captureUs) {
+    if (!captureUs || phoneClockOffsetUs === null) return null;
+    return (captureUs - phoneClockOffsetUs) / 1000;
+}
+
+function stopPhoneClockSync() {
+    clearTimeout(phoneClockTimer);
+    phoneClockTimer = null;
+    phoneClockOffsetUs = null;
+    phoneClockSamples = [];
+}
+
+/** Estimates the phone-to-PC clock offset, trusting the sample with the shortest round trip. */
+function startPhoneClockSync(videoUrl, token) {
+    stopPhoneClockSync();
+    const clockUrl = new URL('/clock', videoUrl).toString();
+    let taken = 0;
+    const scheduleNext = () => {
+        if (token !== mjpegStreamToken || isQuitting) return;
+        phoneClockTimer = setTimeout(sample, taken < 8 ? 120 : 4000);
+    };
+    const sample = () => {
+        let sentAt = Date.now();
+        let finished = false;
+        const done = () => { if (!finished) { finished = true; scheduleNext(); } };
+        const req = http.get(clockUrl, { timeout: 2000 }, (res) => {
+            const receivedAt = Date.now();
+            let body = '';
+            res.on('data', (chunk) => { if (body.length < 512) body += chunk; });
+            res.on('end', () => {
+                if (token !== mjpegStreamToken) return;
+                const match = body.match(/"clockUs":(\d+)/);
+                if (!match) return; // older phone app without /clock
+                taken++;
+                phoneClockSamples.push({
+                    rtt: receivedAt - sentAt,
+                    at: receivedAt,
+                    offsetUs: Number(match[1]) - ((sentAt + receivedAt) / 2) * 1000
+                });
+                phoneClockSamples = phoneClockSamples.filter((s) => receivedAt - s.at < 60000);
+                phoneClockOffsetUs = phoneClockSamples.reduce((a, b) => (b.rtt < a.rtt ? b : a)).offsetUs;
+                done();
+            });
+            res.on('error', done);
+        });
+        req.on('socket', (socket) => socket.once('connect', () => { sentAt = Date.now(); }));
+        req.on('timeout', () => req.destroy());
+        req.on('error', done);
+    };
+    sample();
+}
+
+function dispatchParsedMjpegFrame(jpegBuf, fpsState, captureUs = 0) {
+    if (mobileBridgeState.directOutput && mobileBridgeState.outputEnabled) {
+        sendPacketToBridgeTcp(jpegBuf, 0);
+    }
+
+    countMobileFrame(fpsState);
 
     if (mainWindow && !mainWindow.isDestroyed()) {
-        if (previewBusy && (now - previewBusySince > 250)) {
-            previewBusy = false;
-        }
-        if (!previewBusy) {
-            previewBusy = true;
-            previewBusySince = now;
-            mainWindow.webContents.send('mobile:frame', jpegBuf);
+        const frame = { jpegBuf, captureUs };
+        if (previewBusy && Date.now() - previewBusySince <= 250) {
+            pendingPreviewFrame = frame;
+        } else {
+            sendPreviewFrame(frame);
         }
     }
 }
@@ -2939,6 +3174,7 @@ function startMobileMjpegStream(videoUrl) {
     const token = mjpegStreamToken;
     mjpegActiveUrl = safeUrl;
     ensureBridgeTcpSocket();
+    startPhoneClockSync(safeUrl, token);
 
     return new Promise((resolve) => {
         let settled = false;
@@ -2972,6 +3208,7 @@ function startMobileMjpegStream(videoUrl) {
 
                 let acc = Buffer.alloc(0);
                 let expectedLen = -1;
+                let captureUs = 0;
                 const fpsState = { count: 0, lastTick: Date.now() };
                 const soiMarker = Buffer.from([0xff, 0xd8]);
                 const eoiMarker = Buffer.from([0xff, 0xd9]);
@@ -3006,6 +3243,8 @@ function startMobileMjpegStream(videoUrl) {
 
                             const headerText = acc.subarray(0, hdrEnd).toString('latin1');
                             const match = headerText.match(/Content-Length:\s*(\d+)/i);
+                            const captureMatch = headerText.match(/X-Capture-Us:\s*(\d+)/i);
+                            captureUs = captureMatch ? Number(captureMatch[1]) : 0;
                             if (match) {
                                 expectedLen = parseInt(match[1], 10);
                                 acc = acc.subarray(hdrEnd + 4);
@@ -3021,7 +3260,7 @@ function startMobileMjpegStream(videoUrl) {
                             acc = acc.subarray(expectedLen);
                             expectedLen = -1;
                             if (!settled) finish({ success: true });
-                            dispatchParsedMjpegFrame(frame, fpsState);
+                            dispatchParsedMjpegFrame(frame, fpsState, captureUs);
                         }
                     }
                 });
@@ -3065,7 +3304,184 @@ function startMobileMjpegStream(videoUrl) {
     });
 }
 
-ipcMain.handle('mobile:startStream', async (_, url) => startMobileMjpegStream(url));
+// ==================== H.264 FROM THE PHONE (EdmaCam Mobile 1.7+) ====================
+// Packet: 32-byte big-endian header (see StreamServer.java) + Annex B access unit.
+const H264_CONTENT_TYPE = 'application/x-edmacam-h264';
+const H264_HEADER_BYTES = 32;
+const H264_MAGIC = 0x45483634;
+const H264_KEY = 1;
+const H264_HEARTBEAT = 3;
+const H264_MAX_PACKET_BYTES = 8 * 1024 * 1024;
+const H264_FIRST_FRAME_TIMEOUT_MS = 6000;
+
+function createH264PacketParser(onPacket) {
+    let chunks = [];
+    let buffered = 0;
+    let header = null;
+
+    const take = (size) => {
+        const joined = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, buffered);
+        const rest = joined.subarray(size);
+        chunks = rest.length ? [rest] : [];
+        buffered = rest.length;
+        return joined.subarray(0, size);
+    };
+
+    return (chunk) => {
+        chunks.push(chunk);
+        buffered += chunk.length;
+        for (;;) {
+            if (!header) {
+                if (buffered < H264_HEADER_BYTES) return;
+                const h = take(H264_HEADER_BYTES);
+                header = {
+                    type: h.readUInt8(4),
+                    mirror: (h.readUInt8(5) & 1) === 1,
+                    rotation: h.readUInt16BE(6),
+                    length: h.readUInt32BE(8),
+                    width: h.readUInt16BE(12),
+                    height: h.readUInt16BE(14),
+                    captureUs: Number(h.readBigInt64BE(16))
+                };
+                if (h.readUInt32BE(0) !== H264_MAGIC || header.length > H264_MAX_PACKET_BYTES) {
+                    throw new Error('Flujo H.264 no válido');
+                }
+            }
+            if (buffered < header.length) return;
+            const packet = header;
+            header = null;
+            packet.data = packet.length ? take(packet.length) : null;
+            onPacket(packet);
+        }
+    };
+}
+
+/** Resolves with success only after the first key frame, so the caller can still choose JPEG. */
+function startMobileH264Stream(videoUrl) {
+    const safeUrl = sanitizeStreamUrl(videoUrl);
+    if (!safeUrl) return Promise.resolve({ success: false, error: 'URL de cámara no válida (solo http/https)' });
+    stopMobileMjpegStream(false);
+    const token = mjpegStreamToken;
+    mjpegActiveUrl = safeUrl;
+    const h264Url = new URL('/h264', safeUrl).toString();
+    const fpsState = { count: 0, lastTick: Date.now() };
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(firstFrameTimer);
+            resolve(result);
+        };
+        const firstFrameTimer = setTimeout(() => {
+            finish({ success: false, error: 'Sin video H.264' });
+        }, H264_FIRST_FRAME_TIMEOUT_MS);
+
+        const connect = () => {
+            let ended = false;
+            let gotVideo = false;
+            const onEnd = (reason) => {
+                if (ended) return;
+                ended = true;
+                req.destroy();
+                if (token !== mjpegStreamToken || isQuitting) {
+                    finish({ success: false, error: 'Cancelado' });
+                } else if (!settled) {
+                    finish({ success: false, error: reason });
+                } else if (gotVideo) {
+                    mjpegReconnectTimer = setTimeout(connect, 650);
+                } else {
+                    // H.264 stopped working: negotiate again, falling back to JPEG
+                    restartPhoneStream(safeUrl, token);
+                }
+            };
+            const req = http.get(h264Url, { timeout: 6000 }, (res) => {
+                const type = String(res.headers['content-type'] || '');
+                if (res.statusCode !== 200 || !type.startsWith(H264_CONTENT_TYPE)) {
+                    onEnd('La app del teléfono no ofrece H.264');
+                    return;
+                }
+                mjpegResponse = res;
+                try { res.socket.setNoDelay(true); } catch (_) { }
+                const parse = createH264PacketParser((packet) => {
+                    if (packet.type === H264_HEARTBEAT) return;
+                    const key = packet.type === H264_KEY;
+                    if (!gotVideo) {
+                        if (!key) return;
+                        gotVideo = true;
+                        startPhoneClockSyncOnce();
+                        finish({ success: true, codec: 'h264' });
+                    }
+                    countMobileFrame(fpsState);
+                    if (!mainWindow || mainWindow.isDestroyed()) return;
+                    mainWindow.webContents.send('mobile:h264', {
+                        key,
+                        data: packet.data,
+                        width: packet.width,
+                        height: packet.height,
+                        rotation: packet.rotation,
+                        mirror: packet.mirror,
+                        captureEpochMs: phoneTimeToEpochMs(packet.captureUs)
+                    });
+                });
+                res.on('data', (chunk) => {
+                    if (token !== mjpegStreamToken || ended) return;
+                    try { parse(chunk); } catch (err) { onEnd(err.message); }
+                });
+                res.on('end', () => onEnd('El teléfono cerró el video H.264'));
+                res.on('error', (err) => onEnd(err.message));
+            });
+            mjpegRequest = req;
+            req.on('timeout', () => onEnd('Tiempo de espera agotado'));
+            req.on('error', (err) => onEnd(err.message));
+        };
+
+        let clockStarted = false;
+        const startPhoneClockSyncOnce = () => {
+            if (clockStarted) return;
+            clockStarted = true;
+            startPhoneClockSync(safeUrl, token);
+        };
+
+        connect();
+    });
+}
+
+function restartPhoneStream(url, token) {
+    const attempt = async () => {
+        if (token !== mjpegStreamToken || isQuitting) return;
+        const res = await startMobileStream(url, true);
+        if (res.success) {
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mobile:codec', res.codec);
+            return;
+        }
+        token = mjpegStreamToken;
+        if (mjpegActiveUrl === url) mjpegReconnectTimer = setTimeout(attempt, 1500);
+    };
+    mjpegReconnectTimer = setTimeout(attempt, 800);
+}
+
+async function startMobileStream(url, allowH264) {
+    if (allowH264) {
+        const token = mjpegStreamToken + 1; // the token startMobileH264Stream is about to take
+        const res = await startMobileH264Stream(url);
+        if (res.success || token !== mjpegStreamToken) return res;
+        console.log('Teléfono sin H.264, se usa JPEG:', res.error);
+    }
+    const res = await startMobileMjpegStream(url);
+    return res.success ? { ...res, codec: 'mjpeg' } : res;
+}
+
+function requestPhoneKeyFrame() {
+    if (!mjpegActiveUrl) return;
+    const req = http.get(new URL('/control?action=keyframe', mjpegActiveUrl).toString(), { timeout: 2000 }, (res) => res.resume());
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => { });
+}
+
+ipcMain.handle('mobile:startStream', async (_, url, options) => startMobileStream(url, Boolean(options?.h264)));
+ipcMain.on('mobile:requestKeyFrame', requestPhoneKeyFrame);
 ipcMain.handle('mobile:stopStream', async (_, sendStandby = false) => {
     stopMobileMjpegStream(Boolean(sendStandby));
     return { success: true };
@@ -3091,6 +3507,9 @@ ipcMain.on('mobile:setTransform', (_, cfg) => {
 });
 ipcMain.on('mobile:previewAck', () => {
     previewBusy = false;
+    if (pendingPreviewFrame && mainWindow && !mainWindow.isDestroyed()) {
+        sendPreviewFrame(pendingPreviewFrame);
+    }
 });
 
 // ==================== AUTO-DISCOVERY UDP ENGINE FOR MOBILE PHONE ====================
@@ -3170,6 +3589,10 @@ app.whenReady().then(() => {
     }
     startStreamBridgeInternal();
 
+    ['display-metrics-changed', 'display-added', 'display-removed'].forEach((name) => {
+        screen.on(name, syncCropDimWindows);
+    });
+
     app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) {
             createWindow();
@@ -3215,6 +3638,7 @@ app.on('before-quit', () => {
         try { screenCropWindow.destroy(); } catch (_) { }
         screenCropWindow = null;
     }
+    destroyCropDimWindows();
     if (ringLightWindow && !ringLightWindow.isDestroyed()) {
         try { ringLightWindow.destroy(); } catch (_) { }
         ringLightWindow = null;

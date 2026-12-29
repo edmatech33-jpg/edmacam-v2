@@ -44,6 +44,12 @@ const state = {
     micMonitorEnabled: false,
     micMonitorVolume: 60,
     micDelayMs: 0,
+    phoneMicDelayMs: 120,       // used instead of micDelayMs while the phone is the camera
+    phoneMicDelayAuto: true,    // follow the measured phone delay when the phone app reports it
+    phoneVideoDelayMs: null,    // measured capture-to-screen delay, null when unknown
+    phoneForceMjpeg: false,     // prefer classic MJPEG over H.264 for diagnostics / compatibility
+    mobileCodec: null,          // 'h264' | 'mjpeg'
+    activeIpCameraUrl: '',      // actual URL currently streaming (USB localhost vs Wi-Fi IP)
     micEqPreset: 'natural',
     micEqLow: 0,
     micEqMid: 0,
@@ -85,6 +91,7 @@ const state = {
     systemAudioStream: null,
     systemAudioSourceNode: null,
     systemAudioGain: null,
+    systemAudioOutput: null,
     systemAudioAnalyser: null,
     systemAudioVolume: 80,
     systemAudioSource: 'loopback',
@@ -111,8 +118,7 @@ const state = {
     emojiAutoTrack: true,
     emojiLipSync: true,
     lipSyncLevel: 0,
-    detectedFace: null, // target { x, y, width, height, angle, lastSeen }
-    faceCurrent: null,  // smoothed { x, y, width, height, angle }
+    faceCurrent: null,  // where the mask is drawn, in frame heights { x, y, size, angle }
 
     // Canvas & Render Loop
     animFrameId: null,
@@ -271,7 +277,8 @@ const state = {
     discoveredIpCameras: [],
     multiCamEnabled: false,
     activeExtraCameras: [],
-    screenCrop: { enabled: false, x: 0, y: 0, w: 1, h: 1 }
+    screenCrop: { enabled: false, x: 0, y: 0, w: 1, h: 1 },
+    screenCropDim: true
 };
 
 // Offscreen canvas for high-accuracy, zero-lag AI inference
@@ -279,6 +286,13 @@ const aiInputCanvas = document.createElement('canvas');
 aiInputCanvas.width = 320;
 aiInputCanvas.height = 180;
 const aiInputCtx = aiInputCanvas.getContext('2d', { willReadFrequently: true });
+
+// Square crop around the face that the face detector looks at (see faceTracker.js)
+const faceTracker = window.FaceTracker.createTracker();
+const faceInputCanvas = document.createElement('canvas');
+faceInputCanvas.width = 192;
+faceInputCanvas.height = 192;
+const faceInputCtx = faceInputCanvas.getContext('2d', { willReadFrequently: true });
 
 // Downscaled canvas for GPU-accelerated mask feathering & edge anti-aliasing (<0.1ms vs 25ms at 1080p)
 const smoothMaskCanvas = document.createElement('canvas');
@@ -491,6 +505,7 @@ function cacheDOMElements() {
     DOM.pipRecModeSeparateBtn = document.getElementById('pipRecModeSeparateBtn');
     DOM.nativePipBtn = document.getElementById('nativePipBtn');
     DOM.screenCropToggle = document.getElementById('screenCropToggle');
+    DOM.screenCropDimToggle = document.getElementById('screenCropDimToggle');
     DOM.screenCropSubtitle = document.getElementById('screenCropSubtitle');
     DOM.screenCropActions = document.getElementById('screenCropActions');
     DOM.openScreenCropBtn = document.getElementById('openScreenCropBtn');
@@ -575,6 +590,8 @@ function cacheDOMElements() {
     DOM.micMonitorVolBadge = document.getElementById('micMonitorVolBadge');
     DOM.micDelaySlider = document.getElementById('micDelaySlider');
     DOM.micDelayBadge = document.getElementById('micDelayBadge');
+    DOM.phoneMicDelayAutoToggle = document.getElementById('phoneMicDelayAutoToggle');
+    DOM.phoneMicDelayStatus = document.getElementById('phoneMicDelayStatus');
     DOM.micEqPresetBtns = document.querySelectorAll('.eq-preset-btn');
     DOM.micEqLowSlider = document.getElementById('micEqLowSlider');
     DOM.micEqLowBadge = document.getElementById('micEqLowBadge');
@@ -623,6 +640,8 @@ function cacheDOMElements() {
     DOM.ipCamControls = document.getElementById('ipCamControls');
     DOM.ipCamUrlInput = document.getElementById('ipCamUrlInput');
     DOM.connectIpCamBtn = document.getElementById('connectIpCamBtn');
+    DOM.phoneForceMjpegToggle = document.getElementById('phoneForceMjpegToggle');
+    DOM.phoneCodecStatus = document.getElementById('phoneCodecStatus');
     DOM.resQualitySelect = document.getElementById('resQualitySelect');
     DOM.hudResTag = document.getElementById('hudResTag');
     DOM.transformTargetMainBtn = document.getElementById('transformTargetMainBtn');
@@ -822,6 +841,80 @@ async function initAudioEngine() {
     }
 }
 
+// ==================== VOICE DELAY (LIP SYNC) ====================
+// The phone's picture arrives later than the PC microphone, so its delay is kept apart from
+// the one used with normal webcams.
+const PHONE_DELAY_SAMPLES = 45;
+const PHONE_DELAY_MIN_CHANGE_MS = 20;
+const PHONE_DELAY_MIN_CHANGE_RECORDING_MS = 60; // moving the delay is audible, so avoid it mid-recording
+let phoneDelaySamples = [];
+
+function isPhoneDelayAutomatic() {
+    return Boolean(state.isIpCamera && state.phoneMicDelayAuto && state.phoneVideoDelayMs !== null);
+}
+
+function getEffectiveMicDelayMs() {
+    if (!state.isIpCamera) return Number(state.micDelayMs) || 0;
+    return isPhoneDelayAutomatic() ? state.phoneVideoDelayMs : (Number(state.phoneMicDelayMs) || 0);
+}
+
+function syncMicDelayUI() {
+    const ms = Math.round(getEffectiveMicDelayMs());
+    if (DOM.micDelaySlider) DOM.micDelaySlider.value = String(ms);
+    if (DOM.micDelayBadge) DOM.micDelayBadge.textContent = isPhoneDelayAutomatic() ? `${ms} ms (auto)` : `${ms} ms`;
+    if (DOM.phoneMicDelayAutoToggle) DOM.phoneMicDelayAutoToggle.checked = state.phoneMicDelayAuto;
+    if (DOM.phoneMicDelayStatus) {
+        DOM.phoneMicDelayStatus.textContent = (state.isIpCamera && state.phoneVideoDelayMs === null)
+            ? 'Sin medición: actualiza la app del teléfono a la 1.7 o ajusta el valor a mano'
+            : 'Mide el retraso de la cámara del teléfono y ajusta tu voz sola';
+    }
+}
+
+function syncPhoneCodecUI() {
+    if (DOM.phoneForceMjpegToggle) DOM.phoneForceMjpegToggle.checked = Boolean(state.phoneForceMjpeg);
+    if (!DOM.phoneCodecStatus) return;
+    if (state.isIpCamera && state.isCameraRunning && state.mobileCodec === 'h264') {
+        DOM.phoneCodecStatus.textContent = 'Activo: H.264 (hardware) — activa esto para cambiar a MJPEG';
+    } else if (state.isIpCamera && state.isCameraRunning && state.mobileCodec === 'mjpeg') {
+        DOM.phoneCodecStatus.textContent = state.phoneForceMjpeg
+            ? 'Activo: MJPEG (modo compatible forzado)'
+            : (phoneH264Disabled
+                ? 'Activo: MJPEG (respaldo tras fallo de H.264 en este PC)'
+                : 'Activo: MJPEG (compatible)');
+    } else if (state.phoneForceMjpeg) {
+        DOM.phoneCodecStatus.textContent = 'Modo compatible activo: se usará MJPEG al conectar';
+    } else {
+        DOM.phoneCodecStatus.textContent = 'Si hay lag o desfase con H.264, actívalo para usar MJPEG';
+    }
+}
+
+function resetPhoneVideoDelay() {
+    phoneDelaySamples = [];
+    state.phoneVideoDelayMs = null;
+    syncMicDelayUI();
+    applyMicProcessingSettings();
+}
+
+/** Call when a phone frame has just been drawn. */
+function trackPhoneVideoDelay(captureEpochMs) {
+    if (!Number.isFinite(captureEpochMs)) return;
+    const delay = Date.now() - captureEpochMs;
+    if (delay < 0 || delay > 2000) return;
+    phoneDelaySamples.push(delay);
+    if (phoneDelaySamples.length < PHONE_DELAY_SAMPLES) return;
+    const median = phoneDelaySamples.sort((a, b) => a - b)[PHONE_DELAY_SAMPLES >> 1];
+    phoneDelaySamples = [];
+
+    // The microphone has its own small capture delay, which already covers part of the gap
+    const micLatencyMs = (Number(state.micStream?.getAudioTracks?.()[0]?.getSettings?.().latency) || 0.01) * 1000;
+    const next = Math.max(0, Math.min(450, Math.round(median - micLatencyMs)));
+    const minChange = state.isRecording ? PHONE_DELAY_MIN_CHANGE_RECORDING_MS : PHONE_DELAY_MIN_CHANGE_MS;
+    if (state.phoneVideoDelayMs !== null && Math.abs(next - state.phoneVideoDelayMs) < minChange) return;
+    state.phoneVideoDelayMs = next;
+    syncMicDelayUI();
+    applyMicProcessingSettings();
+}
+
 function applyMicProcessingSettings() {
     if (!state.audioCtx) return;
     const now = state.audioCtx.currentTime;
@@ -901,7 +994,7 @@ function applyMicProcessingSettings() {
         }
     }
     if (state.micDelayNode) {
-        const delaySec = Math.max(0, Math.min(0.45, (Number(state.micDelayMs) || 0) / 1000));
+        const delaySec = Math.max(0, Math.min(0.45, getEffectiveMicDelayMs() / 1000));
         state.micDelayNode.delayTime.setTargetAtTime(delaySec, now, 0.015);
     }
     if (state.micLimiterNode) {
@@ -1151,6 +1244,33 @@ async function setupMicrophone(preferredDeviceId = null) {
 }
 
 // ==================== SYSTEM & EXTERNAL AUDIO CAPTURE (PC / VIDEOS / REDES) ====================
+// The recording volume goes up to 400%, so a peak limiter follows it to keep loud videos from clipping.
+const SYSTEM_LIMITER_THRESHOLD_DB = -3;
+const SYSTEM_LIMITER_RATIO = 20;
+
+/** Builds gain -> limiter -> output once; `systemAudioOutput` is the PC sound exactly as it is recorded. */
+function ensureSystemAudioChain() {
+    if (state.systemAudioGain) return;
+    const ctx = state.audioCtx;
+    state.systemAudioGain = ctx.createGain();
+
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = SYSTEM_LIMITER_THRESHOLD_DB;
+    limiter.knee.value = 0;
+    limiter.ratio.value = SYSTEM_LIMITER_RATIO;
+    limiter.attack.value = 0.001;
+    limiter.release.value = 0.15;
+
+    // DynamicsCompressorNode always adds makeup gain (0.6 of the full-range reduction); undo it so
+    // sound below the threshold keeps the level chosen on the slider.
+    const makeupDb = -SYSTEM_LIMITER_THRESHOLD_DB * (1 - 1 / SYSTEM_LIMITER_RATIO) * 0.6;
+    state.systemAudioOutput = ctx.createGain();
+    state.systemAudioOutput.gain.value = Math.pow(10, -makeupDb / 20);
+
+    state.systemAudioGain.connect(limiter);
+    limiter.connect(state.systemAudioOutput);
+}
+
 function attachSystemAudioTrack(audioTrack) {
     if (!audioTrack) return;
     if (!state.audioCtx) initAudioEngine();
@@ -1166,9 +1286,7 @@ function attachSystemAudioTrack(audioTrack) {
         state.systemAudioStream = stream;
         state.systemAudioSourceNode = state.audioCtx.createMediaStreamSource(stream);
 
-        if (!state.systemAudioGain) {
-            state.systemAudioGain = state.audioCtx.createGain();
-        }
+        ensureSystemAudioChain();
         state.systemAudioGain.gain.setValueAtTime((state.systemAudioVolume / 100), state.audioCtx.currentTime);
         state.systemAudioSourceNode.connect(state.systemAudioGain);
 
@@ -1176,7 +1294,7 @@ function attachSystemAudioTrack(audioTrack) {
         if (!state.recAudioDestination) {
             state.recAudioDestination = state.audioCtx.createMediaStreamDestination();
         }
-        state.systemAudioGain.connect(state.recAudioDestination);
+        state.systemAudioOutput.connect(state.recAudioDestination);
 
         // Analizador dedicado para la barra de nivel del audio del PC / videos
         if (!state.systemAudioAnalyser) {
@@ -1184,7 +1302,7 @@ function attachSystemAudioTrack(audioTrack) {
             state.systemAudioAnalyser.fftSize = 256;
             state.systemAudioAnalyser.smoothingTimeConstant = 0.25;
         }
-        state.systemAudioGain.connect(state.systemAudioAnalyser);
+        state.systemAudioOutput.connect(state.systemAudioAnalyser);
 
         // Bombeo continuo en segundo plano a ganancia 0 para mantener despierto el reloj PCM de HDMI/AMD
         if (!state.silentDummyGain) {
@@ -1192,7 +1310,7 @@ function attachSystemAudioTrack(audioTrack) {
             state.silentDummyGain.gain.value = 0.0;
             state.silentDummyGain.connect(state.audioCtx.destination);
         }
-        state.systemAudioGain.connect(state.silentDummyGain);
+        state.systemAudioOutput.connect(state.silentDummyGain);
 
         state.isSystemAudioActive = true;
         if (DOM.systemAudioToggle) DOM.systemAudioToggle.checked = true;
@@ -1223,7 +1341,7 @@ async function startSystemAudioCapture() {
 
         // Si la pantalla compartida ya está corriendo y contiene pista de audio, utilizarla directamente
         if (state.isScreenSharing && state.screenStream) {
-            const screenTracks = state.screenStream.getAudioTracks();
+            const screenTracks = state.screenStream.getAudioTracks().filter(t => t.readyState === 'live');
             if (screenTracks.length > 0) {
                 attachSystemAudioTrack(screenTracks[0]);
                 showToast('🔊 Audio de pantalla / videos activo', 'fa-volume-high');
@@ -1280,7 +1398,12 @@ function stopSystemAudioCapture(silent = false) {
         state.systemLoopbackDispStream = null;
     }
     if (state.systemAudioStream) {
-        try { state.systemAudioStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        try {
+            const sharedScreenTracks = new Set(state.screenStream ? state.screenStream.getAudioTracks() : []);
+            state.systemAudioStream.getTracks().forEach((t) => {
+                if (!sharedScreenTracks.has(t)) t.stop();
+            });
+        } catch (_) {}
         state.systemAudioStream = null;
     }
     if (state.systemAudioSourceNode) {
@@ -1292,6 +1415,66 @@ function stopSystemAudioCapture(silent = false) {
     if (DOM.systemVuBarFill) DOM.systemVuBarFill.style.width = '0%';
     if (DOM.systemVuLevelText) DOM.systemVuLevelText.textContent = '0%';
     if (!silent) showToast('Audio del sistema desactivado');
+}
+
+// Below this level the loopback is treated as silent; digital silence is exactly 0.
+const SYSTEM_AUDIO_SIGNAL_FLOOR = 0.0005;
+// Keep showing "signal" through short gaps between words or songs.
+const SYSTEM_AUDIO_SILENCE_HOLD_MS = 1200;
+let systemAudioMeterBuf = null;
+let systemAudioLastSignalAt = -Infinity;
+
+/** True only while the running recorder holds the live track that carries the PC sound. */
+function isSystemAudioReachingRecorder() {
+    if (state.mediaRecorder?.state !== 'recording') return false;
+    const mixTrack = state.recAudioDestination?.stream.getAudioTracks()[0];
+    return Boolean(mixTrack?.readyState === 'live' && state.mediaRecorder.stream.getTracks().includes(mixTrack));
+}
+
+/**
+ * PC sound as it enters the recording mix (after volume and ducking), for the floating menu.
+ * status: 'off' | 'lost' | 'zero' (volume at 0) | 'silent' | 'signal'
+ */
+function readSystemAudioMeter(now) {
+    const result = { status: 'off', level: 0, recording: false };
+    if (!state.isSystemAudioActive) return result;
+
+    const recorderRunning = state.mediaRecorder?.state === 'recording';
+    const reachesRecorder = isSystemAudioReachingRecorder();
+    const captureAlive = Boolean(
+        state.systemAudioSourceNode
+        && state.systemAudioAnalyser
+        && state.audioCtx?.state === 'running'
+        && state.systemAudioStream?.getAudioTracks()[0]?.readyState === 'live'
+    );
+    if (!captureAlive || (recorderRunning && !reachesRecorder)) {
+        result.status = 'lost';
+        return result;
+    }
+    result.recording = reachesRecorder;
+    if (Number(state.systemAudioVolume) === 0) {
+        result.status = 'zero';
+        return result;
+    }
+
+    if (!systemAudioMeterBuf || systemAudioMeterBuf.length !== state.systemAudioAnalyser.fftSize) {
+        systemAudioMeterBuf = new Float32Array(state.systemAudioAnalyser.fftSize);
+    }
+    state.systemAudioAnalyser.getFloatTimeDomainData(systemAudioMeterBuf);
+    let sumSquares = 0;
+    let peak = 0;
+    for (let i = 0; i < systemAudioMeterBuf.length; i++) {
+        const sample = systemAudioMeterBuf[i];
+        peak = Math.max(peak, Math.abs(sample));
+        sumSquares += sample * sample;
+    }
+    if (peak > SYSTEM_AUDIO_SIGNAL_FLOOR) {
+        systemAudioLastSignalAt = now;
+        const energy = (Math.sqrt(sumSquares / systemAudioMeterBuf.length) * 0.7) + (peak * 0.3);
+        result.level = Math.min(100, Math.round(Math.pow(energy * 3.0, 0.72) * 100));
+    }
+    result.status = (now - systemAudioLastSignalAt) <= SYSTEM_AUDIO_SILENCE_HOLD_MS ? 'signal' : 'silent';
+    return result;
 }
 
 let micDspIntervalId = null;
@@ -1329,6 +1512,9 @@ function startVUMeterLoop() {
     let lastFloatMicSentLevel = -1;
     let lastFloatMicSentMuted = null;
     let lastFloatMicSentActive = null;
+    let lastFloatSysReadAt = 0;
+    let lastFloatSysSentAt = 0;
+    let lastFloatSysSentKey = '';
 
     // Background-safe DSP loop (25ms interval): NEVER freezes when main window is minimized/occluded during PiP+Desktop recording
     if (micDspIntervalId) clearInterval(micDspIntervalId);
@@ -1386,6 +1572,18 @@ function startVUMeterLoop() {
                     muted: micMuted,
                     active: micActive
                 });
+            }
+        }
+
+        if (state.floatingSceneMenuEnabled && window.electronAPI?.sendFloatingSceneSystemLevel && (now - lastFloatSysReadAt) >= 55) {
+            lastFloatSysReadAt = now;
+            const meter = readSystemAudioMeter(now);
+            const key = `${meter.status}|${meter.level}|${meter.recording}`;
+            // The slow repeat refreshes a menu window that was opened again
+            if (key !== lastFloatSysSentKey || (now - lastFloatSysSentAt) >= 1000) {
+                lastFloatSysSentKey = key;
+                lastFloatSysSentAt = now;
+                window.electronAPI.sendFloatingSceneSystemLevel(meter);
             }
         }
 
@@ -1884,84 +2082,47 @@ async function initFaceDetector() {
     });
 }
 
+let faceSearchArea = null;
+let faceSearchFrameAt = 0;
+
+/** Copies to the detector's canvas the part of the camera frame where the face should be. */
+function drawFaceSearchArea(videoSource) {
+    const frameW = DOM.outputCanvas.width || 1280;
+    const frameH = DOM.outputCanvas.height || 720;
+    const inputSize = faceInputCanvas.width;
+    faceSearchFrameAt = getCameraFrameTime();
+    faceSearchArea = faceTracker.searchArea(faceSearchFrameAt, frameW / frameH);
+
+    const scale = inputSize / (faceSearchArea.side * frameH);
+    faceInputCtx.setTransform(1, 0, 0, 1, 0, 0);
+    faceInputCtx.fillStyle = '#000';
+    faceInputCtx.fillRect(0, 0, inputSize, inputSize);
+    faceInputCtx.translate(inputSize / 2, inputSize / 2);
+    faceInputCtx.scale(scale, scale);
+    faceInputCtx.rotate(-faceSearchArea.angle);
+    faceInputCtx.translate(-faceSearchArea.x * frameH, -faceSearchArea.y * frameH);
+    drawVideoCover(faceInputCtx, videoSource, 0, 0, frameW, frameH);
+}
+
 function onFaceDetectionResults(results) {
-    if (!results || !results.detections || results.detections.length === 0) {
+    if (!faceSearchArea) return;
+    const faces = (results?.detections || [])
+        .map(d => window.FaceTracker.fromSearchArea(faceSearchArea, d))
+        .filter(Boolean);
+    if (faces.length === 0) {
+        faceTracker.miss();
         return;
     }
 
-    // Pick detection closest to previous tracked face (or first if none) to avoid multi-face jumps
-    let det = results.detections[0];
-    if (results.detections.length > 1 && state.detectedFace) {
-        let bestScore = Infinity;
-        for (const candidate of results.detections) {
-            const b = candidate?.boundingBox;
-            if (!b) continue;
-            const cx = typeof b.xCenter === 'number' ? b.xCenter : ((b.xMin || 0) + (b.width || 0.25) / 2);
-            const cy = typeof b.yCenter === 'number' ? b.yCenter : ((b.yMin || 0) + (b.height || 0.25) / 2);
-            const d = Math.hypot(cx - state.detectedFace.normX, cy - state.detectedFace.normY);
-            if (d < bestScore) {
-                bestScore = d;
-                det = candidate;
-            }
-        }
-    }
-    const box = det?.boundingBox;
-    if (!box) return;
-
-    const canvasW = DOM.outputCanvas.width || 1280;
-    const canvasH = DOM.outputCanvas.height || 720;
-
-    // Support both boundingBox representations: { xCenter, yCenter } and { xMin, yMin }
-    const normW = typeof box.width === 'number' ? box.width : 0.25;
-    const normH = typeof box.height === 'number' ? box.height : 0.25;
-    let normX = 0.5;
-    if (typeof box.xCenter === 'number') {
-        normX = box.xCenter;
-    } else if (typeof box.xMin === 'number') {
-        normX = box.xMin + normW / 2;
-    }
-    let normY = 0.38;
-    if (typeof box.yCenter === 'number') {
-        normY = box.yCenter;
-    } else if (typeof box.yMin === 'number') {
-        normY = box.yMin + normH / 2;
-    }
-
-    // Face Center in outputCanvas pixel space
-    const faceX = normX * canvasW;
-    const faceY = normY * canvasH;
-    const faceW = normW * canvasW;
-    const faceH = normH * canvasH;
-
-    // Head tilt angle calculation (from eye landmarks)
-    let angleRad = state.detectedFace?.angle || 0;
-    const landmarks = det.landmarks;
-    if (landmarks && landmarks.length >= 2) {
-        const rightEye = landmarks[0];
-        const leftEye = landmarks[1];
-        if (rightEye && leftEye && typeof rightEye.x === 'number' && typeof leftEye.x === 'number') {
-            const dX = (leftEye.x - rightEye.x) * canvasW;
-            const dY = (leftEye.y - rightEye.y) * canvasH;
-            if (Math.hypot(dX, dY) > 4) {
-                angleRad = Math.max(-0.85, Math.min(0.85, Math.atan2(dY, dX)));
-            }
-        }
-    }
-
-    state.detectedFace = {
-        normX: normX,
-        normY: normY,
-        normW: normW,
-        normH: normH,
-        x: faceX,
-        y: faceY,
-        width: faceW,
-        height: faceH,
-        angle: angleRad,
-        lastSeen: performance.now()
-    };
+    // With several faces, stay with the one closest to the face being followed
+    const previous = faceTracker.at(faceSearchFrameAt);
+    const distance = (f) => Math.hypot(f.x - previous.x, f.y - previous.y);
+    const face = previous ? faces.reduce((a, b) => (distance(b) < distance(a) ? b : a)) : faces[0];
+    faceTracker.push(face, faceSearchFrameAt);
 
     if (state.centerStageEnabled) {
+        const normX = face.x * (DOM.outputCanvas.height || 720) / (DOM.outputCanvas.width || 1280);
+        const normY = face.y;
         const effZoom = Math.max(1.32, state.zoom || 1.0);
         const maxPan = Math.max(0, 0.5 - (0.5 / effZoom));
         const targetPanX = Math.max(-maxPan, Math.min(maxPan, 0.5 - normX));
@@ -1979,6 +2140,17 @@ function onFaceDetectionResults(results) {
 // ==================== DECOUPLED ADAPTIVE BACKGROUND AI (ZERO CAMERA LAG) ====================
 let aiLoopTimer = null;
 let lastAiCameraSeq = -1;
+let faceAiCostMs = 10;
+const FACE_AI_MIN_INTERVAL_MS = 28;  // follows every frame of a 30 FPS camera
+const FACE_AI_POLL_MS = 6;
+
+/** Wait before the next detection: every camera frame if this PC keeps up, fewer if it does not. */
+function getFaceAiDelay(startedAt, didWork) {
+    if (!didWork) return FACE_AI_POLL_MS;
+    const spent = performance.now() - startedAt;
+    faceAiCostMs += (Math.min(60, spent) - faceAiCostMs) * 0.2;
+    return Math.max(FACE_AI_POLL_MS, Math.max(FACE_AI_MIN_INTERVAL_MS, faceAiCostMs * 2.5) - spent);
+}
 
 async function runAdaptiveAILoop() {
     if (!state.isCameraRunning) {
@@ -2009,20 +2181,25 @@ async function runAdaptiveAILoop() {
     );
     const hasNewFrame = state.cameraFrameSeq === 0 || state.cameraFrameSeq !== lastAiCameraSeq;
 
-    if (isReady && hasNewFrame && !state.isAIWorking) {
+    const startedAt = performance.now();
+    const canWork = isReady && hasNewFrame && !state.isAIWorking;
+    if (canWork) {
         state.isAIWorking = true;
         lastAiCameraSeq = state.cameraFrameSeq;
         try {
-            drawVideoCover(aiInputCtx, videoSource, 0, 0, aiInputCanvas.width, aiInputCanvas.height);
+            // Copied first, so that the face matches the frame it is timed against
+            const runFaceTracking = needsFaceTracking && state.isFaceDetectorReady && state.faceDetector;
+            if (runFaceTracking) drawFaceSearchArea(videoSource);
 
             // 1. Segmentation (run only if virtual background or blur active)
             if (needsSegmentation && state.isMediaPipeReady && state.selfieSegmentation) {
+                drawVideoCover(aiInputCtx, videoSource, 0, 0, aiInputCanvas.width, aiInputCanvas.height);
                 await state.selfieSegmentation.send({ image: aiInputCanvas });
             }
 
             // 2. Face Tracking (run if emoji mask active)
-            if (needsFaceTracking && state.isFaceDetectorReady && state.faceDetector) {
-                await state.faceDetector.send({ image: aiInputCanvas });
+            if (runFaceTracking) {
+                await state.faceDetector.send({ image: faceInputCanvas });
             }
         } catch (e) {
             console.warn('[Adaptive AI Loop Warning]:', e);
@@ -2031,7 +2208,7 @@ async function runAdaptiveAILoop() {
         }
     }
 
-    const delay = needsFaceTracking ? 33 : (needsSegmentation ? 45 : 200);
+    const delay = needsFaceTracking ? getFaceAiDelay(startedAt, canWork) : (needsSegmentation ? 45 : 200);
     aiLoopTimer = setTimeout(runAdaptiveAILoop, delay);
 }
 
@@ -2058,32 +2235,79 @@ function normalizeIpCameraUrl(rawInput) {
     }
 }
 
-function registerDiscoveredIpCamera(rawUrl, customLabel = '') {
+const IP_CAMERA_TTL_MS = 10000;
+
+function isUsbCameraUrl(rawUrl) {
+    const s = String(rawUrl || '');
+    return s.includes('localhost') || s.includes('127.0.0.1');
+}
+
+function removeDiscoveredIpCamera(rawUrl) {
+    const url = normalizeIpCameraUrl(rawUrl);
+    if (!url) return;
+    state.discoveredIpCameras = (state.discoveredIpCameras || []).filter(c => c.deviceId !== url);
+    if (DOM.cameraDeviceSelect) {
+        const prevVal = DOM.cameraDeviceSelect.value;
+        const opt = Array.from(DOM.cameraDeviceSelect.options).find(o => o.value === url);
+        if (opt) opt.remove();
+        if (prevVal && prevVal !== url && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === prevVal)) {
+            DOM.cameraDeviceSelect.value = prevVal;
+        }
+    }
+}
+
+function pruneUnavailableIpCameras() {
+    const now = Date.now();
+    const activeUrl = (state.isCameraRunning && state.isIpCamera && state.activeIpCameraUrl)
+        ? normalizeIpCameraUrl(state.activeIpCameraUrl)
+        : '';
+    state.discoveredIpCameras = (state.discoveredIpCameras || []).filter((c) => {
+        if (!c || !c.deviceId) return false;
+        if (activeUrl && c.deviceId === activeUrl) return true;
+        if (isUsbCameraUrl(c.deviceId)) return false;
+        return Number.isFinite(c.lastSeen) && (now - c.lastSeen) <= IP_CAMERA_TTL_MS;
+    });
+}
+
+function registerDiscoveredIpCamera(rawUrl, customLabel = '', opts = {}) {
     const url = normalizeIpCameraUrl(rawUrl);
     if (!url) return null;
-    const isUsbTunnel = url.includes('localhost') || url.includes('127.0.0.1');
+    const isUsbTunnel = isUsbCameraUrl(url);
     const label = customLabel || (isUsbTunnel ? `📱 Móvil Cable USB (${url})` : `📱 Móvil Wi-Fi (${url})`);
+    const markSeen = opts.live !== false;
     const existing = state.discoveredIpCameras.find(c => c.deviceId === url);
     if (existing) {
         if (customLabel) existing.label = customLabel;
+        if (markSeen) existing.lastSeen = Date.now();
+        if (DOM.cameraDeviceSelect) {
+            const opt = Array.from(DOM.cameraDeviceSelect.options).find(o => o.value === url);
+            if (opt && customLabel) opt.textContent = customLabel;
+        }
         return existing;
     }
-    const entry = { deviceId: url, url, label, isIp: true };
+    const entry = { deviceId: url, url, label, isIp: true, lastSeen: markSeen ? Date.now() : 0 };
     state.discoveredIpCameras.push(entry);
 
     if (DOM.cameraDeviceSelect) {
+        const prevVal = DOM.cameraDeviceSelect.value;
         const alreadyInSelect = Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === url);
         if (!alreadyInSelect) {
             const opt = document.createElement('option');
             opt.value = url;
             opt.textContent = label;
-            DOM.cameraDeviceSelect.prepend(opt);
+            const customOpt = Array.from(DOM.cameraDeviceSelect.options).find(o => o.value === 'ip_camera_custom');
+            if (customOpt) DOM.cameraDeviceSelect.insertBefore(opt, customOpt);
+            else DOM.cameraDeviceSelect.appendChild(opt);
+            if (prevVal && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === prevVal)) {
+                DOM.cameraDeviceSelect.value = prevVal;
+            }
         }
     }
     return entry;
 }
 
 function getAllAvailableCameras() {
+    pruneUnavailableIpCameras();
     const seen = new Set();
     const list = [];
     const add = (cam) => {
@@ -2093,17 +2317,12 @@ function getAllAvailableCameras() {
     };
     (state.availableVideoInputs || []).forEach(add);
     (state.discoveredIpCameras || []).forEach(add);
-    const inputUrl = DOM.ipCamUrlInput?.value?.trim();
-    if (inputUrl && (inputUrl.startsWith('http://') || inputUrl.startsWith('https://'))) {
-        const reg = registerDiscoveredIpCamera(inputUrl);
-        if (reg) add(reg);
-    }
     return list;
 }
 
 function getActivePrimaryCameraId() {
     if (state.isIpCamera) {
-        return normalizeIpCameraUrl(DOM.ipCamUrlInput?.value || '');
+        return normalizeIpCameraUrl(state.activeIpCameraUrl || DOM.ipCamUrlInput?.value || '');
     }
     return DOM.cameraDeviceSelect?.value || '';
 }
@@ -2122,7 +2341,11 @@ async function populateDevices(triggerMicSetup = false) {
         });
 
         if (DOM.cameraDeviceSelect) {
+            pruneUnavailableIpCameras();
             const currentVal = DOM.cameraDeviceSelect.value;
+            const activeIpUrl = (state.isCameraRunning && state.isIpCamera && state.activeIpCameraUrl)
+                ? normalizeIpCameraUrl(state.activeIpCameraUrl)
+                : '';
             DOM.cameraDeviceSelect.innerHTML = '';
             (state.discoveredIpCameras || []).forEach((ipCam) => {
                 const opt = document.createElement('option');
@@ -2143,25 +2366,33 @@ async function populateDevices(triggerMicSetup = false) {
             ipOpt.textContent = '📡 Conectar Teléfono por Wi-Fi (URL IP)...';
             DOM.cameraDeviceSelect.appendChild(ipOpt);
 
-            if (videoInputs.length === 0) {
+            if (videoInputs.length === 0 && (state.discoveredIpCameras || []).length === 0) {
                 const noCamOpt = document.createElement('option');
                 noCamOpt.value = '';
-                noCamOpt.textContent = 'Sin cámaras físicas (Usa cámara de teléfono)';
+                noCamOpt.textContent = 'Sin cámaras disponibles (Usa cámara de teléfono)';
                 DOM.cameraDeviceSelect.prepend(noCamOpt);
             }
 
+            const hasOption = (val) => Boolean(val && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === val));
+
             // PRIORITY ORDER for camera selection:
             // 1. User's current manual selection (highest priority)
-            // 2. Saved preference from previous session
-            // 3. First available camera
-            if (currentVal && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === currentVal)) {
-                // Keep user's current selection (don't override with saved preference)
+            // 2. Currently running phone camera (USB or Wi-Fi)
+            // 3. Saved preference from previous session (only if actually available)
+            // 4. Never silently jump to another camera if the user had already chosen one
+            if (hasOption(currentVal)) {
                 DOM.cameraDeviceSelect.value = currentVal;
-            } else if (state.preferredPrimaryCameraId && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === state.preferredPrimaryCameraId)) {
-                // Only use saved preference if there's no current selection
+            } else if (hasOption(activeIpUrl)) {
+                DOM.cameraDeviceSelect.value = activeIpUrl;
+            } else if (hasOption(state.preferredPrimaryCameraId)) {
                 DOM.cameraDeviceSelect.value = state.preferredPrimaryCameraId;
+            } else if (state.hasSavedCameraPref && state.preferredPrimaryCameraId) {
+                const missingOpt = document.createElement('option');
+                missingOpt.value = '';
+                missingOpt.textContent = 'Selecciona una cámara disponible...';
+                DOM.cameraDeviceSelect.prepend(missingOpt);
+                DOM.cameraDeviceSelect.value = '';
             }
-            // If neither current nor saved value is available, dropdown will auto-select first option
         }
 
         if (DOM.audioDeviceSelect) {
@@ -2282,11 +2513,11 @@ let mjpegAnimId = null;
 let activeStreamLoopFn = null;
 let lastMjpegLoopTime = 0;
 
-async function connectIpCamera() {
-    let rawInput = DOM.ipCamUrlInput?.value?.trim();
+async function connectIpCamera(options = {}) {
+    let rawInput = (options && options.urlOverride) || DOM.ipCamUrlInput?.value?.trim();
     if (!rawInput) {
         showToast('Ingresa la URL del teléfono (ej: http://192.168.0.X:8080/video)', 'fa-triangle-exclamation');
-        return;
+        return false;
     }
 
     if (!rawInput.startsWith('http://') && !rawInput.startsWith('https://')) {
@@ -2306,17 +2537,19 @@ async function connectIpCamera() {
     }
 
     if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = url;
-    registerDiscoveredIpCamera(url);
 
-    const isUsb = url.includes('localhost') || url.includes('127.0.0.1');
+    const isUsb = isUsbCameraUrl(url);
 
     try {
         if (isUsb) {
             showToast('Activando túnel USB de alta velocidad...', 'fa-bolt');
             if (window.electronAPI && window.electronAPI.setupUsbBridge) {
-                try {
-                    await window.electronAPI.setupUsbBridge();
-                } catch (_) {}
+                const bridgeRes = await window.electronAPI.setupUsbBridge();
+                if (bridgeRes && bridgeRes.success === false) {
+                    removeDiscoveredIpCamera(url);
+                    showToast(bridgeRes.error || 'No se pudo conectar por cable USB', 'fa-triangle-exclamation');
+                    return false;
+                }
             }
             await new Promise(r => setTimeout(r, 600));
         } else {
@@ -2325,16 +2558,17 @@ async function connectIpCamera() {
 
         // Stop current stream if running
         stopCamera();
+        state.activeIpCameraUrl = url;
+        state.isIpUsbCamera = Boolean(isUsb);
 
         const initProfile = getSelectedResolutionProfile();
-        await sendMobileQualityCommand(initProfile.key);
+        await sendMobileQualityCommand(initProfile.key, url);
         if (initProfile.key !== '720') {
             await new Promise(r => setTimeout(r, 220));
         }
 
         if (mjpegAnimId) {
-            cancelAnimationFrame(mjpegAnimId);
-            clearTimeout(mjpegAnimId);
+            cancelNextStreamLoop();
             mjpegAnimId = null;
         }
 
@@ -2342,7 +2576,7 @@ async function connectIpCamera() {
             mjpegCanvas = document.createElement('canvas');
             mjpegCanvas.width = 1280;
             mjpegCanvas.height = 720;
-            mjpegCtx = mjpegCanvas.getContext('2d', { alpha: false });
+            mjpegCtx = mjpegCanvas.getContext('2d', { alpha: false, willReadFrequently: false });
         }
         mjpegCtx.imageSmoothingEnabled = true;
         mjpegCtx.imageSmoothingQuality = 'high';
@@ -2385,9 +2619,11 @@ async function connectIpCamera() {
 
         let usingNativeDirectStream = false;
         if (window.electronAPI && window.electronAPI.startMobileStream) {
-            const directRes = await window.electronAPI.startMobileStream(url);
+            phoneH264Player?.reset();
+            const directRes = await window.electronAPI.startMobileStream(url, { h264: await canDecodePhoneH264() });
             if (directRes && directRes.success) {
                 usingNativeDirectStream = true;
+                state.mobileCodec = directRes.codec;
                 state.useDirectMobileStream = true;
             }
         }
@@ -2421,7 +2657,7 @@ async function connectIpCamera() {
             mjpegImg.src = url;
 
             // Poll for first frame decode (naturalWidth > 0) — USB may need extra time
-            const maxPolls = isUsb ? 50 : 30;
+            const maxPolls = isUsb ? 50 : (options.requireSignal ? 12 : 30);
             let frameReady = false;
             for (let i = 0; i < maxPolls; i++) {
                 if (mjpegImg.naturalWidth > 0 && mjpegImg.naturalHeight > 0) {
@@ -2445,6 +2681,24 @@ async function connectIpCamera() {
                         setTimeout(() => { if (state.isCameraRunning) mjpegImg.src = url; }, 500);
                     }
                 } catch (_) {}
+            }
+
+            if (options.requireSignal && !frameReady) {
+                mjpegImg.src = '';
+                mjpegImg = null;
+                state.activeIpCameraUrl = '';
+                state.isIpUsbCamera = false;
+                removeDiscoveredIpCamera(url);
+                return false;
+            }
+            if (!frameReady) {
+                mjpegImg.src = '';
+                mjpegImg = null;
+                state.activeIpCameraUrl = '';
+                state.isIpUsbCamera = false;
+                removeDiscoveredIpCamera(url);
+                showToast('La cámara del teléfono no responde en ' + url, 'fa-triangle-exclamation');
+                return false;
             }
 
             const streamWidth = mjpegImg.naturalWidth || 1280;
@@ -2498,20 +2752,12 @@ async function connectIpCamera() {
                 }
 
                 if (state.isCameraRunning) {
-                    if (state.isMainWindowHidden || document.hidden) {
-                        mjpegAnimId = setTimeout(streamLoop, 16);
-                    } else {
-                        mjpegAnimId = requestAnimationFrame(streamLoop);
-                    }
+                    scheduleStreamLoop(streamLoop);
                 }
             }
 
             activeStreamLoopFn = streamLoop;
-            if (state.isMainWindowHidden || document.hidden) {
-                mjpegAnimId = setTimeout(streamLoop, 16);
-            } else {
-                mjpegAnimId = requestAnimationFrame(streamLoop);
-            }
+            scheduleStreamLoop(streamLoop);
         }
 
         state.webcamStream = null;
@@ -2521,6 +2767,11 @@ async function connectIpCamera() {
         }
         state.isIpCamera = true;
         state.isCameraRunning = true;
+        registerDiscoveredIpCamera(url, '', { live: true });
+        if (DOM.cameraDeviceSelect && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === url)) {
+            DOM.cameraDeviceSelect.value = url;
+        }
+        resetPhoneVideoDelay();
         state.cameraFrameSeq++;
         state.lastRenderedCamSeq = -1;
         if (state.multiCamEnabled && state.activeExtraCameras.length > 0) {
@@ -2537,10 +2788,11 @@ async function connectIpCamera() {
         updateHudResolutionTag(state.targetWidth, state.targetHeight, 30);
 
         updateSystemStatus(isUsb ? 'EN VIVO - TELÉFONO USB' : 'EN VIVO - TELÉFONO WI-FI', true);
-        showToast(isUsb ? '⚡ Teléfono conectado por cable USB (60 FPS)' : '📱 Teléfono conectado por Wi-Fi', 'fa-circle-check');
+        const codecLabel = state.mobileCodec === 'h264' ? ' (H.264)' : (state.mobileCodec === 'mjpeg' ? ' (MJPEG)' : '');
+        syncPhoneCodecUI();
+        showToast((isUsb ? '⚡ Teléfono conectado por cable USB' : '📱 Teléfono conectado por Wi-Fi') + codecLabel, 'fa-circle-check');
 
-        cancelAnimationFrame(state.animFrameId);
-        clearTimeout(state.animFrameId);
+        cancelNextMasterRender();
         renderMasterLoop();
         syncDirectMobileBridgeMode();
         startRealFpsTracker();
@@ -2551,9 +2803,14 @@ async function connectIpCamera() {
         if (!state.isOutputStreamRunning) {
             startOutputStreamBridge();
         }
+        return true;
     } catch (err) {
         console.error('IP Cam connect error:', err);
+        state.activeIpCameraUrl = '';
+        state.isIpUsbCamera = false;
+        removeDiscoveredIpCamera(url);
         showToast('Error de conexión: ' + (err.message || 'Verifica la IP o el cable USB'), 'fa-triangle-exclamation');
+        return false;
     }
 }
 
@@ -2616,11 +2873,11 @@ function getRecordingDimensions() {
     }
 }
 
-async function sendMobileQualityCommand(qualityKey) {
-    const rawUrl = DOM.ipCamUrlInput?.value?.trim();
+async function sendMobileQualityCommand(qualityKey, urlOverride = '') {
+    const rawUrl = String(urlOverride || state.activeIpCameraUrl || DOM.ipCamUrlInput?.value || '').trim();
     if (!rawUrl) return false;
     const mobileQuality = ['2160', '1080', '720', '480'].includes(qualityKey) ? qualityKey : '720';
-    const jpegQ = (mobileQuality === '2160' || mobileQuality === '1080') ? 85 : 80;
+    const jpegQ = (mobileQuality === '2160' || mobileQuality === '1080') ? 70 : 80;
     try {
         const u = new URL(rawUrl.startsWith('http') ? rawUrl : `http://${rawUrl}`);
         const ctrlUrl = `${u.origin}/control?quality=${mobileQuality}&jpeg=${jpegQ}`;
@@ -2683,6 +2940,10 @@ async function startCamera() {
         // Reset IP camera and screen share state when starting local USB webcam
         state.isIpCamera = false;
         state.useDirectMobileStream = false;
+        state.mobileCodec = null;
+        state.activeIpCameraUrl = '';
+        resetPhoneVideoDelay();
+        syncPhoneCodecUI();
         if (window.electronAPI && window.electronAPI.stopMobileStream) {
             window.electronAPI.stopMobileStream(false).catch(() => {});
         }
@@ -2694,8 +2955,7 @@ async function startCamera() {
         }
         DOM.screenShareBtn?.classList.remove('btn-active-primary');
         if (mjpegAnimId) {
-            cancelAnimationFrame(mjpegAnimId);
-            clearTimeout(mjpegAnimId);
+            cancelNextStreamLoop();
             mjpegAnimId = null;
         }
         activeStreamLoopFn = null;
@@ -2706,7 +2966,10 @@ async function startCamera() {
             state.webcamStream = null;
         }
 
-        const deviceId = DOM.cameraDeviceSelect?.value || null;
+        const rawSelectedId = DOM.cameraDeviceSelect?.value || '';
+        const deviceId = (rawSelectedId && !rawSelectedId.startsWith('http://') && !rawSelectedId.startsWith('https://') && rawSelectedId !== 'ip_camera_custom')
+            ? rawSelectedId
+            : null;
         const profile = getSelectedResolutionProfile();
         const stream = await openCameraStream(deviceId, profile);
 
@@ -2792,13 +3055,12 @@ async function startCamera() {
                 : `📷 ${state.targetWidth}×${state.targetHeight} @ ${reportedFps}fps`
         );
 
-        cancelAnimationFrame(state.animFrameId);
-        clearTimeout(state.animFrameId);
+        cancelNextMasterRender();
         renderMasterLoop();
         syncDirectMobileBridgeMode();
         startRealFpsTracker();
         syncFloatingPipState();
-        state.isIpUsbCamera = Boolean(isUsb);
+        state.isIpUsbCamera = false;
         syncHardwareSensorUI();
         refreshHardwareSensorControls(videoTrack);
 
@@ -2807,10 +3069,12 @@ async function startCamera() {
         }
 
         populateDevices();
+        return true;
     } catch (err) {
         console.error('Start camera error:', err);
         updateSystemStatus('ERROR CÁMARA', false);
         showToast('Error de cámara: ' + err.message, 'fa-circle-exclamation');
+        return false;
     }
 }
 
@@ -2963,10 +3227,8 @@ function stopCamera() {
         state.isScreenSharing = false;
     }
 
-    cancelAnimationFrame(state.animFrameId);
-    clearTimeout(state.animFrameId);
-    cancelAnimationFrame(mjpegAnimId);
-    clearTimeout(mjpegAnimId);
+    cancelNextMasterRender();
+    cancelNextStreamLoop();
     activeStreamLoopFn = null;
     DOM.outputCtx.clearRect(0, 0, DOM.outputCanvas.width, DOM.outputCanvas.height);
     DOM.outputCanvas.style.filter = '';
@@ -2976,6 +3238,11 @@ function stopCamera() {
 
     state.isIpCamera = false;
     state.useDirectMobileStream = false;
+    state.mobileCodec = null;
+    state.activeIpCameraUrl = '';
+    phoneH264Player?.reset();
+    resetPhoneVideoDelay();
+    syncPhoneCodecUI();
     state.isCameraRunning = false;
     if (window.electronAPI && window.electronAPI.stopMobileStream) {
         window.electronAPI.stopMobileStream(state.outputStreamEnabled !== false).catch(() => {});
@@ -3503,6 +3770,50 @@ function drawVideoCover(targetCtx, source, dx, dy, dw, dh) {
     }
 }
 
+// ==================== UNIVERSAL ASPECT-RATIO CONTAIN PAINTER ====================
+// Shows full source with letterbox/pillarbox (black bars) to preserve complete content without cropping
+function drawVideoContain(targetCtx, source, dx, dy, dw, dh) {
+    if (!targetCtx || !source) return;
+    try {
+        const srcW = source.videoWidth || source.naturalWidth || source.width || 0;
+        const srcH = source.videoHeight || source.naturalHeight || source.height || 0;
+        if (srcW <= 0 || srcH <= 0) {
+            targetCtx.drawImage(source, dx, dy, dw, dh);
+            return;
+        }
+        const srcRatio = srcW / srcH;
+        const dstRatio = dw / dh;
+        
+        // Fill background with black bars
+        targetCtx.fillStyle = '#07090e';
+        targetCtx.fillRect(dx, dy, dw, dh);
+        
+        if (Math.abs(srcRatio - dstRatio) < 0.04) {
+            // Perfect match: Draw full frame directly
+            targetCtx.drawImage(source, 0, 0, srcW, srcH, dx, dy, dw, dh);
+            return;
+        }
+        
+        // Contain mode: adjust destination to fit entire source
+        let fitW = dw, fitH = dh, fitX = dx, fitY = dy;
+        if (srcRatio > dstRatio) {
+            // Source is wider: letterbox top/bottom
+            fitW = dw;
+            fitH = dw / srcRatio;
+            fitY = dy + (dh - fitH) / 2;
+        } else {
+            // Source is taller: pillarbox left/right
+            fitH = dh;
+            fitW = dh * srcRatio;
+            fitX = dx + (dw - fitW) / 2;
+        }
+        
+        targetCtx.drawImage(source, 0, 0, srcW, srcH, fitX, fitY, fitW, fitH);
+    } catch (_) {
+        try { targetCtx.drawImage(source, dx, dy, dw, dh); } catch (e) {}
+    }
+}
+
 // ==================== ZERO-LAG GPU TRANSFORM & BYPASS SYSTEM ====================
 // Digital Zoom, Flips, and Rotation are handled by the GPU compositor via CSS 3D Transforms
 // on the raw hardware video element, ensuring 0ms latency even in 1080p mode!
@@ -3791,6 +4102,7 @@ function syncCustomBgVideoPlayback() {
 // Cached display state to eliminate DOM thrashing and style recalculations
 let currentDisplayMode = '';
 function updateDisplayMode() {
+    syncCropDim();
     if (!DOM.webcamVideo || !DOM.outputCanvas) return;
     state.visualStateRev++;
 
@@ -3853,7 +4165,7 @@ function updateFpsUI(realFps) {
         }
     }
     if (state.isCameraRunning && state.targetWidth && state.targetHeight) {
-        updateSystemStatus(`EN VIVO - ${state.targetWidth}×${state.targetHeight} @ ${realFps}fps`, true);
+        updateSystemStatus(`EN VIVO - ${state.targetWidth}×${state.targetHeight}`, true);
         updateHudResolutionTag(state.targetWidth, state.targetHeight, realFps);
     }
 }
@@ -4000,13 +4312,77 @@ let mobilePreviewDecoding = false;
 let mobileDimsUpdater = null;
 let lastDirectBridgeSig = '';
 
+let phoneH264Player = null;
+let phoneH264Disabled = false; // set when this PC could not decode the phone's stream
+
+async function canDecodePhoneH264() {
+    return Boolean(!state.phoneForceMjpeg && !phoneH264Disabled && window.PhoneH264 && window.electronAPI?.onMobileH264 && await window.PhoneH264.isSupported());
+}
+
+function finishPhoneFrame(captureEpochMs) {
+    state.cameraFrameSeq++;
+    if (!isRenderingMasterFrame) {
+        renderMasterLoop(true);
+    }
+    trackPhoneVideoDelay(captureEpochMs);
+}
+
+/** Draws a decoded frame applying the rotation and mirror chosen on the phone. */
+function drawPhoneVideoFrame(frame, meta) {
+    if (!state.isCameraRunning || !state.isIpCamera || !state.useDirectMobileStream || !mjpegCtx) return;
+    const w = frame.displayWidth;
+    const h = frame.displayHeight;
+    const sideways = meta.rotation === 90 || meta.rotation === 270;
+    mobileDimsUpdater?.(sideways ? h : w, sideways ? w : h);
+    if (meta.rotation === 0 && !meta.mirror) {
+        mjpegCtx.drawImage(frame, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
+    } else {
+        mjpegCtx.save();
+        mjpegCtx.translate(mjpegCanvas.width / 2, mjpegCanvas.height / 2);
+        if (meta.mirror) mjpegCtx.scale(-1, 1);
+        mjpegCtx.rotate((meta.rotation * Math.PI) / 180);
+        mjpegCtx.drawImage(frame, -w / 2, -h / 2, w, h);
+        mjpegCtx.restore();
+    }
+    finishPhoneFrame(meta.captureEpochMs);
+}
+
+async function switchPhoneToJpeg(err) {
+    console.warn('No se pudo decodificar el H.264 del teléfono, se usa JPEG:', err);
+    phoneH264Disabled = true;
+    if (!state.isIpCamera || !state.isCameraRunning) {
+        syncPhoneCodecUI();
+        return;
+    }
+    const res = await window.electronAPI.startMobileStream(state.activeIpCameraUrl || DOM.ipCamUrlInput?.value || '', { h264: false });
+    if (res?.success) state.mobileCodec = res.codec;
+    syncDirectMobileBridgeMode();
+    syncPhoneCodecUI();
+}
+
+function ensurePhoneH264Listeners() {
+    if (!window.PhoneH264 || !window.electronAPI?.onMobileH264) return;
+    phoneH264Player = window.PhoneH264.createPlayer({
+        onFrame: drawPhoneVideoFrame,
+        onKeyFrameNeeded: () => window.electronAPI.requestMobileKeyFrame(),
+        onFatal: switchPhoneToJpeg
+    });
+    window.electronAPI.onMobileH264((packet) => phoneH264Player.push(packet));
+    window.electronAPI.onMobileCodec((codec) => {
+        state.mobileCodec = codec;
+        syncDirectMobileBridgeMode();
+        syncPhoneCodecUI();
+    });
+}
+
 function ensureMobileDirectListeners(updateDimsFn) {
     mobileDimsUpdater = updateDimsFn;
     if (mobileDirectListenersAttached) return;
     if (!window.electronAPI || !window.electronAPI.onMobileFrame) return;
     mobileDirectListenersAttached = true;
+    ensurePhoneH264Listeners();
 
-    window.electronAPI.onMobileFrame(async (jpegBytes) => {
+    window.electronAPI.onMobileFrame(async (jpegBytes, meta) => {
         if (!state.isCameraRunning || !state.isIpCamera || !state.useDirectMobileStream) {
             window.electronAPI.ackMobilePreviewFrame?.();
             return;
@@ -4030,10 +4406,7 @@ function ensureMobileDirectListeners(updateDimsFn) {
                 mjpegCtx.drawImage(bitmap, 0, 0, mjpegCanvas.width, mjpegCanvas.height);
             }
             bitmap.close();
-            state.cameraFrameSeq++;
-            if (!isRenderingMasterFrame) {
-                renderMasterLoop(true);
-            }
+            finishPhoneFrame(meta?.captureEpochMs);
         } catch (_) {
         } finally {
             mobilePreviewDecoding = false;
@@ -4053,6 +4426,7 @@ function syncDirectMobileBridgeMode() {
         state.isIpCamera &&
         state.isCameraRunning &&
         state.useDirectMobileStream &&
+        state.mobileCodec !== 'h264' && // the bridge only understands JPEG
         state.outputStreamEnabled &&
         !checkHasActiveEffects() &&
         !state.isScreenSharing &&
@@ -4153,15 +4527,44 @@ function dispatchBridgeFrame(sourceCanvasOrVideo, liveFilter, useBypassDraw) {
     }, 'image/jpeg', 0.65);
 }
 
+// Timers and animation frames number their handles separately, so the same number can belong to
+// both. Clearing a frame's handle as a timer kills whichever timer has that number: it used to
+// stop the face tracking and background AI for good.
+let masterRenderIsTimer = false;
+let streamLoopIsTimer = false;
+
+function cancelNextMasterRender() {
+    if (masterRenderIsTimer) clearTimeout(state.animFrameId);
+    else cancelAnimationFrame(state.animFrameId);
+}
+
+function cancelNextStreamLoop() {
+    if (streamLoopIsTimer) clearTimeout(mjpegAnimId);
+    else cancelAnimationFrame(mjpegAnimId);
+}
+
+function scheduleStreamLoop(loopFn) {
+    streamLoopIsTimer = Boolean(state.isMainWindowHidden || document.hidden);
+    mjpegAnimId = streamLoopIsTimer ? setTimeout(loopFn, 16) : requestAnimationFrame(loopFn);
+}
+
 function scheduleNextMasterRender() {
-    cancelAnimationFrame(state.animFrameId);
-    clearTimeout(state.animFrameId);
+    if (masterRenderIsTimer) clearTimeout(state.animFrameId);
+    else cancelAnimationFrame(state.animFrameId);
     if (!state.isCameraRunning) return;
-    if (state.isMainWindowHidden || document.hidden) {
+    masterRenderIsTimer = Boolean(state.isMainWindowHidden || document.hidden);
+    if (masterRenderIsTimer) {
         state.animFrameId = setTimeout(renderMasterLoop, 16);
     } else {
         state.animFrameId = requestAnimationFrame(renderMasterLoop);
     }
+}
+
+let lastCameraFrameAt = 0;
+
+/** When the current camera frame was drawn, or now if it has not been drawn yet. */
+function getCameraFrameTime() {
+    return state.lastRenderedCamSeq === state.cameraFrameSeq && lastCameraFrameAt ? lastCameraFrameAt : performance.now();
 }
 
 function renderMasterLoop(forceSensorSync = false) {
@@ -4198,6 +4601,7 @@ function renderMasterLoop(forceSensorSync = false) {
         if (state.isRecording && !state.isRecordingPaused && recordingCanvas && recordingCtx && activeVideoSource) {
             const recNeedsFrame = state.cameraFrameSeq === 0 || state.lastRecordedCamSeq !== state.cameraFrameSeq || state.lastRecordedVisualRev !== state.visualStateRev;
             if (recNeedsFrame) {
+                state.lastRecordingCopyAt = perfNow;
                 state.lastRecordedCamSeq = state.cameraFrameSeq;
                 state.lastRecordedVisualRev = state.visualStateRev;
                 const rw = recordingCanvas.width;
@@ -4227,7 +4631,7 @@ function renderMasterLoop(forceSensorSync = false) {
     const h = canvas.height;
     const hasEffects = checkHasActiveEffects();
 
-    if (!hasEffects && !state.lowerThirdsActive && !state.watermarkActive && state.vignette === 0 && !outputActive && !state.isRecording) {
+    if (!state.isIpCamera && !hasEffects && !state.lowerThirdsActive && !state.watermarkActive && state.vignette === 0 && !outputActive && !state.isRecording) {
         scheduleNextMasterRender();
         return;
     }
@@ -4272,6 +4676,7 @@ function renderMasterLoop(forceSensorSync = false) {
         return;
     }
 
+    if (state.lastRenderedCamSeq !== state.cameraFrameSeq) lastCameraFrameAt = perfNow;
     state.lastRenderedCamSeq = state.cameraFrameSeq;
     state.lastRenderedVisualRev = state.visualStateRev;
 
@@ -4471,14 +4876,12 @@ setInterval(() => {
     }
 
     if (state.isIpCamera && activeStreamLoopFn && (now - (lastMjpegLoopTime || 0) >= 64)) {
-        cancelAnimationFrame(mjpegAnimId);
-        clearTimeout(mjpegAnimId);
+        cancelNextStreamLoop();
         activeStreamLoopFn();
     }
     const masterStallMs = (state.isMainWindowHidden || document.hidden) ? 48 : 120;
     if (now - (state.lastMasterRenderTime || 0) >= masterStallMs) {
-        cancelAnimationFrame(state.animFrameId);
-        clearTimeout(state.animFrameId);
+        cancelNextMasterRender();
         renderMasterLoop();
     }
 }, 50);
@@ -4487,18 +4890,12 @@ setInterval(() => {
 // When minimized to system tray or restored, immediately swap between display V-Sync and 60 FPS timers
 function refreshRenderTimersForVisibility() {
     if (!state.isCameraRunning) return;
-    cancelAnimationFrame(mjpegAnimId);
-    clearTimeout(mjpegAnimId);
-    cancelAnimationFrame(state.animFrameId);
-    clearTimeout(state.animFrameId);
+    cancelNextStreamLoop();
+    cancelNextMasterRender();
 
-    if (state.isMainWindowHidden || document.hidden) {
-        if (activeStreamLoopFn) mjpegAnimId = setTimeout(activeStreamLoopFn, 16);
-        state.animFrameId = setTimeout(renderMasterLoop, 16);
-    } else {
-        if (activeStreamLoopFn) mjpegAnimId = requestAnimationFrame(activeStreamLoopFn);
-        state.animFrameId = requestAnimationFrame(renderMasterLoop);
-    }
+    if (activeStreamLoopFn) scheduleStreamLoop(activeStreamLoopFn);
+    masterRenderIsTimer = Boolean(state.isMainWindowHidden || document.hidden);
+    state.animFrameId = masterRenderIsTimer ? setTimeout(renderMasterLoop, 16) : requestAnimationFrame(renderMasterLoop);
 }
 
 document.addEventListener('visibilitychange', refreshRenderTimersForVisibility);
@@ -4564,7 +4961,7 @@ function renderCameraSceneBuffer(targetCanvas, targetCtx, w, h, liveFilter, incl
 
     // Emoji face mask
     if (state.emojiMaskActive) {
-        renderFaceEmojiMask(targetCtx, w, h, 0, 0, { flipH, flipV });
+        renderFaceEmojiMask(targetCtx, w, h, 0, 0);
     }
 
     // Stage overlays (only when broadcasting or recording full camera, not for miniature)
@@ -4623,7 +5020,7 @@ function renderPipCameraBuffer(w, h, liveFilter) {
         (state.bgMode === 'chroma' && String(state.chromaBgType || '').startsWith('animated:')) ||
         (state.customBgIsVideo && state.customBgImage && (state.bgMode === 'custom' || (state.bgMode === 'chroma' && state.chromaBgType === 'custom')))
     );
-    if (!state.isIpCamera && !state.emojiMaskActive && !hasAnimatedStageBg && pipCleanCanvas.width === pipW && pipCleanCanvas.height === pipH) {
+    if (!state.emojiMaskActive && !hasAnimatedStageBg && pipCleanCanvas.width === pipW && pipCleanCanvas.height === pipH) {
         const cacheKey = `${state.cameraFrameSeq}|${state.visualStateRev}|${state.segmentationSeq}|${liveFilter}|${pipW}x${pipH}|${state.pipZoom}|${state.pipFlipH}|${state.pipFlipV}|${state.pipRotation}`;
         if (cacheKey === lastPipCleanCacheKey) return pipCleanCanvas;
         lastPipCleanCacheKey = cacheKey;
@@ -4663,7 +5060,7 @@ function getCameraMiniatureRect(w, h, opts = null) {
     let posX = Math.round(w - pipWidth - margin);
     let posY = Math.round(h - pipHeight - margin);
 
-    if (position === 'custom' && customPos) {
+    if (position === 'custom' && customPos && Number.isFinite(customPos.normX) && Number.isFinite(customPos.normY)) {
         const pad = 16;
         const usableW = Math.max(0, w - pipWidth - pad * 2);
         const usableH = Math.max(0, h - pipHeight - pad * 2);
@@ -4722,18 +5119,19 @@ function drawMiniatureVideo(targetCtx, sourceVideo, x, y, dw, dh, liveFilter, tr
         }
         drawVideoCover(targetCtx, sourceVideo, -dw / 2, -dh / 2, dw, dh);
         if (allowEmoji && state.emojiMaskActive) {
-            renderFaceEmojiMask(targetCtx, dw, dh, -dw / 2, -dh / 2, { flipH, flipV });
+            renderFaceEmojiMask(targetCtx, dw, dh, -dw / 2, -dh / 2);
         }
     } else {
         drawVideoCover(targetCtx, sourceVideo, x, y, dw, dh);
         if (allowEmoji && state.emojiMaskActive) {
-            renderFaceEmojiMask(targetCtx, dw, dh, x, y, { flipH: false, flipV: false });
+            renderFaceEmojiMask(targetCtx, dw, dh, x, y);
         }
     }
     targetCtx.restore();
 }
 
 function syncFloatingPipState() {
+    syncCropDim();
     if (!window.electronAPI?.updatePipState) return;
     window.electronAPI.updatePipState({
         active: Boolean(state.isCameraRunning && state.cameraPipActive && (state.isScreenSharing || state.isRecording)),
@@ -4796,7 +5194,7 @@ function sendFloatingPipFrame(activeVideoSource, liveFilter) {
         });
     }
 
-    const canReuseFloatingFrame = Boolean(!state.isIpCamera && !state.emojiMaskActive && state.bgMode !== 'animated');
+    const canReuseFloatingFrame = Boolean(!state.emojiMaskActive && state.bgMode !== 'animated');
     const floatKey = `${state.cameraFrameSeq}|${state.visualStateRev}|${state.segmentationSeq}|${activeVideoSource === pipCleanCanvas ? 'pbuf' : 'vid'}|${liveFilter}|${pw}x${ph}`;
     if (canReuseFloatingFrame && floatKey === lastFloatingPipSendKey) return;
     lastFloatingPipSendKey = floatKey;
@@ -5101,109 +5499,63 @@ function getMaskImage(src) {
     return entry.loaded ? entry.img : null;
 }
 
-let lastFaceSmoothAt = 0;
-function renderFaceEmojiMask(ctx, w, h, originX = 0, originY = 0, transformOpts = null) {
-    const now = performance.now();
-    const ageMs = state.detectedFace ? (now - state.detectedFace.lastSeen) : Infinity;
-    const isFreshFace = Boolean(state.emojiAutoTrack && state.detectedFace && ageMs < 650);
-    const isGraceHold = Boolean(state.emojiAutoTrack && state.detectedFace && ageMs >= 650 && ageMs < 1600);
+const MASK_HOLD_MS = 5000; // a lost face keeps its mask in place this long
+let lastMaskReturnAt = 0;
 
-    let targetNormX = 0.5;
-    let targetNormY = 0.38;
-    let targetBaseDim = 0.245; // 0.245 * 1.55 ≈ 0.38 default proportion
-    let targetAngle = 0;
-
-    if (isFreshFace) {
-        targetNormX = (typeof state.detectedFace.normX === 'number')
-            ? state.detectedFace.normX
-            : (state.detectedFace.x / (DOM.outputCanvas?.width || 1280));
-        targetNormY = (typeof state.detectedFace.normY === 'number')
-            ? state.detectedFace.normY
-            : (state.detectedFace.y / (DOM.outputCanvas?.height || 720));
-        targetBaseDim = Math.max(state.detectedFace.normW ?? 0.245, state.detectedFace.normH ?? 0.245);
-        targetAngle = state.detectedFace.angle || 0;
+/** Moves state.faceCurrent to where the mask goes on the current camera frame. */
+function updateMaskPosition(aspect) {
+    const now = getCameraFrameTime();
+    const face = state.emojiAutoTrack ? faceTracker.at(now) : null;
+    if (face && now - face.lastSeen < MASK_HOLD_MS) {
+        state.faceCurrent = face;
+        return;
     }
 
-    // Sanitize to prevent NaN corruption
-    if (!Number.isFinite(targetNormX)) targetNormX = 0.5;
-    if (!Number.isFinite(targetNormY)) targetNormY = 0.38;
-    if (!Number.isFinite(targetBaseDim) || targetBaseDim <= 0.04) targetBaseDim = 0.245;
-    if (!Number.isFinite(targetAngle)) targetAngle = 0;
-
-    if (!state.faceCurrent || !Number.isFinite(state.faceCurrent.normX) || !Number.isFinite(state.faceCurrent.baseDim)) {
+    // Without a face to follow, the mask glides to a fixed place
+    const home = { x: aspect * 0.5, y: 0.38, size: 0.245, angle: 0 };
+    if (!state.faceCurrent) {
+        state.faceCurrent = home;
+    } else if (now - lastMaskReturnAt >= 11) {
+        const step = Math.min(0.22, 0.08 * Math.min(2, (now - lastMaskReturnAt) / 16.67));
+        const cur = state.faceCurrent;
         state.faceCurrent = {
-            normX: targetNormX,
-            normY: targetNormY,
-            baseDim: targetBaseDim,
-            angle: targetAngle
+            x: cur.x + (home.x - cur.x) * step,
+            y: cur.y + (home.y - cur.y) * step,
+            size: cur.size + (home.size - cur.size) * step,
+            angle: cur.angle + (home.angle - cur.angle) * step
         };
-        lastFaceSmoothAt = now;
-    } else if (!isGraceHold && (now - lastFaceSmoothAt >= 11)) {
-        const dtScale = Math.min(2.0, Math.max(0.5, (now - lastFaceSmoothAt) / 16.67));
-        lastFaceSmoothAt = now;
-
-        if (isFreshFace) {
-            // 1. Position: deadzone removes BlazeFace 320x180 micro-tremor; speeds up on real head motion
-            const dx = targetNormX - state.faceCurrent.normX;
-            const dy = targetNormY - state.faceCurrent.normY;
-            const dist = Math.hypot(dx, dy);
-            if (dist > 0.0028) {
-                const t = Math.max(0, Math.min(1, (dist - 0.0028) / 0.045));
-                const posAlpha = Math.min(0.75, (0.13 + t * 0.48) * dtScale);
-                state.faceCurrent.normX += dx * posAlpha;
-                state.faceCurrent.normY += dy * posAlpha;
-            }
-
-            // 2. Size: strong deadzone + gentle smoothing eliminates breathing/pulsing ("pálpito")
-            const dDim = targetBaseDim - state.faceCurrent.baseDim;
-            const absDim = Math.abs(dDim);
-            if (absDim > 0.015) {
-                const tDim = Math.max(0, Math.min(1, (absDim - 0.015) / 0.08));
-                const dimAlpha = Math.min(0.32, (0.065 + tDim * 0.16) * dtScale);
-                state.faceCurrent.baseDim += dDim * dimAlpha;
-            }
-
-            // 3. Rotation: deadzone ignores small eye-landmark noise
-            const dAngle = targetAngle - state.faceCurrent.angle;
-            const absAngle = Math.abs(dAngle);
-            if (absAngle > 0.026) {
-                const tAng = Math.max(0, Math.min(1, (absAngle - 0.026) / 0.25));
-                const angAlpha = Math.min(0.45, (0.11 + tAng * 0.24) * dtScale);
-                state.faceCurrent.angle += dAngle * angAlpha;
-            }
-        } else {
-            // Smooth, gentle return to center if tracking disabled or face absent > 1.6s
-            const retAlpha = Math.min(0.22, 0.08 * dtScale);
-            state.faceCurrent.normX += (targetNormX - state.faceCurrent.normX) * retAlpha;
-            state.faceCurrent.normY += (targetNormY - state.faceCurrent.normY) * retAlpha;
-            state.faceCurrent.baseDim += (targetBaseDim - state.faceCurrent.baseDim) * retAlpha;
-            state.faceCurrent.angle += (targetAngle - state.faceCurrent.angle) * retAlpha;
-        }
     }
+    lastMaskReturnAt = now;
+}
+
+/** Draws the mask over a camera image that fills w x h. The context must carry its mirror and rotation. */
+function renderFaceEmojiMask(ctx, w, h, originX = 0, originY = 0) {
+    const frameW = DOM.outputCanvas?.width || 1280;
+    const frameH = DOM.outputCanvas?.height || 720;
+    updateMaskPosition(frameW / frameH);
+
+    // The face is located on the full frame, and a square or vertical miniature crops the camera differently
+    const source = getActiveVideoSource();
+    const srcW = source?.videoWidth || source?.width || frameW;
+    const srcH = source?.videoHeight || source?.height || frameH;
+    const scale = Math.max(w / srcW, h / srcH) / Math.max(frameW / srcW, frameH / srcH);
+    const face = state.faceCurrent;
 
     const lipAmt = (state.emojiLipSync && state.lipSyncLevel > 0.03) ? state.lipSyncLevel : 0;
-    const drawX = originX + state.faceCurrent.normX * w;
-    const scaledOffsetY = (state.emojiOffsetY / 720) * h;
-    const drawSize = (state.faceCurrent.baseDim * 1.55 * state.emojiScale) * Math.min(w, h);
-    const lipBounceY = lipAmt * drawSize * 0.05;
-    const drawY = originY + state.faceCurrent.normY * h + scaledOffsetY + lipBounceY;
+    const drawSize = face.size * frameH * scale * 1.55 * state.emojiScale;
+    const offsetY = (state.emojiOffsetY / 720) * frameH * scale + lipAmt * drawSize * 0.05;
+    let angle = face.angle;
+    if (lipAmt > 0.05) {
+        angle += Math.sin(performance.now() * 0.025) * lipAmt * 0.05;
+    }
 
     ctx.save();
-    ctx.translate(drawX, drawY);
-
-    // Compensate head tilt angle for flipped canvas contexts
-    const isFlippedH = transformOpts ? Boolean(transformOpts.flipH) : Boolean(state.flipH);
-    const isFlippedV = transformOpts ? Boolean(transformOpts.flipV) : Boolean(state.flipV);
-    let finalAngle = state.faceCurrent.angle || 0;
-    if (isFlippedH) finalAngle = -finalAngle;
-    if (isFlippedV) finalAngle = -finalAngle;
-    if (lipAmt > 0.05) {
-        finalAngle += Math.sin(performance.now() * 0.025) * lipAmt * 0.05;
-    }
-
-    if (finalAngle !== 0) {
-        ctx.rotate(finalAngle);
-    }
+    ctx.translate(
+        originX + w / 2 + (face.x * frameH - frameW / 2) * scale,
+        originY + h / 2 + (face.y * frameH - frameH / 2) * scale
+    );
+    ctx.rotate(angle);
+    ctx.translate(0, offsetY); // along the head, so the adjusted height also holds when it tilts
 
     const widthScale = Math.max(0.4, Math.min(2.2, Number(state.emojiWidthScale) || 1.0));
     const heightScale = Math.max(0.4, Math.min(2.2, Number(state.emojiHeightScale) || 1.0));
@@ -5553,12 +5905,25 @@ function sanitizeScreenCrop(raw) {
     };
 }
 
+// Dims, on this PC's screen only, the desktop area the safe zone leaves out of the video. It follows
+// the desktop capture rather than the recording, so it is visible before, during and after recording.
+let lastCropDimKey = '';
+function syncCropDim() {
+    if (!window.electronAPI?.updateCropDim) return;
+    const crop = sanitizeScreenCrop(state.screenCrop);
+    const active = Boolean(state.screenCropDim && crop.enabled && state.isScreenSharing && state.sceneShowScreen);
+    const key = active ? JSON.stringify(crop) : '';
+    if (key === lastCropDimKey) return;
+    lastCropDimKey = key;
+    window.electronAPI.updateCropDim({ active, crop });
+}
+
 function drawScreenShareCropped(targetCtx, videoEl, dx, dy, dw, dh) {
     if (!targetCtx || !videoEl) return;
     const vw = videoEl.videoWidth || 0;
     const vh = videoEl.videoHeight || 0;
     if (!vw || !vh) {
-        drawVideoCover(targetCtx, videoEl, dx, dy, dw, dh);
+        drawVideoContain(targetCtx, videoEl, dx, dy, dw, dh);
         return;
     }
 
@@ -5567,7 +5932,7 @@ function drawScreenShareCropped(targetCtx, videoEl, dx, dy, dw, dh) {
         crop && crop.enabled && (crop.x > 0.001 || crop.y > 0.001 || crop.w < 0.999 || crop.h < 0.999)
     );
     if (!isCropped) {
-        drawVideoCover(targetCtx, videoEl, dx, dy, dw, dh);
+        drawVideoContain(targetCtx, videoEl, dx, dy, dw, dh);
         return;
     }
 
@@ -7439,6 +7804,7 @@ function captureFullStudioPrefs() {
         pipRecMode: state.pipRecMode || 'full',
         outputSource: state.outputSource || 'camera',
         screenCrop: sanitizeScreenCrop(state.screenCrop),
+        screenCropDim: Boolean(state.screenCropDim),
         resQuality: DOM.resQualitySelect?.value || '720',
         audioDeviceId: DOM.audioDeviceSelect?.value ?? state.preferredAudioDeviceId ?? '',
         noiseCancel: DOM.noiseCancelToggle ? Boolean(DOM.noiseCancelToggle.checked) : true,
@@ -7451,6 +7817,9 @@ function captureFullStudioPrefs() {
         micMonitorEnabled: Boolean(state.micMonitorEnabled),
         micMonitorVolume: Number.isFinite(state.micMonitorVolume) ? state.micMonitorVolume : 60,
         micDelayMs: Number.isFinite(state.micDelayMs) ? state.micDelayMs : 0,
+        phoneMicDelayMs: state.phoneMicDelayMs,
+        phoneMicDelayAuto: state.phoneMicDelayAuto,
+        phoneForceMjpeg: Boolean(state.phoneForceMjpeg),
         micEqPreset: state.micEqPreset || 'natural',
         micEqLow: Number.isFinite(state.micEqLow) ? state.micEqLow : 0,
         micEqMid: Number.isFinite(state.micEqMid) ? state.micEqMid : 0,
@@ -7574,19 +7943,6 @@ function loadScenesFromStorage() {
                 state.activeSceneId = state.scenes.some(s => s.id === savedActive)
                     ? savedActive
                     : state.scenes[0].id;
-                state.scenes.forEach((sc) => {
-                    const pId = sc.config?.primaryCameraId || '';
-                    if (pId.startsWith('http://') || pId.startsWith('https://')) {
-                        registerDiscoveredIpCamera(pId);
-                    }
-                    if (Array.isArray(sc.config?.extraCameras)) {
-                        sc.config.extraCameras.forEach((ec) => {
-                            if (ec?.deviceId && (ec.deviceId.startsWith('http://') || ec.deviceId.startsWith('https://'))) {
-                                registerDiscoveredIpCamera(ec.deviceId);
-                            }
-                        });
-                    }
-                });
                 return;
             }
         }
@@ -7724,8 +8080,7 @@ function syncDockControlsFromState() {
     if (DOM.micMonitorControls) DOM.micMonitorControls.style.display = state.micMonitorEnabled ? 'flex' : 'none';
     if (DOM.micMonitorVolSlider) DOM.micMonitorVolSlider.value = String(state.micMonitorVolume ?? 60);
     if (DOM.micMonitorVolBadge) DOM.micMonitorVolBadge.textContent = `${state.micMonitorVolume ?? 60}%`;
-    if (DOM.micDelaySlider) DOM.micDelaySlider.value = String(state.micDelayMs ?? 0);
-    if (DOM.micDelayBadge) DOM.micDelayBadge.textContent = `${state.micDelayMs ?? 0} ms`;
+    syncMicDelayUI();
     DOM.micEqPresetBtns?.forEach((btn) => btn.classList.toggle('active', btn.dataset.eqPreset === (state.micEqPreset || 'natural')));
     const fmtDb = (v) => (v > 0 ? `+${v} dB` : `${v} dB`);
     if (DOM.micEqLowSlider) DOM.micEqLowSlider.value = String(state.micEqLow ?? 0);
@@ -7783,6 +8138,8 @@ function syncDockControlsFromState() {
     const sc = sanitizeScreenCrop(state.screenCrop);
     state.screenCrop = sc;
     if (DOM.screenCropToggle) DOM.screenCropToggle.checked = sc.enabled;
+    if (DOM.screenCropDimToggle) DOM.screenCropDimToggle.checked = Boolean(state.screenCropDim);
+    syncPhoneCodecUI();
     if (DOM.screenCropSubtitle) {
         if (sc.enabled) {
             const pctW = Math.round(sc.w * 100);
@@ -8020,30 +8377,40 @@ async function applySceneConfig(rawCfg, options = {}) {
     const silent = Boolean(options.silent);
     const cfg = { ...createBaseSceneDefaults(), ...(rawCfg || {}) };
 
-    // Optional per-scene primary camera switch (USB or Wi-Fi/IP)
-    if (cfg.primaryCameraId) {
-        state.preferredPrimaryCameraId = cfg.primaryCameraId;
-        state.hasSavedCameraPref = true;
-    }
+    // Optional per-scene primary camera switch (USB or Wi-Fi/IP) — only when available and never overwriting user preference with a dead camera
     if (cfg.primaryCameraId && !state.isRecording) {
         const isTargetIp = cfg.primaryCameraId.startsWith('http://') || cfg.primaryCameraId.startsWith('https://');
         const currentPrimaryId = getActivePrimaryCameraId();
         if (isTargetIp) {
             if (!state.isIpCamera || currentPrimaryId !== cfg.primaryCameraId) {
-                registerDiscoveredIpCamera(cfg.primaryCameraId);
-                if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = cfg.primaryCameraId;
-                if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
                 if (!skipCameraStart && state.isCameraRunning) {
-                    await connectIpCamera();
+                    const connected = await connectIpCamera({ urlOverride: cfg.primaryCameraId });
+                    if (connected) {
+                        state.preferredPrimaryCameraId = cfg.primaryCameraId;
+                        state.hasSavedCameraPref = true;
+                        if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = cfg.primaryCameraId;
+                        if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
+                    }
+                } else if (skipCameraStart && !state.hasSavedCameraPref) {
+                    state.preferredPrimaryCameraId = cfg.primaryCameraId;
+                    state.hasSavedCameraPref = true;
                 }
             }
         } else if (
             state.availableVideoInputs.some(c => c.deviceId === cfg.primaryCameraId) &&
             (state.isIpCamera || currentPrimaryId !== cfg.primaryCameraId)
         ) {
-            if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
             if (!skipCameraStart && state.isCameraRunning) {
-                await startCamera();
+                if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
+                const started = await startCamera();
+                if (started) {
+                    state.preferredPrimaryCameraId = cfg.primaryCameraId;
+                    state.hasSavedCameraPref = true;
+                }
+            } else if (skipCameraStart && !state.hasSavedCameraPref) {
+                state.preferredPrimaryCameraId = cfg.primaryCameraId;
+                state.hasSavedCameraPref = true;
+                if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
             }
         }
     }
@@ -8222,6 +8589,9 @@ async function applySceneConfig(rawCfg, options = {}) {
         if ('screenCrop' in rawCfg && rawCfg.screenCrop) {
             state.screenCrop = sanitizeScreenCrop(rawCfg.screenCrop);
         }
+        if ('screenCropDim' in rawCfg) {
+            state.screenCropDim = Boolean(rawCfg.screenCropDim);
+        }
         if ('resQuality' in rawCfg && DOM.resQualitySelect && rawCfg.resQuality) {
             if (Array.from(DOM.resQualitySelect.options).some(o => o.value === rawCfg.resQuality)) {
                 DOM.resQualitySelect.value = rawCfg.resQuality;
@@ -8250,6 +8620,9 @@ async function applySceneConfig(rawCfg, options = {}) {
         if ('micMonitorEnabled' in rawCfg) state.micMonitorEnabled = Boolean(rawCfg.micMonitorEnabled);
         if ('micMonitorVolume' in rawCfg && Number.isFinite(rawCfg.micMonitorVolume)) state.micMonitorVolume = rawCfg.micMonitorVolume;
         if ('micDelayMs' in rawCfg && Number.isFinite(rawCfg.micDelayMs)) state.micDelayMs = rawCfg.micDelayMs;
+        if (Number.isFinite(rawCfg.phoneMicDelayMs)) state.phoneMicDelayMs = rawCfg.phoneMicDelayMs;
+        if ('phoneMicDelayAuto' in rawCfg) state.phoneMicDelayAuto = Boolean(rawCfg.phoneMicDelayAuto);
+        if ('phoneForceMjpeg' in rawCfg) state.phoneForceMjpeg = Boolean(rawCfg.phoneForceMjpeg);
         if ('micEqPreset' in rawCfg && rawCfg.micEqPreset) state.micEqPreset = rawCfg.micEqPreset;
         if ('micEqLow' in rawCfg && Number.isFinite(rawCfg.micEqLow)) state.micEqLow = rawCfg.micEqLow;
         if ('micEqMid' in rawCfg && Number.isFinite(rawCfg.micEqMid)) state.micEqMid = rawCfg.micEqMid;
@@ -8720,9 +9093,7 @@ function closeSceneEditorModal() {
 }
 
 async function openSceneEditorModal(sceneId = null, suggestedName = '') {
-    if (!state.availableVideoInputs || state.availableVideoInputs.length === 0) {
-        await populateDevices();
-    }
+    await populateDevices();
 
     const existing = sceneId ? state.scenes.find(s => s.id === sceneId) : null;
     sceneEditorTargetId = existing ? existing.id : null;
@@ -8826,7 +9197,7 @@ async function saveSceneFromEditor() {
     renderSceneControllerUI();
 
     if (targetSceneId) {
-        await switchToScene(targetSceneId, { silent: true });
+        await switchToScene(targetSceneId, { silent: true, skipCarryover: true });
     }
     showToast(`✅ Escena "${finalName}" guardada y aplicada`, 'fa-clapperboard');
 }
@@ -10095,6 +10466,12 @@ function setupEventListeners() {
         }
     });
 
+    DOM.screenCropDimToggle?.addEventListener('change', (e) => {
+        state.screenCropDim = Boolean(e.target.checked);
+        syncCropDim();
+        scheduleSaveStudioPrefs();
+    });
+
     DOM.openScreenCropBtn?.addEventListener('click', openDesktopSafeZoneSelector);
 
     DOM.hideTaskbarCropBtn?.addEventListener('click', async () => {
@@ -10773,12 +11150,15 @@ function setupEventListeners() {
         const selectedCameraId = e.target.value;
         
         if (selectedCameraId && (selectedCameraId.startsWith('http://') || selectedCameraId.startsWith('https://'))) {
-            if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = selectedCameraId;
-            await connectIpCamera();
-            // Save IP camera preference
+            // Save IP camera preference immediately before connecting
             state.preferredPrimaryCameraId = selectedCameraId;
             state.hasSavedCameraPref = true;
             scheduleSaveStudioPrefs();
+            if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = selectedCameraId;
+            const ok = await connectIpCamera({ urlOverride: selectedCameraId });
+            if (!ok) {
+                populateDevices();
+            }
             return;
         }
 
@@ -10809,21 +11189,28 @@ function setupEventListeners() {
         window.electronAPI.onPhoneDiscovered(async (phone) => {
             if (!phone || !phone.url) return;
 
-            registerDiscoveredIpCamera(phone.url, `📱 ${phone.name} (Wi-Fi: ${phone.ip})`);
+            registerDiscoveredIpCamera(phone.url, `📱 ${phone.name} (Wi-Fi: ${phone.ip})`, { live: true });
             if (DOM.sceneEditorModal?.classList.contains('active')) {
                 populateSceneEditorCameraControls();
             }
 
-            if (DOM.ipCamUrlInput) {
+            const currentInputUrl = DOM.ipCamUrlInput?.value?.trim() || '';
+            const inputIsUsb = isUsbCameraUrl(currentInputUrl);
+            const activeIpSession = Boolean(state.isCameraRunning && state.isIpCamera);
+            const activeIsUsb = Boolean(activeIpSession && (state.isIpUsbCamera || isUsbCameraUrl(state.activeIpCameraUrl)));
+            const currentSelectVal = DOM.cameraDeviceSelect?.value || '';
+
+            if (DOM.ipCamUrlInput && !activeIpSession && !inputIsUsb && !state.hasSavedCameraPref) {
                 DOM.ipCamUrlInput.value = phone.url;
             }
 
-            // Auto-connect if no camera is currently running
-            if (!state.isCameraRunning && !state.hasAutoConnected) {
+            // Auto-connect via Wi-Fi only when no camera is active and the user has NOT manually picked a camera
+            const preferredIsUsb = isUsbCameraUrl(state.preferredPrimaryCameraId);
+            if (!state.isCameraRunning && !state.hasAutoConnected && !state.hasSavedCameraPref && !currentSelectVal && !activeIsUsb && !inputIsUsb && !preferredIsUsb) {
                 state.hasAutoConnected = true;
                 showToast(`📱 ${phone.name} detectado en tu red Wi-Fi. Conectando automáticamente...`, 'fa-bolt');
                 if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = phone.url;
-                await connectIpCamera();
+                await connectIpCamera({ urlOverride: phone.url });
             }
         });
     }
@@ -10926,11 +11313,19 @@ function setupEventListeners() {
         showToast('⚡ Puente USB establecido. Conectando cámara de alta velocidad...', 'fa-circle-check');
 
         // Direct connect to USB forward stream
-        if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = 'http://localhost:8080/video';
+        const usbUrl = 'http://localhost:8080/video';
+        state.preferredPrimaryCameraId = usbUrl;
+        state.hasSavedCameraPref = true;
+        scheduleSaveStudioPrefs();
+        if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = usbUrl;
         if (DOM.phoneCamModal) DOM.phoneCamModal.classList.remove('active');
         if (DOM.ipCamControls) DOM.ipCamControls.style.display = 'block';
-        if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = 'ip_camera_custom';
-        await connectIpCamera();
+        const ok = await connectIpCamera({ urlOverride: usbUrl });
+        if (ok && DOM.cameraDeviceSelect && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === usbUrl)) {
+            DOM.cameraDeviceSelect.value = usbUrl;
+        } else if (!ok) {
+            populateDevices();
+        }
     }
 
     DOM.quickConnectUsbBtn?.addEventListener('click', () => {
@@ -11012,7 +11407,7 @@ function setupEventListeners() {
             micGain: 115,
             micStudioMode: true,
             micLimiterEnabled: true,
-            systemAudioVolume: 32,
+            systemAudioVolume: 60,
             micDuckingEnabled: true,
             micDuckingAmount: 60,
             voiceTargetCenter: 70,
@@ -11025,7 +11420,7 @@ function setupEventListeners() {
             micGain: 105,
             micStudioMode: true,
             micLimiterEnabled: true,
-            systemAudioVolume: 65,
+            systemAudioVolume: 110,
             micDuckingEnabled: true,
             micDuckingAmount: 25,
             voiceTargetCenter: 68,
@@ -11038,11 +11433,26 @@ function setupEventListeners() {
             micGain: 95,
             micStudioMode: false,
             micLimiterEnabled: true,
-            systemAudioVolume: 95,
+            systemAudioVolume: 180,
             micDuckingEnabled: false,
             micDuckingAmount: 25,
             voiceTargetCenter: 62,
             sysTargetCenter: 74
+        },
+        {
+            // Commenting over a video with headphones: strong while you listen, back to 80% while you talk
+            id: 'youtube_comment',
+            name: '▶️ Comentar YouTube',
+            builtIn: true,
+            enableSystemAudio: true,
+            micGain: 115,
+            micStudioMode: true,
+            micLimiterEnabled: true,
+            systemAudioVolume: 200,
+            micDuckingEnabled: true,
+            micDuckingAmount: 60,
+            voiceTargetCenter: 72,
+            sysTargetCenter: 80
         }
     ]);
 
@@ -11052,7 +11462,11 @@ function setupEventListeners() {
             const raw = localStorage.getItem(MIX_PROFILES_STORAGE_KEY);
             if (!raw) return defaults;
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                // Saved lists from older versions lack the built-in profiles added since
+                const missing = defaults.filter(d => !parsed.some(p => p.id === d.id));
+                return [...parsed, ...missing];
+            }
         } catch (_) {}
         return defaults;
     };
@@ -11148,6 +11562,14 @@ function setupEventListeners() {
         syncDockControlsFromState();
         syncMixProfileUI();
         scheduleSaveStudioPrefs();
+        if (profile.enableSystemAudio) {
+            if (state.isSystemAudioActive) {
+                state.userEnabledSystemAudio = true; // keep it on when the desktop scene ends
+            } else if (DOM.systemAudioToggle) {
+                DOM.systemAudioToggle.checked = true;
+                DOM.systemAudioToggle.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        }
         if (!silent) {
             showToast(`🎛️ Perfil aplicado: ${profile.name}`, 'fa-scale-balanced');
         }
@@ -11301,9 +11723,50 @@ function setupEventListeners() {
     });
 
     DOM.micDelaySlider?.addEventListener('input', (e) => {
-        state.micDelayMs = parseInt(e.target.value, 10) || 0;
-        if (DOM.micDelayBadge) DOM.micDelayBadge.textContent = `${state.micDelayMs} ms`;
+        const ms = parseInt(e.target.value, 10) || 0;
+        if (state.isIpCamera) {
+            state.phoneMicDelayMs = ms;
+            state.phoneMicDelayAuto = false; // a manual value wins over the measured one
+        } else {
+            state.micDelayMs = ms;
+        }
+        syncMicDelayUI();
         applyMicProcessingSettings();
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.phoneMicDelayAutoToggle?.addEventListener('change', (e) => {
+        state.phoneMicDelayAuto = e.target.checked;
+        syncMicDelayUI();
+        applyMicProcessingSettings();
+        scheduleSaveStudioPrefs();
+    });
+
+    DOM.phoneForceMjpegToggle?.addEventListener('change', async (e) => {
+        state.phoneForceMjpeg = Boolean(e.target.checked);
+        syncPhoneCodecUI();
+        scheduleSaveStudioPrefs();
+
+        if (state.isIpCamera && state.isCameraRunning && window.electronAPI?.startMobileStream) {
+            const url = (state.activeIpCameraUrl || DOM.ipCamUrlInput?.value || '').trim();
+            if (!url) return;
+            phoneH264Player?.reset();
+            resetPhoneVideoDelay();
+            const wantH264 = await canDecodePhoneH264();
+            const res = await window.electronAPI.startMobileStream(url, { h264: wantH264 });
+            if (res?.success) {
+                state.mobileCodec = res.codec;
+                syncDirectMobileBridgeMode();
+                syncPhoneCodecUI();
+                showToast(
+                    res.codec === 'h264' ? '📱 Teléfono cambiado a H.264' : '📱 Teléfono en modo compatible (MJPEG)',
+                    'fa-mobile-screen'
+                );
+            } else {
+                syncPhoneCodecUI();
+                showToast('No se pudo cambiar el flujo del teléfono', 'fa-triangle-exclamation');
+            }
+        }
     });
 
     const MIC_EQ_PRESETS = {
@@ -11777,6 +12240,13 @@ function setupEventListeners() {
             toggleMicMute();
         });
 
+        window.electronAPI.onSceneMenuToggleSystemAudio?.(() => {
+            if (!DOM.systemAudioToggle) return;
+            const currentlyOn = Boolean(state.isSystemAudioActive || DOM.systemAudioToggle.checked);
+            DOM.systemAudioToggle.checked = !currentlyOn;
+            DOM.systemAudioToggle.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+
         window.electronAPI.onScreenCropUpdated?.((rect) => {
             if (!rect) return;
             state.screenCrop = sanitizeScreenCrop(rect);
@@ -11821,8 +12291,7 @@ function setupEventListeners() {
                 if (state.isScreenSharing && DOM.screenShareVideo && DOM.screenShareVideo.srcObject && DOM.screenShareVideo.paused) {
                     DOM.screenShareVideo.play().catch(() => {});
                 }
-                cancelAnimationFrame(state.animFrameId);
-                clearTimeout(state.animFrameId);
+                cancelNextMasterRender();
                 renderMasterLoop();
             }
         });

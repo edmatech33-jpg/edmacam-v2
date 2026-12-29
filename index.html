@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: blob: data:; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' file: blob: data: http: https:; media-src 'self' file: blob: mediastream: http: https:; connect-src 'self' ws://127.0.0.1:9876 http: https: blob: data:; font-src 'self' file: data:; object-src 'none'; base-uri 'self';">
-    <title>EdmaCam Pro 3.7.1 - Next-Gen Broadcast & Camera Suite</title>
+    <title>EdmaCam Pro 3.7.4 - Next-Gen Broadcast & Camera Suite</title>
     <link rel="icon" type="image/png" href="icon.png">
     
     <!-- Icons FontAwesome 6 Pro-Compatible (Local Offline) -->
@@ -27,7 +27,7 @@
                     <div class="brand-tag">
                         <span class="live-dot" id="liveDot"></span>
                         <span id="systemStatusText">STANDBY</span>
-                        <span class="version-badge">v3.7.1</span>
+                        <span class="version-badge">v3.7.4</span>
                     </div>
                 </div>
             </div>
@@ -784,6 +784,16 @@
                                         <i class="fas fa-expand"></i> 100% Completa
                                     </button>
                                 </div>
+                                <div class="toggle-switch-wrapper">
+                                    <div class="toggle-switch-label">
+                                        <span class="toggle-title"><i class="fas fa-circle-half-stroke"></i> Opacar lo que no se graba</span>
+                                        <span class="toggle-subtitle">Solo lo ves tú: no sale en el video</span>
+                                    </div>
+                                    <label class="switch">
+                                        <input type="checkbox" id="screenCropDimToggle" checked>
+                                        <span class="slider-switch"></span>
+                                    </label>
+                                </div>
                             </div>
 
                             <div class="toggle-switch-wrapper" id="dockMultiCamGroup" style="display: none; margin-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 10px;">
@@ -990,6 +1000,7 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                             <div class="card-desc">Perfiles editables y marcadores guía para que tu voz destaque sobre YouTube o videos del PC sin que un audio tape al otro:</div>
 
                             <div class="preset-grid" style="grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px;">
+                                <button type="button" class="preset-chip mix-profile-chip" data-mix-profile="youtube_comment" style="grid-column: 1 / -1; justify-content: center; font-size: 0.72rem; padding: 6px 4px;" title="Activa el sonido del PC, lo refuerza y lo baja mientras hablas">▶️ Comentar YouTube</button>
                                 <button type="button" class="preset-chip mix-profile-chip active" data-mix-profile="voice_lead" style="justify-content: center; font-size: 0.72rem; padding: 6px 4px;">🎙️ Voz Domina</button>
                                 <button type="button" class="preset-chip mix-profile-chip" data-mix-profile="balanced" style="justify-content: center; font-size: 0.72rem; padding: 6px 4px;">⚖️ Equilibrado</button>
                                 <button type="button" class="preset-chip mix-profile-chip" data-mix-profile="video_lead" style="justify-content: center; font-size: 0.72rem; padding: 6px 4px;">🎬 Video Domina</button>
@@ -1178,7 +1189,17 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                                     <span>Sincronía Labial (Delay Micrófono)</span>
                                     <span class="slider-val-badge" id="micDelayBadge">0 ms</span>
                                 </div>
-                                <input type="range" id="micDelaySlider" min="0" max="300" step="5" value="0" class="pro-slider">
+                                <input type="range" id="micDelaySlider" min="0" max="450" step="5" value="0" class="pro-slider">
+                            </div>
+                            <div class="toggle-switch-wrapper" style="margin-top: 10px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-mobile-screen" style="color: #22d3ee;"></i> Sincronía Automática con el Teléfono</span>
+                                    <span class="toggle-subtitle" id="phoneMicDelayStatus">Mide el retraso de la cámara del teléfono y ajusta tu voz sola</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="phoneMicDelayAutoToggle" checked>
+                                    <span class="slider-switch"></span>
+                                </label>
                             </div>
                         </div>
 
@@ -1248,10 +1269,11 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
 
                                 <div class="slider-group" style="margin-top: 4px;">
                                     <div class="slider-label">
-                                        <span>Volumen del Audio Externo</span>
+                                        <span>Volumen del PC en la grabación</span>
                                         <span id="systemAudioVolBadge" class="slider-value">80%</span>
                                     </div>
-                                    <input type="range" id="systemAudioVolSlider" min="0" max="150" value="80" class="pro-slider">
+                                    <input type="range" id="systemAudioVolSlider" min="0" max="400" value="80" class="pro-slider">
+                                    <span class="toggle-subtitle">Solo cambia lo que se graba, no lo que oyes. Por encima de 100% lo refuerza sin saturar.</span>
                                 </div>
 
                                 <div class="toggle-switch-wrapper" style="margin-top: 4px;">
@@ -1341,6 +1363,17 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
                                 <div style="font-size: 0.72rem; color: #94a3b8; margin-top: 4px;">
                                     Ejemplo: Si tu móvil muestra <code>http://192.168.0.25:8080/video</code>, escríbelo aquí arriba.
                                 </div>
+                            </div>
+
+                            <div class="toggle-switch-wrapper" style="margin-top: 6px;">
+                                <div class="toggle-switch-label">
+                                    <span class="toggle-title"><i class="fas fa-shield-halved" style="color: #22d3ee;"></i> Modo compatible teléfono (MJPEG)</span>
+                                    <span class="toggle-subtitle" id="phoneCodecStatus">Si hay lag o desfase con H.264, actívalo para usar MJPEG</span>
+                                </div>
+                                <label class="switch">
+                                    <input type="checkbox" id="phoneForceMjpegToggle">
+                                    <span class="slider-switch"></span>
+                                </label>
                             </div>
 
                             <div class="slider-label" style="margin-top: 6px;"><span>Resolución y Tasa de Cuadros (Sensor)</span></div>
@@ -2035,6 +2068,8 @@ Hoy vamos a repasar las características más importantes de este proyecto y có
 
     <!-- Main Application Core -->
     <script src="pip-visualizer.js"></script>
+    <script src="phoneH264.js"></script>
+    <script src="faceTracker.js"></script>
     <script src="app.js"></script>
 </body>
 </html>
