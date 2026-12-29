@@ -379,7 +379,7 @@ function createWindow() {
         height: 900,
         minWidth: 1024,
         minHeight: 680,
-        title: 'EdmaCam Pro 3.7.4 - Next-Gen Broadcast & Camera Suite',
+        title: 'EdmaCam Pro 3.7.6 - Next-Gen Broadcast & Camera Suite',
         icon: appIconPath,
         backgroundColor: '#07090e',
         show: true,
@@ -494,6 +494,7 @@ function createWindow() {
             mainWindow.webContents.send('window:hiddenChanged', true);
         }
         schedulePipVisibilityUpdate(0);
+        syncFloatingSceneMenuWindow();
     });
 
     mainWindow.on('hide', () => {
@@ -501,6 +502,7 @@ function createWindow() {
             mainWindow.webContents.send('window:hiddenChanged', true);
         }
         schedulePipVisibilityUpdate(0);
+        syncFloatingSceneMenuWindow();
     });
 
     mainWindow.on('show', () => {
@@ -509,6 +511,7 @@ function createWindow() {
         }
         syncMainWindowContentProtection();
         schedulePipVisibilityUpdate(0);
+        syncFloatingSceneMenuWindow();
     });
 
     mainWindow.on('restore', () => {
@@ -517,6 +520,7 @@ function createWindow() {
         }
         syncMainWindowContentProtection();
         schedulePipVisibilityUpdate(0);
+        syncFloatingSceneMenuWindow();
     });
 
     mainWindow.on('blur', () => {
@@ -1215,7 +1219,12 @@ function ensureSceneMenuWindow() {
 }
 
 function syncFloatingSceneMenuWindow() {
-    if (isQuitting || !floatingSceneMenuState.enabled) {
+    const mainIsMinimizedOrHidden = Boolean(
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        (!mainWindow.isVisible() || mainWindow.isMinimized())
+    );
+    if (isQuitting || !floatingSceneMenuState.enabled || !mainIsMinimizedOrHidden) {
         if (sceneMenuWindow && !sceneMenuWindow.isDestroyed() && sceneMenuWindow.isVisible()) {
             sceneMenuWindow.hide();
         }
@@ -1262,7 +1271,7 @@ ipcMain.on('sceneMenu:micLevel', (event, payload) => {
     if (payload && typeof payload === 'object') {
         lastSceneMicPayload = payload;
     }
-    if (!floatingSceneMenuState.enabled || !sceneMenuReady || !sceneMenuWindow || sceneMenuWindow.isDestroyed()) {
+    if (!floatingSceneMenuState.enabled || !sceneMenuReady || !sceneMenuWindow || sceneMenuWindow.isDestroyed() || !sceneMenuWindow.isVisible()) {
         return;
     }
     sceneMenuWindow.webContents.send('sceneMenu:micLevel', lastSceneMicPayload);
@@ -1272,7 +1281,7 @@ ipcMain.on('sceneMenu:systemLevel', (event, payload) => {
     if (payload && typeof payload === 'object') {
         lastSceneSystemPayload = payload;
     }
-    if (!floatingSceneMenuState.enabled || !sceneMenuReady || !sceneMenuWindow || sceneMenuWindow.isDestroyed()) {
+    if (!floatingSceneMenuState.enabled || !sceneMenuReady || !sceneMenuWindow || sceneMenuWindow.isDestroyed() || !sceneMenuWindow.isVisible()) {
         return;
     }
     sceneMenuWindow.webContents.send('sceneMenu:systemLevel', lastSceneSystemPayload);
@@ -2042,7 +2051,7 @@ function createTray() {
         }
 
         updateTrayMenu();
-        appTray.setToolTip('EdmaCam Pro 3.7.4 - Salida edmacam PRO (30 FPS)');
+        appTray.setToolTip('EdmaCam Pro 3.7.6 - Salida edmacam PRO (30 FPS)');
 
         appTray.on('click', () => {
             focusMainWindow();
@@ -2709,6 +2718,7 @@ ipcMain.handle('mobile:setupUsbBridge', async (event) => {
         req.on('timeout', () => { req.destroy(); resolve({ alive: false }); });
     });
 
+    let finalApkInfo = apkAlive.info || null;
     if (!apkAlive.alive) {
         // Give the app a moment to start then retry
         await new Promise(r => setTimeout(r, 2000));
@@ -2716,7 +2726,13 @@ ipcMain.handle('mobile:setupUsbBridge', async (event) => {
             const req = http.get('http://127.0.0.1:8080/status', { timeout: 3000 }, (res) => {
                 let body = '';
                 res.on('data', (chunk) => { body += chunk; });
-                res.on('end', () => resolve({ alive: true }));
+                res.on('end', () => {
+                    try {
+                        resolve({ alive: true, info: JSON.parse(body) });
+                    } catch (_) {
+                        resolve({ alive: true, info: null });
+                    }
+                });
             });
             req.on('error', () => resolve({ alive: false }));
             req.on('timeout', () => { req.destroy(); resolve({ alive: false }); });
@@ -2730,13 +2746,14 @@ ipcMain.handle('mobile:setupUsbBridge', async (event) => {
                 deviceConnected: true
             };
         }
+        finalApkInfo = retry.info || null;
     }
 
     return {
         success: true,
         url: 'http://localhost:8080/video',
         deviceId: connectedDevice.id,
-        apkInfo: apkAlive.info,
+        apkInfo: finalApkInfo,
         step: 'connected'
     };
 });
@@ -2988,6 +3005,7 @@ let mjpegResponse = null;
 let mjpegActiveUrl = '';
 let mjpegStreamToken = 0;
 let mjpegReconnectTimer = null;
+let mjpegWatchdogTimer = null;
 let previewBusy = false;
 let previewBusySince = 0;
 let pendingPreviewFrame = null; // newest frame received while the window was still drawing the previous one
@@ -3059,6 +3077,10 @@ function stopMobileMjpegStream(sendStandby = false) {
         clearTimeout(mjpegReconnectTimer);
         mjpegReconnectTimer = null;
     }
+    if (mjpegWatchdogTimer) {
+        clearInterval(mjpegWatchdogTimer);
+        mjpegWatchdogTimer = null;
+    }
     if (mjpegResponse) {
         try { mjpegResponse.destroy(); } catch (_) { }
         mjpegResponse = null;
@@ -3092,7 +3114,10 @@ function sendPreviewFrame(frame) {
     previewBusy = true;
     previewBusySince = Date.now();
     pendingPreviewFrame = null;
-    mainWindow.webContents.send('mobile:frame', frame.jpegBuf, { captureEpochMs: phoneTimeToEpochMs(frame.captureUs) });
+    mainWindow.webContents.send('mobile:frame', frame.jpegBuf, {
+        captureEpochMs: phoneTimeToEpochMs(frame.captureUs),
+        streamToken: frame.token
+    });
 }
 
 /** PC time (ms) at which the phone captured a frame, or null when it can't be known. */
@@ -3148,7 +3173,7 @@ function startPhoneClockSync(videoUrl, token) {
     sample();
 }
 
-function dispatchParsedMjpegFrame(jpegBuf, fpsState, captureUs = 0) {
+function dispatchParsedMjpegFrame(jpegBuf, fpsState, captureUs = 0, token = mjpegStreamToken) {
     if (mobileBridgeState.directOutput && mobileBridgeState.outputEnabled) {
         sendPacketToBridgeTcp(jpegBuf, 0);
     }
@@ -3156,7 +3181,7 @@ function dispatchParsedMjpegFrame(jpegBuf, fpsState, captureUs = 0) {
     countMobileFrame(fpsState);
 
     if (mainWindow && !mainWindow.isDestroyed()) {
-        const frame = { jpegBuf, captureUs };
+        const frame = { jpegBuf, captureUs, token };
         if (previewBusy && Date.now() - previewBusySince <= 250) {
             pendingPreviewFrame = frame;
         } else {
@@ -3164,6 +3189,8 @@ function dispatchParsedMjpegFrame(jpegBuf, fpsState, captureUs = 0) {
         }
     }
 }
+
+const MJPEG_STALL_TIMEOUT_MS = 4500;
 
 function startMobileMjpegStream(videoUrl) {
     const safeUrl = sanitizeStreamUrl(videoUrl);
@@ -3190,21 +3217,68 @@ function startMobileMjpegStream(videoUrl) {
                 return;
             }
 
+            let attemptEnded = false;
+            let lastFrameAt = Date.now();
+            let activeRes = null;
+            if (mjpegWatchdogTimer) {
+                clearInterval(mjpegWatchdogTimer);
+                mjpegWatchdogTimer = null;
+            }
+
+            const scheduleReconnect = (errMsg = '') => {
+                if (attemptEnded) return;
+                attemptEnded = true;
+                if (mjpegWatchdogTimer) {
+                    clearInterval(mjpegWatchdogTimer);
+                    mjpegWatchdogTimer = null;
+                }
+                if (activeRes) {
+                    try { activeRes.destroy(); } catch (_) { }
+                    activeRes = null;
+                }
+                try { req.destroy(); } catch (_) { }
+                if (token !== mjpegStreamToken || isQuitting) return;
+                if (!settled) {
+                    finish({ success: false, error: errMsg || 'El teléfono cerró el flujo de video' });
+                    return;
+                }
+                if (!mjpegReconnectTimer) {
+                    mjpegReconnectTimer = setTimeout(() => {
+                        mjpegReconnectTimer = null;
+                        connectAttempt();
+                    }, 650);
+                }
+            };
+
             const req = http.get(safeUrl, { timeout: 6000 }, (res) => {
-                if (token !== mjpegStreamToken) {
+                if (token !== mjpegStreamToken || attemptEnded) {
                     res.destroy();
                     return;
                 }
                 if (res.statusCode && res.statusCode >= 400) {
                     res.destroy();
-                    finish({ success: false, error: `HTTP ${res.statusCode}` });
+                    scheduleReconnect(`HTTP ${res.statusCode}`);
                     return;
                 }
 
+                activeRes = res;
                 mjpegResponse = res;
+                lastFrameAt = Date.now();
                 if (res.socket) {
                     try { res.socket.setNoDelay(true); } catch (_) { }
                 }
+
+                mjpegWatchdogTimer = setInterval(() => {
+                    if (token !== mjpegStreamToken || attemptEnded || isQuitting) {
+                        clearInterval(mjpegWatchdogTimer);
+                        mjpegWatchdogTimer = null;
+                        return;
+                    }
+                    if (Date.now() - lastFrameAt >= MJPEG_STALL_TIMEOUT_MS) {
+                        console.warn('Flujo MJPEG detenido sin frames, reconectando...');
+                        scheduleReconnect('Sin video MJPEG (congelado)');
+                    }
+                }, 1000);
 
                 let acc = Buffer.alloc(0);
                 let expectedLen = -1;
@@ -3214,7 +3288,7 @@ function startMobileMjpegStream(videoUrl) {
                 const eoiMarker = Buffer.from([0xff, 0xd9]);
 
                 res.on('data', (chunk) => {
-                    if (token !== mjpegStreamToken) return;
+                    if (token !== mjpegStreamToken || attemptEnded) return;
                     acc = acc.length === 0 ? chunk : Buffer.concat([acc, chunk]);
 
                     if (acc.length > 8 * 1024 * 1024) {
@@ -3236,8 +3310,14 @@ function startMobileMjpegStream(videoUrl) {
                                 if (eoi === -1) break;
                                 const frame = Buffer.from(acc.subarray(soi, eoi + 2));
                                 acc = acc.subarray(eoi + 2);
-                                if (!settled) finish({ success: true });
-                                dispatchParsedMjpegFrame(frame, fpsState);
+                                lastFrameAt = Date.now();
+                                if (!settled) {
+                                    if (mainWindow && !mainWindow.isDestroyed()) {
+                                        mainWindow.webContents.send('mobile:codec', 'mjpeg', { streamToken: token });
+                                    }
+                                    finish({ success: true, streamToken: token });
+                                }
+                                dispatchParsedMjpegFrame(frame, fpsState, 0, token);
                                 continue;
                             }
 
@@ -3259,45 +3339,25 @@ function startMobileMjpegStream(videoUrl) {
                             const frame = Buffer.from(acc.subarray(0, expectedLen));
                             acc = acc.subarray(expectedLen);
                             expectedLen = -1;
-                            if (!settled) finish({ success: true });
-                            dispatchParsedMjpegFrame(frame, fpsState, captureUs);
+                            lastFrameAt = Date.now();
+                            if (!settled) {
+                                if (mainWindow && !mainWindow.isDestroyed()) {
+                                    mainWindow.webContents.send('mobile:codec', 'mjpeg', { streamToken: token });
+                                }
+                                finish({ success: true, streamToken: token });
+                            }
+                            dispatchParsedMjpegFrame(frame, fpsState, captureUs, token);
                         }
                     }
                 });
 
-                const scheduleReconnect = () => {
-                    if (token !== mjpegStreamToken || isQuitting) return;
-                    if (!settled) {
-                        finish({ success: false, error: 'El teléfono cerró el flujo de video' });
-                        return;
-                    }
-                    if (!mjpegReconnectTimer) {
-                        mjpegReconnectTimer = setTimeout(() => {
-                            mjpegReconnectTimer = null;
-                            connectAttempt();
-                        }, 650);
-                    }
-                };
-
-                res.on('end', scheduleReconnect);
-                res.on('error', scheduleReconnect);
+                res.on('end', () => scheduleReconnect('El teléfono cerró el flujo de video'));
+                res.on('error', (err) => scheduleReconnect(err?.message));
             });
 
             mjpegRequest = req;
-            req.on('timeout', () => {
-                req.destroy();
-                if (!settled) finish({ success: false, error: 'Tiempo de espera agotado' });
-            });
-            req.on('error', (err) => {
-                if (!settled) {
-                    finish({ success: false, error: err.message });
-                } else if (token === mjpegStreamToken && !isQuitting && !mjpegReconnectTimer) {
-                    mjpegReconnectTimer = setTimeout(() => {
-                        mjpegReconnectTimer = null;
-                        connectAttempt();
-                    }, 800);
-                }
-            });
+            req.on('timeout', () => scheduleReconnect('Tiempo de espera agotado'));
+            req.on('error', (err) => scheduleReconnect(err?.message));
         };
 
         connectAttempt();
@@ -3313,6 +3373,8 @@ const H264_KEY = 1;
 const H264_HEARTBEAT = 3;
 const H264_MAX_PACKET_BYTES = 8 * 1024 * 1024;
 const H264_FIRST_FRAME_TIMEOUT_MS = 6000;
+const H264_KEY_RETRY_MS = 2000;
+const H264_STALL_TIMEOUT_MS = 4500;
 
 function createH264PacketParser(onPacket) {
     let chunks = [];
@@ -3368,6 +3430,8 @@ function startMobileH264Stream(videoUrl) {
 
     return new Promise((resolve) => {
         let settled = false;
+        let activeReq = null;
+        let reconnectFailures = 0;
         const finish = (result) => {
             if (settled) return;
             settled = true;
@@ -3375,43 +3439,107 @@ function startMobileH264Stream(videoUrl) {
             resolve(result);
         };
         const firstFrameTimer = setTimeout(() => {
+            if (activeReq) {
+                try { activeReq.destroy(); } catch (_) { }
+            }
             finish({ success: false, error: 'Sin video H.264' });
         }, H264_FIRST_FRAME_TIMEOUT_MS);
 
         const connect = () => {
+            if (token !== mjpegStreamToken || isQuitting) {
+                finish({ success: false, error: 'Cancelado' });
+                return;
+            }
             let ended = false;
             let gotVideo = false;
-            const onEnd = (reason) => {
+            let lastVideoAt = Date.now();
+            let requestedKeyForStall = false;
+            let reconnectKeyTimer = null;
+            if (mjpegWatchdogTimer) {
+                clearInterval(mjpegWatchdogTimer);
+                mjpegWatchdogTimer = null;
+            }
+            const clearTimers = () => {
+                if (reconnectKeyTimer) {
+                    clearTimeout(reconnectKeyTimer);
+                    reconnectKeyTimer = null;
+                }
+                if (mjpegWatchdogTimer) {
+                    clearInterval(mjpegWatchdogTimer);
+                    mjpegWatchdogTimer = null;
+                }
+            };
+            const onEnd = (reason, isStall = false) => {
                 if (ended) return;
                 ended = true;
-                req.destroy();
+                clearTimers();
+                try { req.destroy(); } catch (_) { }
                 if (token !== mjpegStreamToken || isQuitting) {
                     finish({ success: false, error: 'Cancelado' });
                 } else if (!settled) {
                     finish({ success: false, error: reason });
-                } else if (gotVideo) {
-                    mjpegReconnectTimer = setTimeout(connect, 650);
+                } else if (gotVideo && !isStall && reconnectFailures < 2) {
+                    reconnectFailures++;
+                    mjpegReconnectTimer = setTimeout(() => {
+                        mjpegReconnectTimer = null;
+                        connect();
+                    }, 650);
                 } else {
-                    // H.264 stopped working: negotiate again, falling back to JPEG
-                    restartPhoneStream(safeUrl, token);
+                    // H.264 stalled or stopped recovering: fall back cleanly to JPEG
+                    console.warn('Flujo H.264 inestable/congelado, cambiando a MJPEG:', reason);
+                    restartPhoneStream(safeUrl, token, false);
                 }
             };
+            if (settled) {
+                reconnectKeyTimer = setTimeout(() => {
+                    onEnd('Reconexión H.264 sin keyframe', true);
+                }, H264_FIRST_FRAME_TIMEOUT_MS);
+            }
             const req = http.get(h264Url, { timeout: 6000 }, (res) => {
+                if (token !== mjpegStreamToken || ended) {
+                    res.destroy();
+                    return;
+                }
                 const type = String(res.headers['content-type'] || '');
                 if (res.statusCode !== 200 || !type.startsWith(H264_CONTENT_TYPE)) {
                     onEnd('La app del teléfono no ofrece H.264');
                     return;
                 }
                 mjpegResponse = res;
+                lastVideoAt = Date.now();
                 try { res.socket.setNoDelay(true); } catch (_) { }
+                mjpegWatchdogTimer = setInterval(() => {
+                    if (token !== mjpegStreamToken || ended || isQuitting) {
+                        clearTimers();
+                        return;
+                    }
+                    const idleMs = Date.now() - lastVideoAt;
+                    if (gotVideo && idleMs >= H264_KEY_RETRY_MS && !requestedKeyForStall) {
+                        requestedKeyForStall = true;
+                        requestPhoneKeyFrame();
+                    }
+                    if (idleMs >= H264_STALL_TIMEOUT_MS) {
+                        onEnd('Sin frames H.264 (video congelado)', true);
+                    }
+                }, 1000);
                 const parse = createH264PacketParser((packet) => {
                     if (packet.type === H264_HEARTBEAT) return;
                     const key = packet.type === H264_KEY;
+                    lastVideoAt = Date.now();
+                    requestedKeyForStall = false;
                     if (!gotVideo) {
                         if (!key) return;
                         gotVideo = true;
+                        reconnectFailures = 0;
+                        if (reconnectKeyTimer) {
+                            clearTimeout(reconnectKeyTimer);
+                            reconnectKeyTimer = null;
+                        }
                         startPhoneClockSyncOnce();
-                        finish({ success: true, codec: 'h264' });
+                        if (mainWindow && !mainWindow.isDestroyed()) {
+                            mainWindow.webContents.send('mobile:codec', 'h264', { streamToken: token });
+                        }
+                        finish({ success: true, codec: 'h264', streamToken: token });
                     }
                     countMobileFrame(fpsState);
                     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -3422,7 +3550,8 @@ function startMobileH264Stream(videoUrl) {
                         height: packet.height,
                         rotation: packet.rotation,
                         mirror: packet.mirror,
-                        captureEpochMs: phoneTimeToEpochMs(packet.captureUs)
+                        captureEpochMs: phoneTimeToEpochMs(packet.captureUs),
+                        streamToken: token
                     });
                 });
                 res.on('data', (chunk) => {
@@ -3432,6 +3561,7 @@ function startMobileH264Stream(videoUrl) {
                 res.on('end', () => onEnd('El teléfono cerró el video H.264'));
                 res.on('error', (err) => onEnd(err.message));
             });
+            activeReq = req;
             mjpegRequest = req;
             req.on('timeout', () => onEnd('Tiempo de espera agotado'));
             req.on('error', (err) => onEnd(err.message));
@@ -3448,12 +3578,11 @@ function startMobileH264Stream(videoUrl) {
     });
 }
 
-function restartPhoneStream(url, token) {
+function restartPhoneStream(url, token, allowH264 = true) {
     const attempt = async () => {
         if (token !== mjpegStreamToken || isQuitting) return;
-        const res = await startMobileStream(url, true);
+        const res = await startMobileStream(url, allowH264);
         if (res.success) {
-            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mobile:codec', res.codec);
             return;
         }
         token = mjpegStreamToken;
@@ -3470,7 +3599,7 @@ async function startMobileStream(url, allowH264) {
         console.log('Teléfono sin H.264, se usa JPEG:', res.error);
     }
     const res = await startMobileMjpegStream(url);
-    return res.success ? { ...res, codec: 'mjpeg' } : res;
+    return res.success ? { ...res, codec: 'mjpeg', streamToken: res.streamToken } : res;
 }
 
 function requestPhoneKeyFrame() {

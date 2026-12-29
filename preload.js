@@ -35,7 +35,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ackMobilePreviewFrame: () => ipcRenderer.send('mobile:previewAck'),
     onMobileFrame: (callback) => ipcRenderer.on('mobile:frame', (_, buf, meta) => callback(buf, meta)),
     onMobileH264: (callback) => ipcRenderer.on('mobile:h264', (_, packet) => callback(packet)),
-    onMobileCodec: (callback) => ipcRenderer.on('mobile:codec', (_, codec) => callback(codec)),
+    onMobileCodec: (callback) => ipcRenderer.on('mobile:codec', (_, codec, meta) => callback(codec, meta)),
     requestMobileKeyFrame: () => ipcRenderer.send('mobile:requestKeyFrame'),
     onMobileStats: (callback) => ipcRenderer.on('mobile:stats', (_, stats) => callback(stats)),
     installOutputDriver: () => ipcRenderer.invoke('edmacamOutput:installDriver'),

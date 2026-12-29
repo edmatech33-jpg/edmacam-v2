@@ -213,6 +213,8 @@ const state = {
     cameraPipActive: false, // In-Canvas Camera Miniature
     pipSize: 28,            // 15% to 55%
     pipShape: 'rounded',    // 'rounded', 'circle', 'rectangle', 'square', 'vertical'
+    cameraPipShapes: {},    // Legacy mirror { [cameraId]: pipShape }
+    cameraPipStyles: {},    // { [cameraId]: { pipShape, pipSize, pipPosition, pipCustomPos, pipBorderColor, pipBorderMode, pipBorderWidth, pipVoiceReactive, pipVoiceStyle } }
     pipPosition: 'bottom-right', // 'bottom-right', 'bottom-left', 'top-right', 'top-left', 'center', 'custom'
     pipCustomPos: null,     // { normX, normY } in [0..1] when dragged
     pipBorderColor: '#6366f1',
@@ -416,6 +418,8 @@ function cacheDOMElements() {
     DOM.customBgResetBtn = document.getElementById('customBgResetBtn');
 
     // Glow
+    DOM.glowControlCard = document.getElementById('glowControlCard');
+    DOM.glowControlSubtitle = document.getElementById('glowControlSubtitle');
     DOM.glowToggle = document.getElementById('glowToggle');
     DOM.glowOptions = document.getElementById('glowOptions');
     DOM.glowColor = document.getElementById('glowColor');
@@ -486,6 +490,7 @@ function cacheDOMElements() {
     DOM.pipSizeSlider = document.getElementById('pipSizeSlider');
     DOM.pipSizeBadge = document.getElementById('pipSizeBadge');
     DOM.pipShapeSelect = document.getElementById('pipShapeSelect');
+    DOM.pipShapeCamHint = document.getElementById('pipShapeCamHint');
     DOM.pipPositionSelect = document.getElementById('pipPositionSelect');
     DOM.pipBorderColor = document.getElementById('pipBorderColor');
     DOM.pipRainbowBorderBtn = document.getElementById('pipRainbowBorderBtn');
@@ -738,6 +743,11 @@ function cacheDOMElements() {
     DOM.sceneEdPipSizeSlider = document.getElementById('sceneEdPipSizeSlider');
     DOM.sceneEdPipSizeBadge = document.getElementById('sceneEdPipSizeBadge');
     DOM.sceneEdPipBorderSelect = document.getElementById('sceneEdPipBorderSelect');
+    DOM.sceneEdPipBorderColor = document.getElementById('sceneEdPipBorderColor');
+    DOM.sceneEdPipBorderColorHex = document.getElementById('sceneEdPipBorderColorHex');
+    DOM.sceneEdPipBorderWidthGroup = document.getElementById('sceneEdPipBorderWidthGroup');
+    DOM.sceneEdPipBorderWidthSlider = document.getElementById('sceneEdPipBorderWidthSlider');
+    DOM.sceneEdPipBorderWidthBadge = document.getElementById('sceneEdPipBorderWidthBadge');
     DOM.sceneEdPipVoiceToggle = document.getElementById('sceneEdPipVoiceToggle');
     DOM.sceneEdPipVoiceStyleGroup = document.getElementById('sceneEdPipVoiceStyleGroup');
     DOM.sceneEdPipVoiceStyleSelect = document.getElementById('sceneEdPipVoiceStyleSelect');
@@ -2281,7 +2291,7 @@ function registerDiscoveredIpCamera(rawUrl, customLabel = '', opts = {}) {
         if (markSeen) existing.lastSeen = Date.now();
         if (DOM.cameraDeviceSelect) {
             const opt = Array.from(DOM.cameraDeviceSelect.options).find(o => o.value === url);
-            if (opt && customLabel) opt.textContent = customLabel;
+            if (opt && customLabel && opt.textContent !== customLabel) opt.textContent = customLabel;
         }
         return existing;
     }
@@ -2318,6 +2328,201 @@ function getAllAvailableCameras() {
     (state.availableVideoInputs || []).forEach(add);
     (state.discoveredIpCameras || []).forEach(add);
     return list;
+}
+
+const VALID_PIP_SHAPES = new Set(['rounded', 'vertical', 'circle', 'rectangle', 'square']);
+const VALID_PIP_POSITIONS = new Set(['bottom-right', 'bottom-left', 'top-right', 'top-left', 'center', 'custom']);
+const VALID_PIP_BORDER_MODES = new Set(['solid', 'argb', 'cyber', 'pulse', 'none']);
+const VALID_PIP_VOICE_STYLES = new Set(['border', 'wave-rays', 'eq-blocks', 'dot-rays', 'dash-bars', 'dot-ring', 'pixel-matrix']);
+
+function normalizeCameraShapeKey(rawId) {
+    const s = String(rawId || '').trim();
+    if (!s || s === 'ip_camera_custom') return '';
+    if (s.startsWith('http://') || s.startsWith('https://')) {
+        return normalizeIpCameraUrl(s);
+    }
+    return s;
+}
+
+function getCameraLabelForShapeHint(cameraId) {
+    const key = normalizeCameraShapeKey(cameraId);
+    if (!key) return '';
+    const match = getAllAvailableCameras().find(c => normalizeCameraShapeKey(c.deviceId) === key);
+    const label = (match?.label || key).trim();
+    return label.length > 36 ? `${label.slice(0, 33)}...` : label;
+}
+
+function sanitizePipStylePatch(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    if (VALID_PIP_SHAPES.has(raw.pipShape)) out.pipShape = raw.pipShape;
+    if (Number.isFinite(Number(raw.pipSize))) {
+        out.pipSize = Math.max(10, Math.min(65, Math.round(Number(raw.pipSize))));
+    }
+    if (VALID_PIP_POSITIONS.has(raw.pipPosition)) out.pipPosition = raw.pipPosition;
+    if ('pipCustomPos' in raw) {
+        if (raw.pipCustomPos && Number.isFinite(raw.pipCustomPos.normX) && Number.isFinite(raw.pipCustomPos.normY)) {
+            out.pipCustomPos = {
+                normX: Math.max(0, Math.min(1, raw.pipCustomPos.normX)),
+                normY: Math.max(0, Math.min(1, raw.pipCustomPos.normY))
+            };
+        } else if (raw.pipCustomPos === null) {
+            out.pipCustomPos = null;
+        }
+    }
+    if (typeof raw.pipBorderColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.pipBorderColor.trim())) {
+        out.pipBorderColor = raw.pipBorderColor.trim().toLowerCase();
+    }
+    if (VALID_PIP_BORDER_MODES.has(raw.pipBorderMode)) out.pipBorderMode = raw.pipBorderMode;
+    if (Number.isFinite(Number(raw.pipBorderWidth))) {
+        out.pipBorderWidth = Math.max(2, Math.min(10, Math.round(Number(raw.pipBorderWidth))));
+    }
+    if (typeof raw.pipVoiceReactive === 'boolean') out.pipVoiceReactive = raw.pipVoiceReactive;
+    if (VALID_PIP_VOICE_STYLES.has(raw.pipVoiceStyle)) out.pipVoiceStyle = raw.pipVoiceStyle;
+    return out;
+}
+
+function cloneCameraPipStylesMap(map) {
+    const out = {};
+    if (!map || typeof map !== 'object') return out;
+    for (const [k, v] of Object.entries(map)) {
+        const key = normalizeCameraShapeKey(k);
+        const clean = sanitizePipStylePatch(v);
+        if (key && Object.keys(clean).length > 0) {
+            if (clean.pipCustomPos) clean.pipCustomPos = { ...clean.pipCustomPos };
+            out[key] = clean;
+        }
+    }
+    return out;
+}
+
+function getSavedCameraPipStyle(cameraId) {
+    const key = normalizeCameraShapeKey(cameraId);
+    if (!key) return {};
+    const fromStyles = (state.cameraPipStyles && typeof state.cameraPipStyles === 'object')
+        ? sanitizePipStylePatch(state.cameraPipStyles[key])
+        : {};
+    if (!fromStyles.pipShape && state.cameraPipShapes && VALID_PIP_SHAPES.has(state.cameraPipShapes[key])) {
+        fromStyles.pipShape = state.cameraPipShapes[key];
+    }
+    return fromStyles;
+}
+
+function getSavedCameraPipShape(cameraId) {
+    return getSavedCameraPipStyle(cameraId).pipShape || '';
+}
+
+function getPipStyleTargetCameraId() {
+    return getActivePrimaryCameraId() || DOM.cameraDeviceSelect?.value || state.preferredPrimaryCameraId || '';
+}
+
+function updatePipShapeCamHint() {
+    if (!DOM.pipShapeCamHint) return;
+    const key = normalizeCameraShapeKey(getPipStyleTargetCameraId());
+    if (!key) {
+        DOM.pipShapeCamHint.textContent = 'El estilo de miniatura se guarda por cámara.';
+        return;
+    }
+    const label = getCameraLabelForShapeHint(key);
+    const hasSaved = Object.keys(getSavedCameraPipStyle(key)).length > 0;
+    DOM.pipShapeCamHint.textContent = hasSaved
+        ? `Estilo guardado para: ${label}`
+        : `Se guardará para: ${label}`;
+}
+
+function saveCameraPipStyle(cameraId, patch) {
+    const key = normalizeCameraShapeKey(cameraId);
+    const clean = sanitizePipStylePatch(patch);
+    if (!key || Object.keys(clean).length === 0) return;
+    if (!state.cameraPipStyles || typeof state.cameraPipStyles !== 'object') {
+        state.cameraPipStyles = {};
+    }
+    if (!state.cameraPipShapes || typeof state.cameraPipShapes !== 'object') {
+        state.cameraPipShapes = {};
+    }
+    state.cameraPipStyles[key] = {
+        ...sanitizePipStylePatch(state.cameraPipStyles[key]),
+        ...clean
+    };
+    if (clean.pipShape) {
+        state.cameraPipShapes[key] = clean.pipShape;
+    }
+    updatePipShapeCamHint();
+    scheduleSaveStudioPrefs();
+}
+
+function saveCameraPipShape(cameraId, shape) {
+    saveCameraPipStyle(cameraId, { pipShape: shape });
+}
+
+function applySavedStyleForCamera(cameraId) {
+    const saved = getSavedCameraPipStyle(cameraId);
+    let changed = false;
+    if (saved.pipShape && saved.pipShape !== state.pipShape) {
+        state.pipShape = saved.pipShape;
+        if (DOM.pipShapeSelect) DOM.pipShapeSelect.value = saved.pipShape;
+        changed = true;
+    }
+    if (Number.isFinite(saved.pipSize) && saved.pipSize !== state.pipSize) {
+        state.pipSize = saved.pipSize;
+        if (DOM.pipSizeSlider) DOM.pipSizeSlider.value = String(saved.pipSize);
+        if (DOM.pipSizeBadge) DOM.pipSizeBadge.textContent = `${saved.pipSize}%`;
+        changed = true;
+    }
+    if (saved.pipPosition && saved.pipPosition !== state.pipPosition) {
+        state.pipPosition = saved.pipPosition;
+        if (DOM.pipPositionSelect) DOM.pipPositionSelect.value = saved.pipPosition;
+        changed = true;
+    }
+    if ('pipCustomPos' in saved) {
+        state.pipCustomPos = saved.pipCustomPos ? { ...saved.pipCustomPos } : null;
+        changed = true;
+    } else if (saved.pipPosition && saved.pipPosition !== 'custom' && state.pipCustomPos) {
+        state.pipCustomPos = null;
+        changed = true;
+    }
+    if (saved.pipBorderColor && saved.pipBorderColor !== state.pipBorderColor) {
+        state.pipBorderColor = saved.pipBorderColor;
+        if (DOM.pipBorderColor) DOM.pipBorderColor.value = saved.pipBorderColor;
+        changed = true;
+    }
+    if (saved.pipBorderMode && saved.pipBorderMode !== state.pipBorderMode) {
+        state.pipBorderMode = saved.pipBorderMode;
+        state.pipRainbowBorder = (saved.pipBorderMode === 'argb');
+        refreshPipBorderUIFn?.();
+        changed = true;
+    }
+    if (Number.isFinite(saved.pipBorderWidth) && saved.pipBorderWidth !== state.pipBorderWidth) {
+        state.pipBorderWidth = saved.pipBorderWidth;
+        if (DOM.pipBorderWidthSlider) DOM.pipBorderWidthSlider.value = String(saved.pipBorderWidth);
+        if (DOM.pipBorderWidthBadge) DOM.pipBorderWidthBadge.textContent = `${saved.pipBorderWidth}px`;
+        changed = true;
+    }
+    if (typeof saved.pipVoiceReactive === 'boolean' && saved.pipVoiceReactive !== state.pipVoiceReactive) {
+        state.pipVoiceReactive = saved.pipVoiceReactive;
+        if (DOM.pipVoiceReactiveToggle) DOM.pipVoiceReactiveToggle.checked = saved.pipVoiceReactive;
+        if (DOM.pipVoiceStyleGroup) DOM.pipVoiceStyleGroup.style.display = saved.pipVoiceReactive ? 'flex' : 'none';
+        if (saved.pipVoiceReactive && (!state.micStream || !state.audioAnalyser)) {
+            setupMicrophone().catch(() => {});
+        }
+        changed = true;
+    }
+    if (saved.pipVoiceStyle && saved.pipVoiceStyle !== state.pipVoiceStyle) {
+        state.pipVoiceStyle = saved.pipVoiceStyle;
+        DOM.pipVoiceStyleCards?.forEach((card) => {
+            card.classList.toggle('active', card.dataset.voiceStyle === saved.pipVoiceStyle);
+        });
+        changed = true;
+    }
+    if (changed) {
+        state.visualStateRev++;
+        syncFloatingPipState();
+    }
+    updatePipShapeCamHint();
+}
+
+function applySavedShapeForCamera(cameraId) {
+    applySavedStyleForCamera(cameraId);
 }
 
 function getActivePrimaryCameraId() {
@@ -2393,6 +2598,7 @@ async function populateDevices(triggerMicSetup = false) {
                 DOM.cameraDeviceSelect.prepend(missingOpt);
                 DOM.cameraDeviceSelect.value = '';
             }
+            updatePipShapeCamHint();
         }
 
         if (DOM.audioDeviceSelect) {
@@ -2512,8 +2718,22 @@ let mjpegCtx = null;
 let mjpegAnimId = null;
 let activeStreamLoopFn = null;
 let lastMjpegLoopTime = 0;
+let activeMobileStreamToken = null;
+let connectIpSeq = 0;
+let activeUsbPhoneIp = '';
+
+function isSameWifiPhoneUrl(rawUrl, wifiIp) {
+    if (!rawUrl || !wifiIp) return false;
+    try {
+        const u = new URL(rawUrl.startsWith('http') ? rawUrl : `http://${rawUrl}`);
+        return u.hostname === wifiIp;
+    } catch (_) {
+        return false;
+    }
+}
 
 async function connectIpCamera(options = {}) {
+    const myConnectSeq = ++connectIpSeq;
     let rawInput = (options && options.urlOverride) || DOM.ipCamUrlInput?.value?.trim();
     if (!rawInput) {
         showToast('Ingresa la URL del teléfono (ej: http://192.168.0.X:8080/video)', 'fa-triangle-exclamation');
@@ -2541,30 +2761,38 @@ async function connectIpCamera(options = {}) {
     const isUsb = isUsbCameraUrl(url);
 
     try {
+        let nextUsbPhoneIp = '';
         if (isUsb) {
             showToast('Activando túnel USB de alta velocidad...', 'fa-bolt');
             if (window.electronAPI && window.electronAPI.setupUsbBridge) {
                 const bridgeRes = await window.electronAPI.setupUsbBridge();
+                if (myConnectSeq !== connectIpSeq) return false;
                 if (bridgeRes && bridgeRes.success === false) {
                     removeDiscoveredIpCamera(url);
                     showToast(bridgeRes.error || 'No se pudo conectar por cable USB', 'fa-triangle-exclamation');
                     return false;
                 }
+                nextUsbPhoneIp = String(bridgeRes?.apkInfo?.wifiIp || '').trim();
             }
             await new Promise(r => setTimeout(r, 600));
+            if (myConnectSeq !== connectIpSeq) return false;
         } else {
             showToast('Conectando a cámara del teléfono...', 'fa-wifi');
         }
 
-        // Stop current stream if running
-        stopCamera();
+        // Stop current stream if running (preserve this connect attempt's sequence)
+        stopCamera({ preserveConnectSeq: true });
         state.activeIpCameraUrl = url;
         state.isIpUsbCamera = Boolean(isUsb);
+        activeUsbPhoneIp = isUsb ? nextUsbPhoneIp : '';
+        activeMobileStreamToken = -1;
 
         const initProfile = getSelectedResolutionProfile();
         await sendMobileQualityCommand(initProfile.key, url);
+        if (myConnectSeq !== connectIpSeq) return false;
         if (initProfile.key !== '720') {
             await new Promise(r => setTimeout(r, 220));
+            if (myConnectSeq !== connectIpSeq) return false;
         }
 
         if (mjpegAnimId) {
@@ -2621,10 +2849,12 @@ async function connectIpCamera(options = {}) {
         if (window.electronAPI && window.electronAPI.startMobileStream) {
             phoneH264Player?.reset();
             const directRes = await window.electronAPI.startMobileStream(url, { h264: await canDecodePhoneH264() });
+            if (myConnectSeq !== connectIpSeq) return false;
             if (directRes && directRes.success) {
                 usingNativeDirectStream = true;
                 state.mobileCodec = directRes.codec;
                 state.useDirectMobileStream = true;
+                activeMobileStreamToken = (directRes.streamToken !== undefined) ? directRes.streamToken : null;
             }
         }
 
@@ -2678,24 +2908,33 @@ async function connectIpCamera(options = {}) {
                         mjpegImg.src = objUrl;
                         await new Promise(r => setTimeout(r, 150));
                         frameReady = true;
-                        setTimeout(() => { if (state.isCameraRunning) mjpegImg.src = url; }, 500);
+                        setTimeout(() => {
+                            if (state.isCameraRunning && myConnectSeq === connectIpSeq && state.activeIpCameraUrl === url && mjpegImg) {
+                                mjpegImg.src = url;
+                            }
+                        }, 500);
                     }
                 } catch (_) {}
             }
 
+            if (myConnectSeq !== connectIpSeq) return false;
             if (options.requireSignal && !frameReady) {
-                mjpegImg.src = '';
+                if (mjpegImg) mjpegImg.src = '';
                 mjpegImg = null;
                 state.activeIpCameraUrl = '';
                 state.isIpUsbCamera = false;
+                activeUsbPhoneIp = '';
+                activeMobileStreamToken = null;
                 removeDiscoveredIpCamera(url);
                 return false;
             }
             if (!frameReady) {
-                mjpegImg.src = '';
+                if (mjpegImg) mjpegImg.src = '';
                 mjpegImg = null;
                 state.activeIpCameraUrl = '';
                 state.isIpUsbCamera = false;
+                activeUsbPhoneIp = '';
+                activeMobileStreamToken = null;
                 removeDiscoveredIpCamera(url);
                 showToast('La cámara del teléfono no responde en ' + url, 'fa-triangle-exclamation');
                 return false;
@@ -2771,6 +3010,11 @@ async function connectIpCamera(options = {}) {
         if (DOM.cameraDeviceSelect && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === url)) {
             DOM.cameraDeviceSelect.value = url;
         }
+        if (!options.skipCameraShapeRestore) {
+            applySavedShapeForCamera(url);
+        } else {
+            updatePipShapeCamHint();
+        }
         resetPhoneVideoDelay();
         state.cameraFrameSeq++;
         state.lastRenderedCamSeq = -1;
@@ -2806,9 +3050,13 @@ async function connectIpCamera(options = {}) {
         return true;
     } catch (err) {
         console.error('IP Cam connect error:', err);
-        state.activeIpCameraUrl = '';
-        state.isIpUsbCamera = false;
-        removeDiscoveredIpCamera(url);
+        if (myConnectSeq === connectIpSeq) {
+            state.activeIpCameraUrl = '';
+            state.isIpUsbCamera = false;
+            activeUsbPhoneIp = '';
+            activeMobileStreamToken = null;
+            removeDiscoveredIpCamera(url);
+        }
         showToast('Error de conexión: ' + (err.message || 'Verifica la IP o el cable USB'), 'fa-triangle-exclamation');
         return false;
     }
@@ -2933,11 +3181,15 @@ async function openCameraStream(deviceId, profile) {
     throw lastErr || new Error('No se pudo abrir la cámara');
 }
 
-async function startCamera() {
+async function startCamera(options = {}) {
+    const skipCameraShapeRestore = Boolean(options && options.skipCameraShapeRestore);
     try {
         updateSystemStatus('INICIANDO CÁMARA...', false);
 
         // Reset IP camera and screen share state when starting local USB webcam
+        connectIpSeq++;
+        activeMobileStreamToken = null;
+        activeUsbPhoneIp = '';
         state.isIpCamera = false;
         state.useDirectMobileStream = false;
         state.mobileCodec = null;
@@ -3036,6 +3288,11 @@ async function startCamera() {
         state.isCameraRunning = true;
         state.cameraFrameSeq++;
         state.lastRenderedCamSeq = -1;
+        if (!skipCameraShapeRestore) {
+            applySavedShapeForCamera(deviceId || nativeSettings.deviceId || settings.deviceId || '');
+        } else {
+            updatePipShapeCamHint();
+        }
         if (state.multiCamEnabled && state.activeExtraCameras.length > 0) {
             syncExtraCameraStreams(state.activeExtraCameras);
         }
@@ -3211,7 +3468,12 @@ function refreshHardwareSensorControls(track) {
 }
 
 
-function stopCamera() {
+function stopCamera(options = {}) {
+    if (!options || !options.preserveConnectSeq) {
+        connectIpSeq++;
+    }
+    activeMobileStreamToken = null;
+    activeUsbPhoneIp = '';
     stopRealFpsTracker();
     stopAllExtraCameraStreams();
     if (state.isRecording) stopRecording();
@@ -4354,8 +4616,14 @@ async function switchPhoneToJpeg(err) {
         syncPhoneCodecUI();
         return;
     }
+    const myConnectSeq = connectIpSeq;
+    activeMobileStreamToken = -1;
     const res = await window.electronAPI.startMobileStream(state.activeIpCameraUrl || DOM.ipCamUrlInput?.value || '', { h264: false });
-    if (res?.success) state.mobileCodec = res.codec;
+    if (myConnectSeq !== connectIpSeq) return;
+    if (res?.success) {
+        state.mobileCodec = res.codec;
+        activeMobileStreamToken = (res.streamToken !== undefined) ? res.streamToken : null;
+    }
     syncDirectMobileBridgeMode();
     syncPhoneCodecUI();
 }
@@ -4367,8 +4635,19 @@ function ensurePhoneH264Listeners() {
         onKeyFrameNeeded: () => window.electronAPI.requestMobileKeyFrame(),
         onFatal: switchPhoneToJpeg
     });
-    window.electronAPI.onMobileH264((packet) => phoneH264Player.push(packet));
-    window.electronAPI.onMobileCodec((codec) => {
+    window.electronAPI.onMobileH264((packet) => {
+        if (activeMobileStreamToken !== null && packet?.streamToken != null && packet.streamToken !== activeMobileStreamToken) {
+            return;
+        }
+        phoneH264Player.push(packet);
+    });
+    window.electronAPI.onMobileCodec((codec, meta) => {
+        if (meta && meta.streamToken !== undefined && meta.streamToken !== null) {
+            activeMobileStreamToken = meta.streamToken;
+        }
+        if (codec !== 'h264') {
+            phoneH264Player?.reset();
+        }
         state.mobileCodec = codec;
         syncDirectMobileBridgeMode();
         syncPhoneCodecUI();
@@ -4383,6 +4662,10 @@ function ensureMobileDirectListeners(updateDimsFn) {
     ensurePhoneH264Listeners();
 
     window.electronAPI.onMobileFrame(async (jpegBytes, meta) => {
+        if (activeMobileStreamToken !== null && meta?.streamToken != null && meta.streamToken !== activeMobileStreamToken) {
+            window.electronAPI.ackMobilePreviewFrame?.();
+            return;
+        }
         if (!state.isCameraRunning || !state.isIpCamera || !state.useDirectMobileStream) {
             window.electronAPI.ackMobilePreviewFrame?.();
             return;
@@ -4475,7 +4758,7 @@ function dispatchBridgeFrame(sourceCanvasOrVideo, liveFilter, useBypassDraw) {
     }
     if (state.outputWs.bufferedAmount > 131072) return;
     const nowMs = performance.now();
-    const minBridgeIntervalMs = state.isRecording ? 60 : 28;
+    const minBridgeIntervalMs = state.isRecording ? 100 : 28;
     if (nowMs - state.outputLastSent < minBridgeIntervalMs) return;
 
     state.outputLastSent = nowMs;
@@ -4751,7 +5034,7 @@ function renderMasterLoop(forceSensorSync = false) {
         isCameraOutputOnly
     );
     const needsPipCleanBuffer = Boolean(
-        hasPipActive && (state.bgMode !== 'none' || state.glowEnabled)
+        hasPipActive && state.bgMode !== 'none'
     );
 
     let cleanCameraBuffer = null;
@@ -4769,7 +5052,10 @@ function renderMasterLoop(forceSensorSync = false) {
     // 4. CAMERA MINIATURE (PIP) OVERLAY — Siempre dibuja la miniatura limpia en el video grabado
     // (sin el badge REC ni los botones App/Pausar/Detener de la ventana flotante, que quedan ocultos de la captura)
     const hasExtraCams = isMultiCamActive();
-    if ((hasPipActive || hasExtraCams) && state.pipVoiceReactive) {
+    const anyExtraVoice = hasExtraCams && state.activeExtraCameras.some(ec => (
+        typeof ec.voiceReactive === 'boolean' ? ec.voiceReactive : Boolean(state.pipVoiceReactive)
+    ));
+    if ((hasPipActive && state.pipVoiceReactive) || anyExtraVoice) {
         updatePipVoicePhase(perfNow);
     }
     const shouldDrawCanvasPip = Boolean(state.cameraPipActive);
@@ -4781,6 +5067,10 @@ function renderMasterLoop(forceSensorSync = false) {
         for (const extraCam of state.activeExtraCameras) {
             const extraSrc = getExtraCameraVideoSource(extraCam.deviceId);
             if (extraSrc) {
+                const extraVoiceReactive = typeof extraCam.voiceReactive === 'boolean'
+                    ? extraCam.voiceReactive
+                    : Boolean(state.pipVoiceReactive);
+                const extraVoiceStyle = extraCam.voiceStyle || state.pipVoiceStyle || 'border';
                 renderMiniatureBox(ctx, extraSrc, w, h, liveFilter, {
                     pipSize: extraCam.size || 22,
                     pipShape: extraCam.shape || 'rounded',
@@ -4789,7 +5079,8 @@ function renderMasterLoop(forceSensorSync = false) {
                     pipBorderMode: extraCam.borderMode || 'solid',
                     pipBorderColor: extraCam.borderColor || '#06b6d4',
                     pipBorderWidth: extraCam.borderWidth || 4,
-                    pipVoiceReactive: Boolean(state.pipVoiceReactive),
+                    pipVoiceReactive: extraVoiceReactive,
+                    pipVoiceStyle: extraVoiceStyle,
                     transformOpts: { zoom: 1.0, flipH: false, flipV: false, rotation: 0, allowEmojiMask: false }
                 });
             }
@@ -4830,12 +5121,13 @@ function renderMasterLoop(forceSensorSync = false) {
     // Update recording frame buffer(s) synced to MediaRecorder capture cadence (avoids redundant 60fps 1080p copies on 30fps screen recordings)
     if (state.isRecording && !state.isRecordingPaused) {
         const recSeqChanged = (state.lastRecordedCamSeq !== state.cameraFrameSeq || state.lastRecordedVisualRev !== state.visualStateRev);
-        const recCadenceMs = (state.isScreenSharing || state.bgMode !== 'none' || w >= 1920) ? 28 : 14;
-        if (recSeqChanged || (perfNow - (state.lastRecordingCopyAt || 0)) >= recCadenceMs) {
+        const recCadenceMs = (state.isScreenSharing || state.bgMode !== 'none' || w >= 1920) ? 33 : 20;
+        const needsPeriodicRecCopy = Boolean(hasContinuousRedraw && (perfNow - (state.lastRecordingCopyAt || 0)) >= recCadenceMs);
+        if (recSeqChanged || needsPeriodicRecCopy) {
             state.lastRecordingCopyAt = perfNow;
             state.lastRecordedCamSeq = state.cameraFrameSeq;
             state.lastRecordedVisualRev = state.visualStateRev;
-            updateRecordingCanvasFrame(isCameraRecordingOnly);
+            updateRecordingCanvasFrame(isCameraRecordingOnly, cleanCameraBuffer);
             if (isSeparateRecording && cameraTrackCanvas && cleanCameraBuffer) {
                 drawSourceCenterCrop(cleanCameraBuffer, cameraTrackCanvas, cameraTrackCtx);
             }
@@ -5159,8 +5451,8 @@ function syncFloatingPipState() {
                 pipBorderMode: ec.borderMode || 'solid',
                 pipBorderWidth: ec.borderWidth || 4,
                 pipRainbowBorder: ec.borderMode === 'argb',
-                pipVoiceReactive: Boolean(state.pipVoiceReactive),
-                pipVoiceStyle: state.pipVoiceStyle || 'border',
+                pipVoiceReactive: typeof ec.voiceReactive === 'boolean' ? ec.voiceReactive : Boolean(state.pipVoiceReactive),
+                pipVoiceStyle: ec.voiceStyle || state.pipVoiceStyle || 'border',
                 normX: ec.customPos ? ec.customPos.normX : null,
                 normY: ec.customPos ? ec.customPos.normY : null
             }))
@@ -5186,13 +5478,7 @@ function sendFloatingPipFrame(activeVideoSource, liveFilter) {
         ph = baseSize;
     }
 
-    if (state.pipVoiceReactive && window.electronAPI?.sendPipVoiceData) {
-        window.electronAPI.sendPipVoiceData({
-            phaseDeg: Math.round(((pipVoicePhase * 180) / Math.PI) % 360),
-            level: Number(getPipVoiceLevel().toFixed(3)),
-            bins: getPipVoiceSpectrumInts()
-        });
-    }
+    sendPipVoiceDataIfNeeded(now);
 
     const canReuseFloatingFrame = Boolean(!state.emojiMaskActive && state.bgMode !== 'animated');
     const floatKey = `${state.cameraFrameSeq}|${state.visualStateRev}|${state.segmentationSeq}|${activeVideoSource === pipCleanCanvas ? 'pbuf' : 'vid'}|${liveFilter}|${pw}x${ph}`;
@@ -5236,6 +5522,7 @@ function sendExtraFloatingPipFrames(liveFilter) {
     if (!isMultiCamActive()) return;
 
     const now = performance.now();
+    sendPipVoiceDataIfNeeded(now);
     state.activeExtraCameras.forEach((ec, idx) => {
         const id = `extra_${idx}`;
         const src = getExtraCameraVideoSource(ec.deviceId);
@@ -5299,13 +5586,50 @@ const PIP_VOICE_BINS = 32;
 const pipVoiceSpectrum = new Array(PIP_VOICE_BINS).fill(0);
 let pipFreqBuffer = null;
 
+let lastPipVoiceDataSentAt = 0;
+
+function isAnyPipVoiceReactive() {
+    if (state.cameraPipActive && state.pipVoiceReactive) return true;
+    if (isMultiCamActive()) {
+        return state.activeExtraCameras.some(ec => (
+            typeof ec.voiceReactive === 'boolean' ? ec.voiceReactive : Boolean(state.pipVoiceReactive)
+        ));
+    }
+    return false;
+}
+
+function isAnyPipVoiceSpectrumNeeded() {
+    if (state.cameraPipActive && state.pipVoiceReactive && (state.pipVoiceStyle || 'border') !== 'border') {
+        return true;
+    }
+    if (isMultiCamActive()) {
+        return state.activeExtraCameras.some((ec) => {
+            const reactive = typeof ec.voiceReactive === 'boolean' ? ec.voiceReactive : Boolean(state.pipVoiceReactive);
+            const style = ec.voiceStyle || state.pipVoiceStyle || 'border';
+            return reactive && style !== 'border';
+        });
+    }
+    return false;
+}
+
+function sendPipVoiceDataIfNeeded(nowMs = performance.now()) {
+    if (!window.electronAPI?.sendPipVoiceData || !isAnyPipVoiceReactive()) return;
+    if (nowMs - lastPipVoiceDataSentAt < 38) return;
+    lastPipVoiceDataSentAt = nowMs;
+    window.electronAPI.sendPipVoiceData({
+        phaseDeg: Math.round(((pipVoicePhase * 180) / Math.PI) % 360),
+        level: Number(getPipVoiceLevel().toFixed(3)),
+        bins: getPipVoiceSpectrumInts()
+    });
+}
+
 function getPipVoiceLevel() {
-    if (!state.pipVoiceReactive || state.isMicMuted || !state.micStream) return 0;
+    if (!isAnyPipVoiceReactive() || state.isMicMuted || !state.micStream) return 0;
     return Math.max(0, Math.min(1, Number(state.lipSyncLevel) || 0));
 }
 
 function getPipVoiceSpectrumInts() {
-    if ((state.pipVoiceStyle || 'border') === 'border') return null;
+    if (!isAnyPipVoiceSpectrumNeeded()) return null;
     const out = new Array(PIP_VOICE_BINS);
     for (let i = 0; i < PIP_VOICE_BINS; i++) {
         out[i] = Math.round(pipVoiceSpectrum[i] * 100);
@@ -5323,7 +5647,7 @@ function updatePipVoicePhase(nowMs) {
     pipVoicePhase = (pipVoicePhase + dtSec * angularSpeed) % (Math.PI * 2);
 
     // Calcular espectro de frecuencias de voz en 32 bandas cuando hay un visualizador activo
-    if (state.pipVoiceReactive && (state.pipVoiceStyle || 'border') !== 'border') {
+    if (isAnyPipVoiceSpectrumNeeded()) {
         if (state.audioAnalyser && !state.isMicMuted && state.micStream) {
             const binCount = state.audioAnalyser.frequencyBinCount;
             if (!pipFreqBuffer || pipFreqBuffer.length !== binCount) {
@@ -5966,7 +6290,7 @@ function drawScreenShareCropped(targetCtx, videoEl, dx, dy, dw, dh) {
     targetCtx.restore();
 }
 
-function updateRecordingCanvasFrame(isCameraOnly) {
+function updateRecordingCanvasFrame(isCameraOnly, prebuiltCleanBuffer = null) {
     if (!recordingCanvas || !recordingCtx) return;
     const isCamOnly = (typeof isCameraOnly === 'boolean') ? isCameraOnly : Boolean(
         state.pipRecMode === 'camera' && (state.isScreenSharing || state.cameraPipActive)
@@ -5980,7 +6304,7 @@ function updateRecordingCanvasFrame(isCameraOnly) {
     }
     const liveFilter = getLiveFilterString();
     if (isCamOnly) {
-        const srcCanvas = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, liveFilter);
+        const srcCanvas = prebuiltCleanBuffer || renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, liveFilter);
         drawSourceCenterCrop(srcCanvas, recordingCanvas, recordingCtx);
         return;
     }
@@ -6250,27 +6574,28 @@ async function launchRecordingSegment(recSession) {
     }
 
     // Esperar 2 cuadros de animación para que los timestamps de video y audio arranquen alineados
+    const syncWarmFrame = () => {
+        const camBuf = (recSession.isCameraOnly || recSession.isSeparateTracks)
+            ? renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString())
+            : null;
+        updateRecordingCanvasFrame(recSession.isCameraOnly, camBuf);
+        if (recSession.isSeparateTracks && camBuf) {
+            drawSourceCenterCrop(camBuf, cameraTrackCanvas, cameraTrackCtx);
+        }
+    };
     await new Promise(resolve => {
         requestAnimationFrame(() => {
-            updateRecordingCanvasFrame(recSession.isCameraOnly);
-            if (recSession.isSeparateTracks) {
-                const camBuf = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString());
-                drawSourceCenterCrop(camBuf, cameraTrackCanvas, cameraTrackCtx);
-            }
+            syncWarmFrame();
             requestAnimationFrame(() => {
-                updateRecordingCanvasFrame(recSession.isCameraOnly);
-                if (recSession.isSeparateTracks) {
-                    const camBuf = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString());
-                    drawSourceCenterCrop(camBuf, cameraTrackCanvas, cameraTrackCtx);
-                }
+                syncWarmFrame();
                 resolve();
             });
         });
     });
 
-    state.mediaRecorder.start(2500);
+    state.mediaRecorder.start(1000);
     if (state.cameraMediaRecorder) {
-        state.cameraMediaRecorder.start(2500);
+        state.cameraMediaRecorder.start(1000);
     }
 }
 
@@ -6385,14 +6710,16 @@ async function startRecording(options = {}) {
             showToast('🎧 Monitoreo silenciado al grabar audio PC para evitar voz doble (apaga "Audio Externo/PC" si quieres escucharte)', 'fa-headphones');
         }
         syncFloatingPipState();
-        updateRecordingCanvasFrame(isCameraOnly);
-        if (isSeparateTracks) {
-            const camBuf = renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString());
-            drawSourceCenterCrop(camBuf, cameraTrackCanvas, cameraTrackCtx);
+        const initialCamBuf = (isCameraOnly || isSeparateTracks)
+            ? renderCleanCameraFrame(DOM.outputCanvas.width || 1280, DOM.outputCanvas.height || 720, getLiveFilterString())
+            : null;
+        updateRecordingCanvasFrame(isCameraOnly, initialCamBuf);
+        if (isSeparateTracks && initialCamBuf) {
+            drawSourceCenterCrop(initialCamBuf, cameraTrackCanvas, cameraTrackCtx);
         }
 
-        // Mantener 30 FPS estables en 1080p/4K/pantalla compartida/efectos pesados para evitar sobrecarga del codificador
-        const captureFps = (isSeparateTracks || recW >= 1920 || state.isScreenSharing || state.bgMode !== 'none')
+        // Mantener 30 FPS estables en 1080p/4K/pantalla/teléfono/miniatura/efectos para evitar sobrecarga del codificador
+        const captureFps = (isSeparateTracks || state.isIpCamera || state.cameraPipActive || isMultiCamActive() || recW >= 1920 || state.isScreenSharing || state.bgMode !== 'none')
             ? 30
             : ((state.cameraFps || 0) >= 45 ? 60 : 30);
 
@@ -7820,6 +8147,8 @@ function captureFullStudioPrefs() {
         phoneMicDelayMs: state.phoneMicDelayMs,
         phoneMicDelayAuto: state.phoneMicDelayAuto,
         phoneForceMjpeg: Boolean(state.phoneForceMjpeg),
+        cameraPipShapes: { ...(state.cameraPipShapes || {}) },
+        cameraPipStyles: cloneCameraPipStylesMap(state.cameraPipStyles),
         micEqPreset: state.micEqPreset || 'natural',
         micEqLow: Number.isFinite(state.micEqLow) ? state.micEqLow : 0,
         micEqMid: Number.isFinite(state.micEqMid) ? state.micEqMid : 0,
@@ -8028,8 +8357,7 @@ function syncDockControlsFromState() {
     if (DOM.gradColor2 && state.gradientColors?.[1]) DOM.gradColor2.value = state.gradientColors[1];
     if (DOM.solidBgColor) DOM.solidBgColor.value = state.solidBgColor;
 
-    if (DOM.glowToggle) DOM.glowToggle.checked = Boolean(state.glowEnabled);
-    if (DOM.glowOptions) DOM.glowOptions.style.display = state.glowEnabled ? 'flex' : 'none';
+    syncGlowControlsAvailability();
     if (DOM.glowColor) DOM.glowColor.value = state.glowColor;
     if (DOM.glowWidth) DOM.glowWidth.value = String(state.glowWidth);
     if (DOM.glowWidthBadge) DOM.glowWidthBadge.textContent = `${state.glowWidth}px`;
@@ -8108,6 +8436,7 @@ function syncDockControlsFromState() {
     if (DOM.pipSizeSlider) DOM.pipSizeSlider.value = String(state.pipSize);
     if (DOM.pipSizeBadge) DOM.pipSizeBadge.textContent = `${state.pipSize}%`;
     if (DOM.pipShapeSelect) DOM.pipShapeSelect.value = state.pipShape;
+    updatePipShapeCamHint();
     if (DOM.pipPositionSelect) DOM.pipPositionSelect.value = state.pipPosition;
     if (DOM.pipBorderColor) DOM.pipBorderColor.value = state.pipBorderColor;
     if (DOM.pipBorderWidthSlider) DOM.pipBorderWidthSlider.value = String(state.pipBorderWidth);
@@ -8272,12 +8601,19 @@ function stopAllExtraCameraStreams() {
 
 async function syncExtraCameraStreams(extraConfigs) {
     const primaryId = getActivePrimaryCameraId();
+    const normPrimaryId = normalizeCameraShapeKey(primaryId);
+    const primaryIsUsbPhone = Boolean(state.isIpCamera && isUsbCameraUrl(primaryId) && activeUsbPhoneIp);
     const neededIds = new Set();
     if (Array.isArray(extraConfigs)) {
         for (const cfg of extraConfigs) {
-            if (cfg?.deviceId && cfg.deviceId !== primaryId) {
-                neededIds.add(cfg.deviceId);
+            const devId = cfg?.deviceId;
+            if (!devId) continue;
+            if (normalizeCameraShapeKey(devId) === normPrimaryId) continue;
+            if (primaryIsUsbPhone && isSameWifiPhoneUrl(devId, activeUsbPhoneIp)) {
+                console.warn('Omitiendo cámara extra Wi-Fi duplicada del mismo teléfono USB:', devId);
+                continue;
             }
+            neededIds.add(devId);
         }
     }
 
@@ -8371,11 +8707,59 @@ function getExtraCameraVideoSource(deviceId) {
     return null;
 }
 
+function syncGlowControlsAvailability() {
+    const canUseGlow = state.bgMode !== 'none';
+    if (!canUseGlow) {
+        state.glowEnabled = false;
+    }
+    if (DOM.glowToggle) {
+        DOM.glowToggle.disabled = !canUseGlow;
+        DOM.glowToggle.checked = Boolean(canUseGlow && state.glowEnabled);
+    }
+    if (DOM.glowControlCard) {
+        DOM.glowControlCard.style.opacity = canUseGlow ? '1' : '0.52';
+    }
+    if (DOM.glowControlSubtitle) {
+        DOM.glowControlSubtitle.textContent = canUseGlow
+            ? 'Delinea tu silueta en vivo'
+            : 'Desactivado en Cámara Natural (requiere efecto de fondo)';
+    }
+    if (DOM.glowOptions) {
+        DOM.glowOptions.style.display = (canUseGlow && state.glowEnabled) ? 'flex' : 'none';
+    }
+}
+
 async function applySceneConfig(rawCfg, options = {}) {
     const allowScreenShareStart = options.allowScreenShareStart !== false;
     const skipCameraStart = Boolean(options.skipCameraStart);
     const silent = Boolean(options.silent);
     const cfg = { ...createBaseSceneDefaults(), ...(rawCfg || {}) };
+    if (rawCfg && typeof rawCfg === 'object') {
+        const mergedStyles = cloneCameraPipStylesMap(state.cameraPipStyles);
+        if ('cameraPipShapes' in rawCfg && rawCfg.cameraPipShapes && typeof rawCfg.cameraPipShapes === 'object') {
+            const nextShapeMap = {};
+            for (const [k, v] of Object.entries(rawCfg.cameraPipShapes)) {
+                const normKey = normalizeCameraShapeKey(k);
+                if (normKey && VALID_PIP_SHAPES.has(v)) {
+                    nextShapeMap[normKey] = v;
+                    mergedStyles[normKey] = { ...(mergedStyles[normKey] || {}), pipShape: v };
+                }
+            }
+            state.cameraPipShapes = nextShapeMap;
+        }
+        if ('cameraPipStyles' in rawCfg && rawCfg.cameraPipStyles && typeof rawCfg.cameraPipStyles === 'object') {
+            const parsedStyles = cloneCameraPipStylesMap(rawCfg.cameraPipStyles);
+            for (const [k, v] of Object.entries(parsedStyles)) {
+                mergedStyles[k] = { ...(mergedStyles[k] || {}), ...v };
+                if (v.pipShape) state.cameraPipShapes[k] = v.pipShape;
+            }
+        }
+        state.cameraPipStyles = mergedStyles;
+    }
+
+    const forcedPipFields = options.forceScenePipStyles instanceof Set
+        ? options.forceScenePipStyles
+        : (options.forceScenePipShape ? new Set(['pipShape']) : new Set());
 
     // Optional per-scene primary camera switch (USB or Wi-Fi/IP) — only when available and never overwriting user preference with a dead camera
     if (cfg.primaryCameraId && !state.isRecording) {
@@ -8384,12 +8768,22 @@ async function applySceneConfig(rawCfg, options = {}) {
         if (isTargetIp) {
             if (!state.isIpCamera || currentPrimaryId !== cfg.primaryCameraId) {
                 if (!skipCameraStart && state.isCameraRunning) {
-                    const connected = await connectIpCamera({ urlOverride: cfg.primaryCameraId });
+                    const connected = await connectIpCamera({
+                        urlOverride: cfg.primaryCameraId,
+                        skipCameraShapeRestore: forcedPipFields.size > 0
+                    });
                     if (connected) {
                         state.preferredPrimaryCameraId = cfg.primaryCameraId;
                         state.hasSavedCameraPref = true;
                         if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = cfg.primaryCameraId;
                         if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
+                    }
+                } else if (!skipCameraStart && (state.discoveredIpCameras || []).some(c => c.deviceId === cfg.primaryCameraId)) {
+                    state.preferredPrimaryCameraId = cfg.primaryCameraId;
+                    state.hasSavedCameraPref = true;
+                    if (DOM.ipCamUrlInput) DOM.ipCamUrlInput.value = cfg.primaryCameraId;
+                    if (DOM.cameraDeviceSelect && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === cfg.primaryCameraId)) {
+                        DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
                     }
                 } else if (skipCameraStart && !state.hasSavedCameraPref) {
                     state.preferredPrimaryCameraId = cfg.primaryCameraId;
@@ -8402,10 +8796,16 @@ async function applySceneConfig(rawCfg, options = {}) {
         ) {
             if (!skipCameraStart && state.isCameraRunning) {
                 if (DOM.cameraDeviceSelect) DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
-                const started = await startCamera();
+                const started = await startCamera({ skipCameraShapeRestore: forcedPipFields.size > 0 });
                 if (started) {
                     state.preferredPrimaryCameraId = cfg.primaryCameraId;
                     state.hasSavedCameraPref = true;
+                }
+            } else if (!skipCameraStart) {
+                state.preferredPrimaryCameraId = cfg.primaryCameraId;
+                state.hasSavedCameraPref = true;
+                if (DOM.cameraDeviceSelect && Array.from(DOM.cameraDeviceSelect.options).some(o => o.value === cfg.primaryCameraId)) {
+                    DOM.cameraDeviceSelect.value = cfg.primaryCameraId;
                 }
             } else if (skipCameraStart && !state.hasSavedCameraPref) {
                 state.preferredPrimaryCameraId = cfg.primaryCameraId;
@@ -8483,18 +8883,9 @@ async function applySceneConfig(rawCfg, options = {}) {
         state.customBgFitMode = cfg.customBgFitMode || 'cover';
     }
 
-    const carryGlowEffect = Boolean(
-        !options.skipCarryover &&
-        !skipCameraStart &&
-        !cfg.glowEnabled &&
-        state.glowEnabled &&
-        (cfg.cameraPipActive || (options.prevSceneBgMode || 'none') === 'none')
-    );
-    if (!carryGlowEffect) {
-        state.glowEnabled = Boolean(cfg.glowEnabled);
-        state.glowColor = cfg.glowColor;
-        state.glowWidth = cfg.glowWidth;
-    }
+    state.glowEnabled = Boolean(state.bgMode !== 'none' && cfg.glowEnabled);
+    state.glowColor = cfg.glowColor;
+    state.glowWidth = cfg.glowWidth;
 
     const targetBeautyNeutral = (
         (cfg.beautyLevel || 0) === 0 &&
@@ -8527,18 +8918,25 @@ async function applySceneConfig(rawCfg, options = {}) {
     state.vignette = cfg.vignette;
 
     state.cameraPipActive = Boolean(cfg.cameraPipActive);
-    state.pipSize = cfg.pipSize;
-    state.pipShape = cfg.pipShape;
-    state.pipPosition = cfg.pipPosition;
-    state.pipCustomPos = cfg.pipCustomPos
-        ? { ...cfg.pipCustomPos }
-        : (cfg.pipPosition === 'custom' ? { normX: 0.92, normY: 0.92 } : null);
-    state.pipBorderColor = cfg.pipBorderColor;
-    state.pipBorderMode = cfg.pipBorderMode;
-    state.pipBorderWidth = cfg.pipBorderWidth;
+    const effectiveStyleCamId = cfg.primaryCameraId || getActivePrimaryCameraId() || state.preferredPrimaryCameraId || '';
+    const savedCamStyle = getSavedCameraPipStyle(effectiveStyleCamId);
+    const resolvePipField = (key, fallback) => {
+        if (skipCameraStart || forcedPipFields.has(key)) return fallback;
+        return (key in savedCamStyle) ? savedCamStyle[key] : fallback;
+    };
+    state.pipSize = resolvePipField('pipSize', cfg.pipSize);
+    state.pipShape = resolvePipField('pipShape', cfg.pipShape);
+    state.pipPosition = resolvePipField('pipPosition', cfg.pipPosition);
+    const resolvedCustomPos = resolvePipField('pipCustomPos', cfg.pipCustomPos);
+    state.pipCustomPos = resolvedCustomPos
+        ? { ...resolvedCustomPos }
+        : (state.pipPosition === 'custom' ? { normX: 0.92, normY: 0.92 } : null);
+    state.pipBorderColor = resolvePipField('pipBorderColor', cfg.pipBorderColor);
+    state.pipBorderMode = resolvePipField('pipBorderMode', cfg.pipBorderMode);
+    state.pipBorderWidth = resolvePipField('pipBorderWidth', cfg.pipBorderWidth);
     state.pipRainbowBorder = state.pipBorderMode === 'argb';
-    state.pipVoiceReactive = Boolean(cfg.pipVoiceReactive);
-    state.pipVoiceStyle = cfg.pipVoiceStyle || 'border';
+    state.pipVoiceReactive = Boolean(resolvePipField('pipVoiceReactive', cfg.pipVoiceReactive));
+    state.pipVoiceStyle = resolvePipField('pipVoiceStyle', cfg.pipVoiceStyle) || 'border';
 
     if (!skipCameraStart && state.pipVoiceReactive && (!state.micStream || !state.audioAnalyser)) {
         setupMicrophone().catch(() => {});
@@ -8888,7 +9286,7 @@ function setFloatingSceneMenuEnabled(enabled, silent = false) {
     if (!silent) {
         showToast(
             state.floatingSceneMenuEnabled
-                ? '🎬 Menú flotante de escenas activado (invisible en el video)'
+                ? '🎬 Menú flotante activado (aparecerá al minimizar o enviar a iconos ocultos)'
                 : 'Menú flotante de escenas oculto',
             'fa-clapperboard'
         );
@@ -8916,10 +9314,22 @@ async function switchToScene(sceneId, options = {}) {
 // ==================== VISUAL SCENE EDITOR MODAL (WITH MULTI-CAMERA) ====================
 let sceneEditorTargetId = null;
 let sceneEditorDraftConfig = null;
+let sceneEdDirtyPipFields = new Set();
 
-function populateSceneEditorCameraControls() {
+function getAvailableCamerasSignature(cams) {
+    return (cams || []).map(c => `${c.deviceId}\0${c.label}`).join('\n');
+}
+
+function populateSceneEditorCameraControls(options = {}) {
     const cams = getAllAvailableCameras();
+    const sig = getAvailableCamerasSignature(cams);
     const total = cams.length;
+    const onlyIfChanged = Boolean(options.onlyIfChanged);
+    const forceRebuild = Boolean(options.forceRebuild);
+
+    if (onlyIfChanged && DOM.sceneEdPrimaryCamSelect && DOM.sceneEdPrimaryCamSelect.dataset.optionsSig === sig) {
+        return;
+    }
 
     if (DOM.sceneEdAvailableCamsBadge) {
         DOM.sceneEdAvailableCamsBadge.textContent = total === 1
@@ -8928,19 +9338,22 @@ function populateSceneEditorCameraControls() {
     }
 
     if (DOM.sceneEdPrimaryCamSelect) {
-        const curVal = sceneEditorDraftConfig?.primaryCameraId || '';
-        DOM.sceneEdPrimaryCamSelect.innerHTML = '';
-        const autoOpt = document.createElement('option');
-        autoOpt.value = '';
-        autoOpt.textContent = 'Usar cámara activa actual';
-        DOM.sceneEdPrimaryCamSelect.appendChild(autoOpt);
+        const curVal = sceneEditorDraftConfig?.primaryCameraId ?? (DOM.sceneEdPrimaryCamSelect.value || '');
+        if (forceRebuild || DOM.sceneEdPrimaryCamSelect.dataset.optionsSig !== sig) {
+            DOM.sceneEdPrimaryCamSelect.innerHTML = '';
+            const autoOpt = document.createElement('option');
+            autoOpt.value = '';
+            autoOpt.textContent = 'Usar cámara activa actual';
+            DOM.sceneEdPrimaryCamSelect.appendChild(autoOpt);
 
-        cams.forEach((cam) => {
-            const opt = document.createElement('option');
-            opt.value = cam.deviceId;
-            opt.textContent = cam.label;
-            DOM.sceneEdPrimaryCamSelect.appendChild(opt);
-        });
+            cams.forEach((cam) => {
+                const opt = document.createElement('option');
+                opt.value = cam.deviceId;
+                opt.textContent = cam.label;
+                DOM.sceneEdPrimaryCamSelect.appendChild(opt);
+            });
+            DOM.sceneEdPrimaryCamSelect.dataset.optionsSig = sig;
+        }
         DOM.sceneEdPrimaryCamSelect.value = cams.some(c => c.deviceId === curVal) ? curVal : '';
     }
 
@@ -9024,6 +9437,7 @@ function renderSceneEditorExtraCams() {
 
         const shapeSel = document.createElement('select');
         shapeSel.className = 'pro-select';
+        shapeSel.title = 'Forma de la miniatura';
         shapeSel.innerHTML = `
             <option value="rounded">Cápsula Redondeada (16:9)</option>
             <option value="vertical">Vertical 9:16</option>
@@ -9031,25 +9445,37 @@ function renderSceneEditorExtraCams() {
             <option value="rectangle">Rectángulo 16:9</option>
             <option value="square">Cuadrado 1:1</option>
         `;
-        shapeSel.value = extra.shape || 'rounded';
-        shapeSel.addEventListener('change', () => { extra.shape = shapeSel.value; });
+        const savedExtraStyle = getSavedCameraPipStyle(extra.deviceId);
+        shapeSel.value = extra.shape || savedExtraStyle.pipShape || 'rounded';
+        shapeSel.addEventListener('change', () => {
+            extra.shape = shapeSel.value;
+            saveCameraPipStyle(extra.deviceId, { pipShape: shapeSel.value });
+        });
         opts.appendChild(shapeSel);
 
         const posSel = document.createElement('select');
         posSel.className = 'pro-select';
+        posSel.title = 'Ubicación en pantalla';
         posSel.innerHTML = `
             <option value="bottom-left">Inferior Izquierda</option>
             <option value="bottom-right">Inferior Derecha</option>
             <option value="top-left">Superior Izquierda</option>
             <option value="top-right">Superior Derecha</option>
             <option value="center">Centro</option>
+            <option value="custom">Posición Libre (Arrastrada)</option>
         `;
-        posSel.value = extra.position || 'bottom-left';
-        posSel.addEventListener('change', () => { extra.position = posSel.value; });
+        posSel.value = extra.position || savedExtraStyle.pipPosition || 'bottom-left';
+        posSel.addEventListener('change', () => {
+            extra.position = posSel.value;
+            if (extra.position !== 'custom') extra.customPos = null;
+            else if (!extra.customPos) extra.customPos = { normX: 0.08, normY: 0.92 };
+            saveCameraPipStyle(extra.deviceId, { pipPosition: extra.position, pipCustomPos: extra.customPos || null });
+        });
         opts.appendChild(posSel);
 
         const borderSel = document.createElement('select');
         borderSel.className = 'pro-select';
+        borderSel.title = 'Estilo de borde';
         borderSel.innerHTML = `
             <option value="solid">Borde Sólido</option>
             <option value="argb">Borde ARGB</option>
@@ -9057,29 +9483,143 @@ function renderSceneEditorExtraCams() {
             <option value="pulse">Borde Pulso</option>
             <option value="none">Sin Borde</option>
         `;
-        borderSel.value = extra.borderMode || 'solid';
-        borderSel.addEventListener('change', () => { extra.borderMode = borderSel.value; });
+        borderSel.value = extra.borderMode || savedExtraStyle.pipBorderMode || 'solid';
         opts.appendChild(borderSel);
+
+        const colorWrap = document.createElement('div');
+        colorWrap.style.cssText = 'display: flex; align-items: center; gap: 6px;';
+        const colorInput = document.createElement('input');
+        colorInput.type = 'color';
+        colorInput.className = 'pro-color-input';
+        colorInput.title = 'Color sólido o de pulso del borde';
+        colorInput.style.cssText = 'width: 34px; height: 28px; padding: 1px;';
+        colorInput.value = extra.borderColor || savedExtraStyle.pipBorderColor || '#06b6d4';
+        const colorBadge = document.createElement('span');
+        colorBadge.className = 'slider-val-badge';
+        colorBadge.style.fontFamily = 'monospace';
+        colorBadge.textContent = colorInput.value;
+        colorWrap.appendChild(colorInput);
+        colorWrap.appendChild(colorBadge);
+        opts.appendChild(colorWrap);
 
         const sizeWrap = document.createElement('div');
         sizeWrap.style.cssText = 'display: flex; align-items: center; gap: 6px;';
+        const sizeLbl = document.createElement('span');
+        sizeLbl.style.cssText = 'font-size: 0.68rem; color: var(--text-muted); white-space: nowrap;';
+        sizeLbl.textContent = 'Tam.';
         const sizeSlider = document.createElement('input');
         sizeSlider.type = 'range';
         sizeSlider.className = 'pro-slider';
         sizeSlider.min = '12';
         sizeSlider.max = '50';
-        sizeSlider.value = String(extra.size || 22);
+        sizeSlider.value = String(extra.size || savedExtraStyle.pipSize || 22);
         sizeSlider.style.flex = '1';
         const sizeBadge = document.createElement('span');
         sizeBadge.className = 'slider-val-badge';
-        sizeBadge.textContent = `${extra.size || 22}%`;
+        sizeBadge.textContent = `${sizeSlider.value}%`;
         sizeSlider.addEventListener('input', () => {
             extra.size = parseInt(sizeSlider.value, 10) || 22;
             sizeBadge.textContent = `${extra.size}%`;
+            saveCameraPipStyle(extra.deviceId, { pipSize: extra.size });
         });
+        sizeWrap.appendChild(sizeLbl);
         sizeWrap.appendChild(sizeSlider);
         sizeWrap.appendChild(sizeBadge);
         opts.appendChild(sizeWrap);
+
+        const widthWrap = document.createElement('div');
+        widthWrap.style.cssText = 'display: flex; align-items: center; gap: 6px;';
+        const widthLbl = document.createElement('span');
+        widthLbl.style.cssText = 'font-size: 0.68rem; color: var(--text-muted); white-space: nowrap;';
+        widthLbl.textContent = 'Borde';
+        const widthSlider = document.createElement('input');
+        widthSlider.type = 'range';
+        widthSlider.className = 'pro-slider';
+        widthSlider.min = '2';
+        widthSlider.max = '10';
+        widthSlider.value = String(extra.borderWidth || savedExtraStyle.pipBorderWidth || 4);
+        widthSlider.style.flex = '1';
+        const widthBadge = document.createElement('span');
+        widthBadge.className = 'slider-val-badge';
+        widthBadge.textContent = `${widthSlider.value}px`;
+        const syncExtraBorderWidthOpacity = () => {
+            const disabled = borderSel.value === 'none';
+            widthWrap.style.opacity = disabled ? '0.45' : '1';
+            widthWrap.style.pointerEvents = disabled ? 'none' : 'auto';
+        };
+        syncExtraBorderWidthOpacity();
+        widthSlider.addEventListener('input', () => {
+            extra.borderWidth = parseInt(widthSlider.value, 10) || 4;
+            widthBadge.textContent = `${extra.borderWidth}px`;
+            saveCameraPipStyle(extra.deviceId, { pipBorderWidth: extra.borderWidth });
+        });
+        widthWrap.appendChild(widthLbl);
+        widthWrap.appendChild(widthSlider);
+        widthWrap.appendChild(widthBadge);
+        opts.appendChild(widthWrap);
+
+        borderSel.addEventListener('change', () => {
+            extra.borderMode = borderSel.value;
+            syncExtraBorderWidthOpacity();
+            saveCameraPipStyle(extra.deviceId, { pipBorderMode: extra.borderMode });
+        });
+        colorInput.addEventListener('input', () => {
+            extra.borderColor = colorInput.value;
+            colorBadge.textContent = colorInput.value;
+            if (borderSel.value !== 'pulse') {
+                extra.borderMode = 'solid';
+                borderSel.value = 'solid';
+                syncExtraBorderWidthOpacity();
+            }
+            saveCameraPipStyle(extra.deviceId, {
+                pipBorderColor: extra.borderColor,
+                pipBorderMode: extra.borderMode
+            });
+        });
+
+        const voiceRow = document.createElement('div');
+        voiceRow.style.cssText = 'grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;';
+        const voiceLabel = document.createElement('label');
+        voiceLabel.style.cssText = 'display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; cursor: pointer; white-space: nowrap;';
+        const voiceChk = document.createElement('input');
+        voiceChk.type = 'checkbox';
+        const initVoiceOn = typeof extra.voiceReactive === 'boolean'
+            ? extra.voiceReactive
+            : (typeof savedExtraStyle.pipVoiceReactive === 'boolean' ? savedExtraStyle.pipVoiceReactive : Boolean(state.pipVoiceReactive));
+        voiceChk.checked = initVoiceOn;
+        const voiceText = document.createElement('span');
+        voiceText.textContent = 'Reacción al micrófono';
+        voiceLabel.appendChild(voiceChk);
+        voiceLabel.appendChild(voiceText);
+
+        const voiceStyleSel = document.createElement('select');
+        voiceStyleSel.className = 'pro-select';
+        voiceStyleSel.style.cssText = `flex: 1; min-width: 140px; display: ${initVoiceOn ? 'block' : 'none'};`;
+        voiceStyleSel.innerHTML = `
+            <option value="border">Solo Borde Reactivo</option>
+            <option value="wave-rays">Ondas Radiales</option>
+            <option value="eq-blocks">Bloques Ecualizador</option>
+            <option value="dot-rays">Rayos de Puntos</option>
+            <option value="dash-bars">Barras LED</option>
+            <option value="dot-ring">Anillo Punteado</option>
+            <option value="pixel-matrix">Matriz Pixel</option>
+        `;
+        voiceStyleSel.value = extra.voiceStyle || savedExtraStyle.pipVoiceStyle || state.pipVoiceStyle || 'border';
+        voiceChk.addEventListener('change', () => {
+            extra.voiceReactive = Boolean(voiceChk.checked);
+            voiceStyleSel.style.display = extra.voiceReactive ? 'block' : 'none';
+            if (extra.voiceReactive && (!state.micStream || !state.audioAnalyser)) {
+                setupMicrophone().catch(() => {});
+            }
+            saveCameraPipStyle(extra.deviceId, { pipVoiceReactive: extra.voiceReactive });
+        });
+        voiceStyleSel.addEventListener('change', () => {
+            extra.voiceStyle = voiceStyleSel.value;
+            saveCameraPipStyle(extra.deviceId, { pipVoiceStyle: extra.voiceStyle });
+        });
+        voiceRow.appendChild(voiceLabel);
+        voiceRow.appendChild(voiceStyleSel);
+        opts.appendChild(voiceRow);
 
         row.appendChild(opts);
         DOM.sceneEdExtraCamsList.appendChild(row);
@@ -9090,6 +9630,7 @@ function closeSceneEditorModal() {
     DOM.sceneEditorModal?.classList.remove('active');
     sceneEditorTargetId = null;
     sceneEditorDraftConfig = null;
+    sceneEdDirtyPipFields = new Set();
 }
 
 async function openSceneEditorModal(sceneId = null, suggestedName = '') {
@@ -9126,19 +9667,40 @@ async function openSceneEditorModal(sceneId = null, suggestedName = '') {
     if (DOM.sceneEdScreenToggle) DOM.sceneEdScreenToggle.checked = Boolean(sceneEditorDraftConfig.isScreenSharing);
     if (DOM.sceneEdPipToggle) DOM.sceneEdPipToggle.checked = Boolean(sceneEditorDraftConfig.cameraPipActive);
     if (DOM.sceneEdPipOptions) DOM.sceneEdPipOptions.style.display = sceneEditorDraftConfig.cameraPipActive ? 'grid' : 'none';
-    if (DOM.sceneEdPipShapeSelect) DOM.sceneEdPipShapeSelect.value = sceneEditorDraftConfig.pipShape || 'rounded';
-    if (DOM.sceneEdPipPosSelect) DOM.sceneEdPipPosSelect.value = sceneEditorDraftConfig.pipPosition || 'bottom-right';
-    if (DOM.sceneEdPipSizeSlider) DOM.sceneEdPipSizeSlider.value = String(sceneEditorDraftConfig.pipSize || 28);
-    if (DOM.sceneEdPipSizeBadge) DOM.sceneEdPipSizeBadge.textContent = `${sceneEditorDraftConfig.pipSize || 28}%`;
-    if (DOM.sceneEdPipBorderSelect) DOM.sceneEdPipBorderSelect.value = sceneEditorDraftConfig.pipBorderMode || 'solid';
-    if (DOM.sceneEdPipVoiceToggle) DOM.sceneEdPipVoiceToggle.checked = Boolean(sceneEditorDraftConfig.pipVoiceReactive);
-    if (DOM.sceneEdPipVoiceStyleSelect) DOM.sceneEdPipVoiceStyleSelect.value = sceneEditorDraftConfig.pipVoiceStyle || 'border';
-    if (DOM.sceneEdPipVoiceStyleGroup) DOM.sceneEdPipVoiceStyleGroup.style.display = sceneEditorDraftConfig.pipVoiceReactive ? 'flex' : 'none';
+    const editorCamId = sceneEditorDraftConfig.primaryCameraId || getActivePrimaryCameraId() || state.preferredPrimaryCameraId || '';
+    const savedEdStyle = getSavedCameraPipStyle(editorCamId);
+    sceneEdDirtyPipFields = new Set();
+    const initEdShape = savedEdStyle.pipShape || sceneEditorDraftConfig.pipShape || 'rounded';
+    const initEdPos = savedEdStyle.pipPosition || sceneEditorDraftConfig.pipPosition || 'bottom-right';
+    const initEdSize = savedEdStyle.pipSize ?? sceneEditorDraftConfig.pipSize ?? 28;
+    const initEdBorderMode = savedEdStyle.pipBorderMode || sceneEditorDraftConfig.pipBorderMode || 'solid';
+    const initEdBorderColor = savedEdStyle.pipBorderColor || sceneEditorDraftConfig.pipBorderColor || '#6366f1';
+    const initEdBorderWidth = savedEdStyle.pipBorderWidth ?? sceneEditorDraftConfig.pipBorderWidth ?? 4;
+    const initEdVoiceOn = typeof savedEdStyle.pipVoiceReactive === 'boolean'
+        ? savedEdStyle.pipVoiceReactive
+        : Boolean(sceneEditorDraftConfig.pipVoiceReactive);
+    const initEdVoiceStyle = savedEdStyle.pipVoiceStyle || sceneEditorDraftConfig.pipVoiceStyle || 'border';
+    if (DOM.sceneEdPipShapeSelect) DOM.sceneEdPipShapeSelect.value = initEdShape;
+    if (DOM.sceneEdPipPosSelect) DOM.sceneEdPipPosSelect.value = initEdPos;
+    if (DOM.sceneEdPipSizeSlider) DOM.sceneEdPipSizeSlider.value = String(initEdSize);
+    if (DOM.sceneEdPipSizeBadge) DOM.sceneEdPipSizeBadge.textContent = `${initEdSize}%`;
+    if (DOM.sceneEdPipBorderSelect) DOM.sceneEdPipBorderSelect.value = initEdBorderMode;
+    if (DOM.sceneEdPipBorderColor) DOM.sceneEdPipBorderColor.value = initEdBorderColor;
+    if (DOM.sceneEdPipBorderColorHex) DOM.sceneEdPipBorderColorHex.textContent = initEdBorderColor;
+    if (DOM.sceneEdPipBorderWidthSlider) DOM.sceneEdPipBorderWidthSlider.value = String(initEdBorderWidth);
+    if (DOM.sceneEdPipBorderWidthBadge) DOM.sceneEdPipBorderWidthBadge.textContent = `${initEdBorderWidth}px`;
+    if (DOM.sceneEdPipBorderWidthGroup) {
+        DOM.sceneEdPipBorderWidthGroup.style.opacity = initEdBorderMode === 'none' ? '0.45' : '1';
+        DOM.sceneEdPipBorderWidthGroup.style.pointerEvents = initEdBorderMode === 'none' ? 'none' : 'auto';
+    }
+    if (DOM.sceneEdPipVoiceToggle) DOM.sceneEdPipVoiceToggle.checked = initEdVoiceOn;
+    if (DOM.sceneEdPipVoiceStyleSelect) DOM.sceneEdPipVoiceStyleSelect.value = initEdVoiceStyle;
+    if (DOM.sceneEdPipVoiceStyleGroup) DOM.sceneEdPipVoiceStyleGroup.style.display = initEdVoiceOn ? 'flex' : 'none';
     const multiCamOn = Boolean(sceneEditorDraftConfig.multiCamEnabled);
     if (DOM.sceneEdMultiCamToggle) DOM.sceneEdMultiCamToggle.checked = multiCamOn;
     if (DOM.sceneEdMultiCamOptions) DOM.sceneEdMultiCamOptions.style.display = multiCamOn ? 'flex' : 'none';
 
-    populateSceneEditorCameraControls();
+    populateSceneEditorCameraControls({ forceRebuild: true });
     DOM.sceneEditorModal?.classList.add('active');
     requestAnimationFrame(() => DOM.sceneEdNameInput?.focus());
 }
@@ -9166,6 +9728,9 @@ async function saveSceneFromEditor() {
         pipCustomPos: nextPipCustomPos,
         pipSize: parseInt(DOM.sceneEdPipSizeSlider?.value || '28', 10) || 28,
         pipBorderMode: DOM.sceneEdPipBorderSelect?.value || 'solid',
+        pipBorderColor: DOM.sceneEdPipBorderColor?.value || sceneEditorDraftConfig.pipBorderColor || '#6366f1',
+        pipBorderWidth: parseInt(DOM.sceneEdPipBorderWidthSlider?.value || '4', 10) || 4,
+        pipRainbowBorder: (DOM.sceneEdPipBorderSelect?.value || 'solid') === 'argb',
         pipVoiceReactive: Boolean(DOM.sceneEdPipVoiceToggle?.checked),
         pipVoiceStyle: DOM.sceneEdPipVoiceStyleSelect?.value || 'border',
         multiCamEnabled: Boolean(DOM.sceneEdMultiCamToggle?.checked),
@@ -9192,12 +9757,39 @@ async function saveSceneFromEditor() {
         if (DOM.newSceneNameInput) DOM.newSceneNameInput.value = '';
     }
 
+    const forceScenePipStyles = new Set(sceneEdDirtyPipFields);
+    const styleTargetCamId = nextConfig.primaryCameraId || getActivePrimaryCameraId() || state.preferredPrimaryCameraId || '';
+    if (forceScenePipStyles.size > 0 && styleTargetCamId) {
+        const patch = {};
+        forceScenePipStyles.forEach((field) => {
+            if (field in nextConfig) patch[field] = nextConfig[field];
+        });
+        saveCameraPipStyle(styleTargetCamId, patch);
+    }
+    if (Array.isArray(nextConfig.extraCameras)) {
+        nextConfig.extraCameras.forEach((ec) => {
+            if (ec && ec.deviceId) {
+                saveCameraPipStyle(ec.deviceId, {
+                    pipShape: ec.shape,
+                    pipSize: ec.size,
+                    pipPosition: ec.position,
+                    pipCustomPos: ec.customPos || null,
+                    pipBorderMode: ec.borderMode,
+                    pipBorderColor: ec.borderColor,
+                    pipBorderWidth: ec.borderWidth,
+                    pipVoiceReactive: ec.voiceReactive,
+                    pipVoiceStyle: ec.voiceStyle
+                });
+            }
+        });
+    }
+
     closeSceneEditorModal();
     saveScenesToStorage();
     renderSceneControllerUI();
 
     if (targetSceneId) {
-        await switchToScene(targetSceneId, { silent: true, skipCarryover: true });
+        await switchToScene(targetSceneId, { silent: true, skipCarryover: true, forceScenePipStyles });
     }
     showToast(`✅ Escena "${finalName}" guardada y aplicada`, 'fa-clapperboard');
 }
@@ -9520,13 +10112,49 @@ function setupEventListeners() {
             if (DOM.sceneEdPipOptions) DOM.sceneEdPipOptions.style.display = 'grid';
         }
     });
+    DOM.sceneEdPipShapeSelect?.addEventListener('change', () => {
+        sceneEdDirtyPipFields.add('pipShape');
+    });
+    DOM.sceneEdPipPosSelect?.addEventListener('change', () => {
+        sceneEdDirtyPipFields.add('pipPosition');
+        sceneEdDirtyPipFields.add('pipCustomPos');
+    });
     DOM.sceneEdPipSizeSlider?.addEventListener('input', (e) => {
+        sceneEdDirtyPipFields.add('pipSize');
         if (DOM.sceneEdPipSizeBadge) DOM.sceneEdPipSizeBadge.textContent = `${e.target.value}%`;
     });
+    DOM.sceneEdPipBorderSelect?.addEventListener('change', (e) => {
+        sceneEdDirtyPipFields.add('pipBorderMode');
+        const disabled = e.target.value === 'none';
+        if (DOM.sceneEdPipBorderWidthGroup) {
+            DOM.sceneEdPipBorderWidthGroup.style.opacity = disabled ? '0.45' : '1';
+            DOM.sceneEdPipBorderWidthGroup.style.pointerEvents = disabled ? 'none' : 'auto';
+        }
+    });
+    DOM.sceneEdPipBorderColor?.addEventListener('input', (e) => {
+        sceneEdDirtyPipFields.add('pipBorderColor');
+        if (DOM.sceneEdPipBorderColorHex) DOM.sceneEdPipBorderColorHex.textContent = e.target.value;
+        if (DOM.sceneEdPipBorderSelect && DOM.sceneEdPipBorderSelect.value !== 'pulse') {
+            DOM.sceneEdPipBorderSelect.value = 'solid';
+            sceneEdDirtyPipFields.add('pipBorderMode');
+            if (DOM.sceneEdPipBorderWidthGroup) {
+                DOM.sceneEdPipBorderWidthGroup.style.opacity = '1';
+                DOM.sceneEdPipBorderWidthGroup.style.pointerEvents = 'auto';
+            }
+        }
+    });
+    DOM.sceneEdPipBorderWidthSlider?.addEventListener('input', (e) => {
+        sceneEdDirtyPipFields.add('pipBorderWidth');
+        if (DOM.sceneEdPipBorderWidthBadge) DOM.sceneEdPipBorderWidthBadge.textContent = `${e.target.value}px`;
+    });
     DOM.sceneEdPipVoiceToggle?.addEventListener('change', (e) => {
+        sceneEdDirtyPipFields.add('pipVoiceReactive');
         if (DOM.sceneEdPipVoiceStyleGroup) {
             DOM.sceneEdPipVoiceStyleGroup.style.display = e.target.checked ? 'flex' : 'none';
         }
+    });
+    DOM.sceneEdPipVoiceStyleSelect?.addEventListener('change', () => {
+        sceneEdDirtyPipFields.add('pipVoiceStyle');
     });
     DOM.sceneEdMultiCamToggle?.addEventListener('change', (e) => {
         if (!sceneEditorDraftConfig) return;
@@ -9535,6 +10163,9 @@ function setupEventListeners() {
         if (DOM.sceneEdMultiCamOptions) DOM.sceneEdMultiCamOptions.style.display = enabled ? 'flex' : 'none';
     });
     DOM.sceneEdPrimaryCamSelect?.addEventListener('change', () => {
+        if (sceneEditorDraftConfig) {
+            sceneEditorDraftConfig.primaryCameraId = DOM.sceneEdPrimaryCamSelect.value || '';
+        }
         renderSceneEditorExtraCams();
     });
     DOM.sceneEdRefreshCamsBtn?.addEventListener('click', async () => {
@@ -9554,14 +10185,20 @@ function setupEventListeners() {
         sceneEditorDraftConfig.multiCamEnabled = true;
         if (DOM.sceneEdMultiCamToggle) DOM.sceneEdMultiCamToggle.checked = true;
         if (DOM.sceneEdMultiCamOptions) DOM.sceneEdMultiCamOptions.style.display = 'flex';
+        const savedExtraStyle = getSavedCameraPipStyle(nextCam.deviceId);
         sceneEditorDraftConfig.extraCameras.push({
             deviceId: nextCam.deviceId,
-            shape: 'rounded',
-            position: nextPos,
-            size: 22,
-            borderMode: 'argb',
-            borderColor: '#06b6d4',
-            borderWidth: 4
+            shape: savedExtraStyle.pipShape || DOM.sceneEdPipShapeSelect?.value || state.pipShape || 'rounded',
+            position: savedExtraStyle.pipPosition || nextPos,
+            customPos: savedExtraStyle.pipCustomPos ? { ...savedExtraStyle.pipCustomPos } : null,
+            size: savedExtraStyle.pipSize ?? 22,
+            borderMode: savedExtraStyle.pipBorderMode || DOM.sceneEdPipBorderSelect?.value || 'argb',
+            borderColor: savedExtraStyle.pipBorderColor || DOM.sceneEdPipBorderColor?.value || '#06b6d4',
+            borderWidth: savedExtraStyle.pipBorderWidth ?? (parseInt(DOM.sceneEdPipBorderWidthSlider?.value || '4', 10) || 4),
+            voiceReactive: typeof savedExtraStyle.pipVoiceReactive === 'boolean'
+                ? savedExtraStyle.pipVoiceReactive
+                : Boolean(DOM.sceneEdPipVoiceToggle?.checked),
+            voiceStyle: savedExtraStyle.pipVoiceStyle || DOM.sceneEdPipVoiceStyleSelect?.value || 'border'
         });
         renderSceneEditorExtraCams();
     });
@@ -9581,14 +10218,20 @@ function setupEventListeners() {
         if (DOM.sceneEdMultiCamOptions) DOM.sceneEdMultiCamOptions.style.display = 'flex';
         if (entry.deviceId !== getSelectedPrimaryCamIdForEditor() && !sceneEditorDraftConfig.extraCameras.some(c => c.deviceId === entry.deviceId)) {
             const defaultPositions = ['bottom-left', 'top-left', 'top-right', 'center'];
+            const savedExtraStyle = getSavedCameraPipStyle(entry.deviceId);
             sceneEditorDraftConfig.extraCameras.push({
                 deviceId: entry.deviceId,
-                shape: 'rounded',
-                position: defaultPositions[sceneEditorDraftConfig.extraCameras.length % defaultPositions.length],
-                size: 24,
-                borderMode: 'argb',
-                borderColor: '#06b6d4',
-                borderWidth: 4
+                shape: savedExtraStyle.pipShape || DOM.sceneEdPipShapeSelect?.value || state.pipShape || 'rounded',
+                position: savedExtraStyle.pipPosition || defaultPositions[sceneEditorDraftConfig.extraCameras.length % defaultPositions.length],
+                customPos: savedExtraStyle.pipCustomPos ? { ...savedExtraStyle.pipCustomPos } : null,
+                size: savedExtraStyle.pipSize ?? 24,
+                borderMode: savedExtraStyle.pipBorderMode || DOM.sceneEdPipBorderSelect?.value || 'argb',
+                borderColor: savedExtraStyle.pipBorderColor || DOM.sceneEdPipBorderColor?.value || '#06b6d4',
+                borderWidth: savedExtraStyle.pipBorderWidth ?? (parseInt(DOM.sceneEdPipBorderWidthSlider?.value || '4', 10) || 4),
+                voiceReactive: typeof savedExtraStyle.pipVoiceReactive === 'boolean'
+                    ? savedExtraStyle.pipVoiceReactive
+                    : Boolean(DOM.sceneEdPipVoiceToggle?.checked),
+                voiceStyle: savedExtraStyle.pipVoiceStyle || DOM.sceneEdPipVoiceStyleSelect?.value || 'border'
             });
         }
         populateSceneEditorCameraControls();
@@ -9629,6 +10272,7 @@ function setupEventListeners() {
         DOM.gradientControls.style.display = state.bgMode === 'gradient' ? 'flex' : 'none';
         DOM.solidColorControls.style.display = state.bgMode === 'color' ? 'flex' : 'none';
         DOM.customBgUpload.style.display = state.bgMode === 'custom' ? 'block' : 'none';
+        syncGlowControlsAvailability();
         updateCustomBgControlsVisibility();
         updateDisplayMode(); // switch canvas/video layers when effects change
     });
@@ -9864,8 +10508,13 @@ function setupEventListeners() {
 
     // Glow / Border
     DOM.glowToggle?.addEventListener('change', (e) => {
+        if (state.bgMode === 'none') {
+            state.glowEnabled = false;
+            syncGlowControlsAvailability();
+            return;
+        }
         state.glowEnabled = e.target.checked;
-        DOM.glowOptions.style.display = state.glowEnabled ? 'flex' : 'none';
+        if (DOM.glowOptions) DOM.glowOptions.style.display = state.glowEnabled ? 'flex' : 'none';
     });
     DOM.glowColor?.addEventListener('input', (e) => state.glowColor = e.target.value);
     DOM.glowWidth?.addEventListener('input', (e) => {
@@ -10294,11 +10943,13 @@ function setupEventListeners() {
     DOM.pipSizeSlider?.addEventListener('input', (e) => {
         state.pipSize = parseInt(e.target.value);
         DOM.pipSizeBadge.textContent = `${state.pipSize}%`;
+        saveCameraPipStyle(getPipStyleTargetCameraId(), { pipSize: state.pipSize });
         syncFloatingPipState();
     });
 
     DOM.pipShapeSelect?.addEventListener('change', (e) => {
         state.pipShape = e.target.value;
+        saveCameraPipStyle(getPipStyleTargetCameraId(), { pipShape: state.pipShape });
         syncFloatingPipState();
     });
 
@@ -10309,6 +10960,10 @@ function setupEventListeners() {
         } else if (!state.pipCustomPos) {
             state.pipCustomPos = { normX: 0.95, normY: 0.95 };
         }
+        saveCameraPipStyle(getPipStyleTargetCameraId(), {
+            pipPosition: state.pipPosition,
+            pipCustomPos: state.pipCustomPos ? { ...state.pipCustomPos } : null
+        });
         syncFloatingPipState();
     });
 
@@ -10336,6 +10991,10 @@ function setupEventListeners() {
             state.pipBorderMode = 'solid';
         }
         state.pipRainbowBorder = false;
+        saveCameraPipStyle(getPipStyleTargetCameraId(), {
+            pipBorderColor: state.pipBorderColor,
+            pipBorderMode: state.pipBorderMode
+        });
         updatePipBorderUI();
         syncFloatingPipState();
     });
@@ -10345,6 +11004,7 @@ function setupEventListeners() {
             const targetMode = btn.dataset.borderMode || 'solid';
             state.pipBorderMode = (state.pipBorderMode === targetMode) ? 'solid' : targetMode;
             state.pipRainbowBorder = (state.pipBorderMode === 'argb');
+            saveCameraPipStyle(getPipStyleTargetCameraId(), { pipBorderMode: state.pipBorderMode });
             updatePipBorderUI();
             syncFloatingPipState();
             const modeLabels = {
@@ -10363,6 +11023,7 @@ function setupEventListeners() {
         if (DOM.pipBorderWidthBadge) {
             DOM.pipBorderWidthBadge.textContent = `${state.pipBorderWidth}px`;
         }
+        saveCameraPipStyle(getPipStyleTargetCameraId(), { pipBorderWidth: state.pipBorderWidth });
         syncFloatingPipState();
     });
 
@@ -10384,6 +11045,10 @@ function setupEventListeners() {
         } else {
             showToast('Reacción al micrófono desactivada', 'fa-palette');
         }
+        saveCameraPipStyle(getPipStyleTargetCameraId(), {
+            pipVoiceReactive: state.pipVoiceReactive,
+            pipBorderMode: state.pipBorderMode
+        });
         syncFloatingPipState();
     });
 
@@ -10403,8 +11068,12 @@ function setupEventListeners() {
             if (!state.micStream || !state.audioAnalyser) {
                 setupMicrophone().catch(() => {});
             }
+            saveCameraPipStyle(getPipStyleTargetCameraId(), {
+                pipVoiceReactive: true,
+                pipVoiceStyle: nextStyle,
+                pipBorderMode: state.pipBorderMode
+            });
             syncFloatingPipState();
-            scheduleSaveStudioPrefs();
             const styleNames = {
                 'border': 'Solo Borde reactivo',
                 'wave-rays': 'Ondas Radiales al hablar',
@@ -11181,6 +11850,8 @@ function setupEventListeners() {
         if (state.isCameraRunning) {
             showToast('Cambiando cámara...', 'fa-video');
             await startCamera();
+        } else {
+            applySavedShapeForCamera(selectedCameraId);
         }
     });
 
@@ -11191,7 +11862,7 @@ function setupEventListeners() {
 
             registerDiscoveredIpCamera(phone.url, `📱 ${phone.name} (Wi-Fi: ${phone.ip})`, { live: true });
             if (DOM.sceneEditorModal?.classList.contains('active')) {
-                populateSceneEditorCameraControls();
+                populateSceneEditorCameraControls({ onlyIfChanged: true });
             }
 
             const currentInputUrl = DOM.ipCamUrlInput?.value?.trim() || '';
@@ -11750,12 +12421,17 @@ function setupEventListeners() {
         if (state.isIpCamera && state.isCameraRunning && window.electronAPI?.startMobileStream) {
             const url = (state.activeIpCameraUrl || DOM.ipCamUrlInput?.value || '').trim();
             if (!url) return;
+            const myConnectSeq = connectIpSeq;
+            activeMobileStreamToken = -1;
             phoneH264Player?.reset();
             resetPhoneVideoDelay();
             const wantH264 = await canDecodePhoneH264();
+            if (myConnectSeq !== connectIpSeq) return;
             const res = await window.electronAPI.startMobileStream(url, { h264: wantH264 });
+            if (myConnectSeq !== connectIpSeq) return;
             if (res?.success) {
                 state.mobileCodec = res.codec;
+                activeMobileStreamToken = (res.streamToken !== undefined) ? res.streamToken : null;
                 syncDirectMobileBridgeMode();
                 syncPhoneCodecUI();
                 showToast(
@@ -11763,6 +12439,7 @@ function setupEventListeners() {
                     'fa-mobile-screen'
                 );
             } else {
+                activeMobileStreamToken = null;
                 syncPhoneCodecUI();
                 showToast('No se pudo cambiar el flujo del teléfono', 'fa-triangle-exclamation');
             }
@@ -12188,6 +12865,10 @@ function setupEventListeners() {
             state.pipCustomPos = { normX: pos.normX, normY: pos.normY };
             state.pipPosition = 'custom';
             if (DOM.pipPositionSelect) DOM.pipPositionSelect.value = 'custom';
+            saveCameraPipStyle(getPipStyleTargetCameraId(), {
+                pipPosition: 'custom',
+                pipCustomPos: { normX: pos.normX, normY: pos.normY }
+            });
             scheduleSaveStudioPrefs();
         });
 
@@ -12197,13 +12878,19 @@ function setupEventListeners() {
             if (!Number.isFinite(idx) || !state.activeExtraCameras[idx]) return;
             state.activeExtraCameras[idx].position = 'custom';
             state.activeExtraCameras[idx].customPos = { normX: data.normX, normY: data.normY };
+            saveCameraPipStyle(state.activeExtraCameras[idx].deviceId, {
+                pipPosition: 'custom',
+                pipCustomPos: { normX: data.normX, normY: data.normY }
+            });
             scheduleSaveStudioPrefs();
         });
 
         window.electronAPI.onPipSizeAndPosChanged?.((data) => {
             if (!data) return;
+            const patch = {};
             if (typeof data.pipSize === 'number') {
                 state.pipSize = data.pipSize;
+                patch.pipSize = data.pipSize;
                 const roundedPct = Math.round(data.pipSize);
                 if (DOM.pipSizeSlider) DOM.pipSizeSlider.value = String(roundedPct);
                 if (DOM.pipSizeBadge) DOM.pipSizeBadge.textContent = `${roundedPct}%`;
@@ -12211,8 +12898,11 @@ function setupEventListeners() {
             if (typeof data.normX === 'number' && typeof data.normY === 'number') {
                 state.pipCustomPos = { normX: data.normX, normY: data.normY };
                 state.pipPosition = 'custom';
+                patch.pipPosition = 'custom';
+                patch.pipCustomPos = { normX: data.normX, normY: data.normY };
                 if (DOM.pipPositionSelect) DOM.pipPositionSelect.value = 'custom';
             }
+            saveCameraPipStyle(getPipStyleTargetCameraId(), patch);
             scheduleSaveStudioPrefs();
         });
 

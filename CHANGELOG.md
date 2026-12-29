@@ -1,6 +1,16 @@
 # 📝 Historial de Cambios - EdmaCam Pro
 
-## 🚀 Versión 3.7.4 (Actual)
+## 🚀 Versión 3.7.6 (Actual)
+Optimización de manejo de video durante la grabación (eliminación de doble render en Solo Cámara / Pistas Aparte, sin copias redundantes de `recordingCanvas`, chunks de `1000 ms`, `30 FPS` estables en cámara de teléfono/miniatura/efectos/1080p+, y menor carga del puente `edmacam PRO` al grabar), además de todo lo incluido en `3.7.5`. Detalle en [CHANGELOG_3.7.6.md](CHANGELOG_3.7.6.md).
+
+---
+
+## 🚀 Versión 3.7.5
+Corrección del selector de cámara principal en Editar Escena, personalización completa de miniatura independiente por cámara (Overlays y Multi-Cámara), aislamiento USB/Wi-Fi con watchdogs anti-congelamiento y fallback automático a MJPEG, menú flotante visible solo al minimizar o enviar a iconos ocultos, y control real de Resplandor / Borde Neón según el modo de fondo. Detalle en [CHANGELOG_3.7.5.md](CHANGELOG_3.7.5.md).
+
+---
+
+## 🚀 Versión 3.7.4
 Interruptor H.264/MJPEG para el teléfono, mejoras de estabilidad en transmisión y grabación, arreglo USB vs Wi-Fi, restauración del cambio de escenas y miniatura WebP fluida en bandeja/barra, selector de cámaras sin cambios automáticos y botón táctil para activar/desactivar el sonido del PC en el menú flotante. Detalle en [CHANGELOG_3.7.4.md](CHANGELOG_3.7.4.md).
 
 ---
